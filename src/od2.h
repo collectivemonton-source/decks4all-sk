@@ -294,6 +294,7 @@ float fx_filter_hz(int type, float amount);
 float fx_division(float amount);
 
 /* ---- decks & mixer (engine.c) ------------------------------------------ */
+#define NHOTCUES 8
 typedef struct { float b0, b1, b2, a1, a2, z1, z2; } Biquad2;   /* float TDF-II biquad */
 
 typedef struct {
@@ -324,6 +325,7 @@ typedef struct Deck {
 
     double  cue;                  /* frames */
     int     cue_preview;          /* playing only while CUE is held */
+    double  hotcue[NHOTCUES];     /* seconds, < 0 = empty; saved per track (hotcue_save) */
 
     CueBank cues;
     int last_hot, manual_in, slip, slipping, vinyl, reverse;
@@ -480,6 +482,10 @@ void    deck_tempo_reset(Deck *d);
 void    deck_beat_jump(Deck *d, double beats);
 void    deck_seek_seconds(Deck *d, double s);
 void    deck_hpf_toggle(Deck *d);
+void    deck_hotcue(Deck *d, int i);                /* empty: set it here; set: jump there and play */
+void    deck_hotcue_clear(Deck *d, int i);
+int     hotcue_load(const char *dir, const char *path, double *cues);   /* NHOTCUES seconds, < 0 empty */
+void    hotcue_save(const char *dir, const char *path, const double *cues);
 float   eq_band_gain(float knob);                   /* 0..1 knob -> linear gain */
 float   autogain_db(const Track *t);                /* auto-gain for this track, dB (0 when off / unknown) */
 void    deck_trim(Deck *d, float db);               /* GAIN knob, clamped to +-12 dB */
@@ -691,6 +697,7 @@ typedef struct {
     int   reanalyse;              /* the BPM range changed: re-analyse when Settings closes */
     int   relayout;               /* Text size changed: lay the screen out again */
     int   fx_lock[2][2];          /* [deck][0 up, 1 down] stick FX locked (stick + SELECT) */
+    int   hc_bank[2];             /* HOT CUE mode stick: -1 rest, 0 up (cues 1-4), 1 down (cues 5-8) */
     float fx_lock_val[2][2];      /* the locked amounts, 0..1 */
     float zoom;                   /* seconds visible in the deck waveforms */
     char  toast[160];
@@ -773,6 +780,7 @@ typedef struct {
     char deck_dev[2][256], quad_dev[256];
     int text_size;         /* Layout > Text size: 0 normal, 1 large, 2 largest (screen_pick) */
     int lay_mirror;        /* Layout: deck B's EQ / stem faders mirror deck A's (HI next to GAIN on both sides) */
+    int hc_mode[2];               /* [deck] stick up / down: 0 FX, 1 HOT CUES (stick + START) */
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
