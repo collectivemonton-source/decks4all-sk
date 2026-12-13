@@ -477,6 +477,11 @@ double  deck_seconds(const Deck *d);
 double  deck_length(const Deck *d);
 double  deck_beat_phase(const Deck *d);             /* beats since grid origin */
 const char *deck_message(void);                     /* last command feedback */
+/* automix.c */
+extern const char *AUTOMIX_NAMES[4];
+void    automix_tick(const char *cache_dir);        /* UI thread, every frame */
+int     automix_multiplayer(void);                  /* AUTOMIX is off here */
+const char *automix_state(void);
 
 /* ---- library (library.c) ----------------------------------------------- */
 typedef struct {
@@ -735,6 +740,7 @@ typedef struct {
     int quant_div;
     /* dual-screen presentation. */
     int dual_view;         /* reserved for the detailed dual-display submenu */
+    int automix;           /* automix.c: 0 off, 1 automix, 2 VS computer on deck A, 3 on deck B (not saved: starts off) */
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
@@ -844,6 +850,7 @@ enum {
     SET_PLAY_QUANT,
     SET_PLAYED, SET_KEYSRC,
     SET_BPM_RANGE,                     /* the folder on screen (folder_range) */
+    SET_AUTOMIX,                       /* automix.c: OFF, AUTOMIX, VS COMPUTER A / B (not saved) */
     NSETTINGS
 };
 /* stems and layout submenu rows (settings.c) */

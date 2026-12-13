@@ -974,6 +974,10 @@ static void run_cmd(const char *c) {
     else if (IS("setsel")) g_ui.set_sel = (int)v;
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
     else if (IS("pq")) { g_set.play_quant = (int)v; g_eng.play_quant = (int)v; }
+    else if (IS("automix")) g_set.automix = (int)v & 3;                    /* automix.c test */
+    else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
+        automix_state(), g_eng.deck[0].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[0]), g_eng.deck[0].volume, g_eng.deck[0].eq[2], g_eng.deck[0].sync,
+        g_eng.deck[1].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[1]), g_eng.deck[1].volume, g_eng.deck[1].eq[2], g_eng.deck[1].sync, g_eng.xfade);
     else if (IS("outmode")) { g_set.out_mode = (int)v; audio_apply_routing(); }
     else if (IS("pflA")) g_eng.pfl[0] = (int)v;
     else if (IS("pflB")) g_eng.pfl[1] = (int)v;
@@ -1185,6 +1189,7 @@ static int run_test(void) {
     while (t < dur) {
         while (ci < nc && cmds[ci].t <= t) run_cmd(cmds[ci++].c);
         if (!remote_library_client()) editor_poll();
+        automix_tick(g_cache);
         mapping_midi_poll();
         static int was_playing[2];
         engine_render(buf, 512);
@@ -1604,6 +1609,7 @@ int main(int argc, char **argv) {
         if (mapping_midi_poll() > 0) g_last_input = now_seconds();
         apply_pending_cues();
         editor_poll();
+        automix_tick(g_cache);
         const char *m = deck_message(); if (m) ui_toast("%s", m);
 
         update_second(pw,ph);

@@ -30,7 +30,7 @@ static const int SETTINGS_ORDER[] = {
     SET_LINK, SET_LAYOUT, SET_MAPPING, SET_AUDIO, SET_GAIN, SET_STEMS, SET_DVS, SET_CREDITS,
     SET_FPS, SET_HPF, SET_MASTER_GAIN, SET_KEYLOCK, SET_RANGE, SET_QUANTIZE,
     SET_QUANT_DIV, SET_STATS, SET_ZOOM, SET_XCURVE, SET_FX_AU, SET_FX_AD, SET_FX_BU, SET_FX_BD,
-    SET_PLAY_QUANT, SET_PLAYED, SET_KEYSRC, SET_BPM_RANGE
+    SET_PLAY_QUANT, SET_AUTOMIX, SET_PLAYED, SET_KEYSRC, SET_BPM_RANGE
 };
 static int fx_row_hidden(int setting) {
     if (!layout_single_deck()) return 0;
@@ -73,7 +73,7 @@ static const char *NAMES[NSETTINGS] = {       /* the list's labels, by row (od2.
     [SET_KEYLOCK] = "Key lock on new decks", [SET_RANGE] = "Pitch range", [SET_QUANTIZE] = "Quantize", [SET_QUANT_DIV] = "Cue and loop grid",
     [SET_STATS] = "Show DSP / FPS", [SET_ZOOM] = "Default waveform zoom", [SET_XCURVE] = "Crossfader curve",
     [SET_FX_AU] = "Deck A stick UP", [SET_FX_AD] = "Deck A stick DOWN", [SET_FX_BU] = "Deck B stick UP", [SET_FX_BD] = "Deck B stick DOWN",
-    [SET_PLAY_QUANT] = "Play button quantization", [SET_GAIN] = "Gain & loudness (auto-gain, master, limiter)",
+    [SET_PLAY_QUANT] = "Play button quantization", [SET_AUTOMIX] = "Automix", [SET_GAIN] = "Gain & loudness (auto-gain, master, limiter)",
     [SET_PLAYED] = "Played-track marks (this set)", [SET_KEYSRC] = "Key shown", [SET_BPM_RANGE] = "BPM range for this folder",
     [SET_STEMS] = "Stems", [SET_DVS] = "DVS decoder", [SET_LINK] = "Sync over WiFi", [SET_LAYOUT] = "Layout", [SET_MAPPING] = "Button & MIDI mapping",
     [SET_AUDIO] = "Audio routing & headphone cue", [SET_CREDITS] = "Credits",
@@ -103,6 +103,7 @@ void settings_value(int i, char *b, size_t n) {
         break;
     }
     case SET_PLAY_QUANT: snprintf(b, n, "%s", g_set.play_quant ? "QUANTIZED (with SYNC)" : "NOT QUANTIZED"); break;
+    case SET_AUTOMIX: snprintf(b, n, "%s%s", AUTOMIX_NAMES[g_set.automix & 3], g_set.automix == 1 && automix_multiplayer() ? "  (off in multiplayer)" : ""); break;
     case SET_PLAYED: {
         int c = library_played_count();
         if (c) snprintf(b, n, "%d track%s  \xC2\xB7  RIGHT clears", c, c == 1 ? "" : "s"); else snprintf(b, n, "none yet");
@@ -184,6 +185,7 @@ void settings_change(int i, int dir) {
         break;
     }
     case SET_PLAY_QUANT: g_set.play_quant = !g_set.play_quant; break;
+    case SET_AUTOMIX: g_set.automix = (g_set.automix + dir + 4) % 4; break;
     case SET_PLAYED: if (dir > 0 && library_played_count()) { library_clear_played(); ui_toast("Played marks cleared -- a new set"); } return;
     case SET_KEYSRC: g_set.key_src = !g_set.key_src; break;
     case SET_BPM_RANGE: {                  /* for the folder on screen (and its sub-folders) */
