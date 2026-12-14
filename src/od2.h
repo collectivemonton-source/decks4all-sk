@@ -3,7 +3,9 @@
 /* decks4all -- a two-deck DJ player for 720x720 handhelds.
  *
  * Threads:
- *   main      UI, input, rendering (30 fps)
+ *   main      UI, input and rendering
+ *   network   UDP control and lock-free audio queues
+ *   capture   optional DVS decoding
  *   audio     SDL callback: mixes both decks (engine.c)
  *   loader    one per deck load: decode + analyse (track.c)
  *   library   background analysis of the music folder (library.c)
@@ -22,7 +24,50 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.2"
+#define OD2_VERSION "1.34"
+
+/* ---- fast math for the audio callback ----------------------------------
+ * Inline replacements for libm transcendentals: each library call costs
+ * 200–1000 cycles on the A35 with unpredictable timing; these are pure
+ * arithmetic (multiply-add + one integer shift) and cost < 20 cycles. */
+#include <math.h>
+static inline float fast_exp2f(float x) {
+    float fl = floorf(x);
+    float fr = x - fl;
+    float y = 1.f + fr * (0.6931472f + fr * 0.2274112f);
+    union { float f; int32_t i; } u = { .i = ((int32_t)fl + 127) << 23 };
+    return y * u.f;
+}
+static inline float fast_db2lin(float db) {
+    if (db == 0.f) return 1.f;
+    return fast_exp2f(db * 0.16609640474f);
+}
+static inline float fast_expf(float x) {
+    return fast_exp2f(x * 1.4426950409f);
+}
+static inline float fast_tanpif(float x) {
+    float u = 3.14159265f * x, u2 = u * u;
+    return u * (15.f - u2) / (15.f - 6.f * u2);
+}
+static inline float fast_sinf_q(float x) {
+    float x2 = x * x;
+    return x * (1.f + x2 * (-0.16605f + x2 * 0.00761f));
+}
+static inline float fast_cosf_q(float x) {
+    float x2 = x * x;
+    return 1.f + x2 * (-0.49670f + x2 * 0.03679f);
+}
+static inline float fast_powf(float log2_base, float x) {
+    return fast_exp2f(x * log2_base);
+}
+/* sin(2*pi*phase) for phase in [0,1): full-period LFO */
+static inline float fast_sin_full(float phase) {
+    float x = phase - floorf(phase);
+    float sign = 1.f;
+    if (x >= 0.5f) { x -= 0.5f; sign = -1.f; }
+    if (x > 0.25f) x = 0.5f - x;
+    return sign * fast_sinf_q(x * 6.28318531f);
+}
 
 /* ---- layout ------------------------------------------------------------ */
 /* The layout is drawn in logical pixels. 720x720 is the reference: there
@@ -32,6 +77,7 @@
 extern int g_sw, g_sh;
 #define SCREEN_W g_sw
 #define SCREEN_H g_sh
+extern int g_desktop;
 void screen_pick(int w, int h);
 
 /* ---- PCM storage ------------------------------------------------------- */
@@ -51,7 +97,16 @@ void screen_pick(int w, int h);
 
 enum { BAND_LOW, BAND_MID, BAND_HIGH, NBANDS };
 
+#define COVER_SIDE 48
+typedef struct {
+    uint16_t pixels[COVER_SIDE*COVER_SIDE];
+    int valid;
+} CoverArt;
+void cover_load(CoverArt *out,const char *path);
+
 typedef struct Track {
+    CoverArt cover;
+    atomic_int cover_ready;
     char     path[1024];
     char     title[256];
     char     artist[256];
@@ -157,6 +212,7 @@ int      decoder_read(Decoder *d, int16_t *out, int max);
 void     decoder_close(Decoder *d);
 int      is_audio_file(const char *name);
 void     read_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn);
+void     library_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn);
 
 Track   *track_load(const char *path, int rate, const char *cache_dir, int want_stems);   /* async */
 void     track_retain(Track *t);
@@ -187,9 +243,11 @@ typedef struct { float ic1[2], ic2[2]; float cut, cur_cut; int mode; } Svf;
 #define WS_N   1024
 #define WS_HS  512
 #define WS_TOL 384
+#define SHIFT_TAPS 16
 typedef struct {
     float  tail[WS_HS * 2];       /* overlap from the previous grain */
-    float  out[WS_HS * 2];
+    float  out[(WS_HS + SHIFT_TAPS) * 2]; /* previous grain tail for key shift */
+    double fraction;
     int    out_avail, out_read;
     double in_pos;                /* nominal input position, frames */
     int64_t prev_start;           /* start of the previous grain */
@@ -222,6 +280,13 @@ float fx_division(float amount);
 /* ---- decks & mixer (engine.c) ------------------------------------------ */
 typedef struct { float b0, b1, b2, a1, a2, z1, z2; } Biquad2;   /* float TDF-II biquad */
 
+typedef struct {
+    double hot[8], end[8], memory[10], out[10];
+    unsigned mask;
+    int count;
+} CueBank;
+void cues_load(const char *,const char *,CueBank *);
+void cues_save(const char *,const char *,const CueBank *,int);
 typedef struct Deck {
     int     id;                   /* 0 = A, 1 = B */
     Track  *track;
@@ -244,6 +309,10 @@ typedef struct Deck {
     double  cue;                  /* frames */
     int     cue_preview;          /* playing only while CUE is held */
 
+    CueBank cues;
+    int last_hot, manual_in, slip, slipping, vinyl, reverse;
+    int key_shift;
+    double slip_pos;
     int     loop_on;
     double  loop_start, loop_end; /* frames */
     float   loop_beats;           /* length chosen for the next loop */
@@ -300,6 +369,8 @@ typedef struct Engine {
     int     block;
     int     float_out;
     Deck    deck[2];
+    double peer_bpm, peer_time, peer_phase;
+    int peer_playing;
     float   xfade;                /* 0 = A only, 1 = B only */
     int     quantize;
     float   master_vu;
@@ -380,12 +451,13 @@ void    deck_play(Deck *d);
 void    deck_cue_down(Deck *d);
 void    deck_cue_up(Deck *d);
 void    deck_sync_toggle(Deck *d);
+void    deck_sync_align_remote(void); /* CDJ-style snap when WiFi master changes */
 void    deck_loop_toggle(Deck *d);
 void    deck_loop_scale(Deck *d, float factor);
 void    deck_keylock_toggle(Deck *d);
 void    deck_tempo_nudge(Deck *d, double delta);    /* user tempo change */
 void    deck_tempo_reset(Deck *d);
-void    deck_beat_jump(Deck *d, int beats);
+void    deck_beat_jump(Deck *d, double beats);
 void    deck_seek_seconds(Deck *d, double s);
 void    deck_hpf_toggle(Deck *d);
 float   eq_band_gain(float knob);                   /* 0..1 knob -> linear gain */
@@ -434,9 +506,36 @@ typedef struct {
 } Library;
 
 extern Library g_lib;
+typedef struct { char title[96], artist[96], rel[256]; int kind; } RemoteLibEntry;
+extern Deck remote_decks[3];
+extern unsigned remote_revision[3];
+extern unsigned library_revision;
+double remote_seconds(int side);
+int link_remote_total(void);
+int  link_remote_library_count(void);
+const RemoteLibEntry *link_remote_library_entry(int i);
+void link_remote_library_request(int i, int deck);
+int  link_remote_library_request_deck(void);
+int  link_remote_library_take_request(void);
+void link_remote_command(int command, float argument);
+enum { LINK_CMD_PLAY=1, LINK_CMD_CUE_DOWN, LINK_CMD_CUE_UP, LINK_CMD_JUMP,
+       LINK_CMD_SYNC, LINK_CMD_RESET, LINK_CMD_PFL, LINK_CMD_MT, LINK_CMD_HPF, LINK_CMD_HOT,
+       LINK_CMD_SCALE, LINK_CMD_TEMPO, LINK_CMD_QUANTIZE, LINK_CMD_LOOP,
+       LINK_CMD_GRID_OPEN, LINK_CMD_GRID_BUTTON, LINK_CMD_GRID_CLOSE,
+       LINK_CMD_GRID_SEEK, LINK_CMD_GRID_HOT_SET, LINK_CMD_GRID_HOT_DELETE };
+void remote_grid_open(int row);
+void remote_grid_button(int encoded);
+float mapping_jog(int k);
+void link_sticks(int k, float *jog, float fx[2]);
+void imported_grid_save(const char *,const char *,double,double);
+int rekordbox_open(const char *,LibEntry *(*)(const char *,const char *,int));
 void library_open(const char *root, const char *cache, int rate);
 void library_close(void);
 void library_reopen(const char *root);   /* browse another folder */
+void playlist_init(const char *data_dir);
+int  playlist_add(const char *path, const char *title);
+int  playlist_export_json(void);
+int  playlist_export_rekordbox(void);
 void library_parent(const char *dir, char *out, size_t n);   /* "" at the top */
 void library_note(const char *path, const AnalysisResult *r);
 void library_set_grid(const char *path, double bpm, int user_grid);
@@ -463,6 +562,9 @@ typedef struct {
     int    dirty;                 /* not yet written to disk */
     double dirty_at;
     int    parked;                /* moved to the cue once analysis arrived */
+    CueBank cues;
+    int    cues_dirty;
+    Uint32 hot_clear_until;          /* confirmation window for CLEAR ALL */
 } Editor;
 extern Editor g_ed;
 void   editor_open(const char *path, const char *cache_dir);
@@ -480,6 +582,9 @@ void   editor_beat_here(void);
 void   editor_round_bpm(void);
 void   editor_revert(void);
 void   editor_auto(void);
+void   editor_hotcue(int slot);
+void   editor_hotcue_delete(int slot);
+void   editor_hotcue_clear_all(void);
 int    editor_bar_beat(double s, int *bar, int *beat); /* 0 before the grid */
 
 /* ---- pad buttons (named by the label printed on the R36 Ultra) ---------- */
@@ -510,6 +615,12 @@ enum {
     ACT_B_STEM_VOC, ACT_B_STEM_DRM, ACT_B_STEM_BAS, ACT_B_STEM_INS, ACT_B_STEMS_ALL,
     ACT_A_STEM_VOC_VOL, ACT_A_STEM_DRM_VOL, ACT_A_STEM_BAS_VOL, ACT_A_STEM_INS_VOL,
     ACT_B_STEM_VOC_VOL, ACT_B_STEM_DRM_VOL, ACT_B_STEM_BAS_VOL, ACT_B_STEM_INS_VOL,
+    ACT_JUMP_SMALL, ACT_JUMP_BIG, ACT_RELOOP, ACT_MIXER, ACT_BANK,
+    ACT_HOT1, ACT_HOT2, ACT_HOT3, ACT_HOT4, ACT_HOT5, ACT_HOT6, ACT_HOT7, ACT_HOT8, ACT_PITCH_DOWN, ACT_PITCH_UP,
+    ACT_SYNC_MASTER,
+    ACT_SLIP, ACT_VINYL, ACT_ROLL, ACT_REVERSE, ACT_LOOP_IN, ACT_LOOP_OUT, ACT_MEM_SAVE, ACT_MEM_PREV, ACT_MEM_NEXT, ACT_MEM_DELETE, ACT_HOT_CLEAR,
+    ACT_SHIFT_DOWN, ACT_SHIFT_UP, ACT_SHIFT_RESET, ACT_REV_TOGGLE, ACT_SLIP_REV,
+    ACT_A_JOG, ACT_B_JOG, ACT_A_JOG64, ACT_B_JOG64,
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -529,7 +640,9 @@ void        mapping_save(void);
 void        mapping_pad_press(int btn, int layer);        /* deck screen */
 void        mapping_pad_release(int btn);
 int         mapping_held_action(int btn);                 /* action a held button triggered */
+int         mapping_action_held(int act);                 /* any mapped pad or MIDI source is held */
 int         mapping_pad_of(int act, int *layer, int *btn);/* first pad binding, 0 if none */
+int         mapping_hotcue_slot(int layer, int btn);
 int         mapping_assign_pad(int act, int layer, int btn, char *msg, size_t n);
 void        mapping_clear(int act, char *msg, size_t n);
 int         mapping_midi_poll(void);                      /* every frame; bytes handled */
@@ -560,11 +673,14 @@ typedef struct {
     int   settings;               /* settings page open (from the browser) */
     int   set_sel;
     int   set_scroll;             /* first visible settings row */
+    int   mixer_open, hot_open, bank, mix_sel;
     int   sub;                    /* settings submenu: 0 none, 1 mapping, 2 audio */
     int   sub_sel, sub_scroll;
     int   map_wait;               /* waiting for a pad button to assign */
     Uint32 map_wait_until;
     int   map_confirm;
+    uint8_t pad_held[20];           /* physical pad state for pressed-button feedback */
+    Uint32 splash_until;             /* shared three-second startup splash */
 } UiState;
 
 /* ---- settings (main.c) -------------------------------------------------- */
@@ -609,8 +725,102 @@ typedef struct {
     int palette;                  /* index in the skin's list (ui_palette_name) */
     int wave;                     /* 0 match the palette, else a set (ui_wave_name) */
     int backdrop;                 /* FRUTIGER AERO background: BACKDROP_* */
+    int single, hide_mixer;
+    float jump_beats;
+    int role, session, sharing, wireless, dj_player; /* wireless retained for legacy config; always 0 */
+    int wifi_topology; /* 0 two-player, 1 host, 2 Deck A client, 3 Deck B client */
+    int dvs_format, dvs_abs, dvs_deck;
+    int midi_clock_out;     /* MIDI Clock output: 0 off, 1 on */
+    int dual, placement;  /* 0 off, 1 twin, 2 library. Placement bitmask of hidden mixers */
+    int quant_div;
+    /* dual-screen presentation. */
+    int dual_view;         /* reserved for the detailed dual-display submenu */
 } Settings;
+int settings_row_height(int n);
+#define DVS_ROWS 6
+void dvs_stop(void);
+void dvs_quit(void);
+int dvs_render(Deck *,int,double *);
+const char *dvs_name(int);
+void dvs_value(int,char *,size_t);
+void dvs_change(int,int);
+#define LINK_ROWS 9
+#define GUIDE_BINS 800
+typedef struct {
+    unsigned char wave[GUIDE_BINS];
+    char title[96], artist[96], key[16];
+    CoverArt cover;
+    double when, bpm, phase;
+    int playing, valid, detected_key, key_shift;
+} BeatGuide;
+extern BeatGuide peer_guide;
+void guide_select(const char *path, const char *name);
+void guide_clear(void);
+int link_master(void);
+int link_external(void);
+void link_toggle_master(void);
+int link_decode_beat(const unsigned char *,int,int,double *);
+void link_audio(float *pcm,int frames);
+int mixer_count(void);
+int mixer_allowed(int i);
+float mixer_value(int i);
+void mixer_set(int i,float v);
+int link_active(void);
+int link_connected(void);
+void link_stop(void);
+void link_tick(double now);
+const char *link_name(int i);
+void link_value(int i,char *s,size_t n);
+void link_change(int i,int dir);
+
+/* ---- MIDI Clock sync (mapping.c) ---------------------------------------- */
+double  midi_clock_bpm(void);       /* 0 when no clock running */
+int     midi_clock_running(void);   /* clock pulses arriving */
+void    midi_clock_reset(void);
+void    midi_clock_send_tick(double now);  /* generate outgoing clock */
+void    midi_clock_send_open(void);
+void    midi_clock_send_close(void);
+
+extern int map_single;
+void mapping_action(int a, int down);
+void ui_screen(int screen);
+void ui_drop_second(void);
+void player_click(int x, int y, int down);
+void deck_perform(Deck *,int,int);
+void deck_hot(Deck *d, int slot);
+void deck_reloop(Deck *d);
 extern Settings g_set;
+/* Layout mode 3 is double-deck on the host and single-deck on its assigned
+ * handheld clients. */
+static inline void configure_host_layout(void) {
+    if (g_set.single!=3) return;
+    g_set.sharing=3;
+    g_set.dj_player=0;
+    /* The desktop host is authoritative even if an older settings file
+     * contains a handheld topology value. Handhelds keep their explicit A/B
+     * role and infer it only when no topology has been saved. */
+    if (g_desktop) g_set.wifi_topology=1;
+    else if (g_set.wifi_topology<2) g_set.wifi_topology=2+g_set.role;
+}
+static inline int library_host(void) {
+    return g_set.sharing==3 && ((g_set.single==3 && g_desktop) ||
+                                g_set.wifi_topology==1);
+}
+static inline int remote_library_client(void) {
+    return g_set.sharing==3 && !library_host() &&
+           (g_set.wifi_topology>=2 || (!g_desktop && g_set.role));
+}
+static inline int layout_single_deck(void) {
+    return g_set.single==1 || g_set.single==2 ||
+           (g_set.single==3 && g_set.wifi_topology!=1);
+}
+static inline int layout_single_multiplayer(void) {
+    return g_set.single==2 || (g_set.single==3 && g_set.wifi_topology!=1);
+}
+static inline int assigned_deck_b(void) {
+    return layout_single_multiplayer() && (g_set.sharing==3 && g_set.wifi_topology ?
+        g_set.wifi_topology==3 : g_set.role);
+}
 enum { STEM_FADE_SHORT, STEM_FADE_QUARTER, STEM_FADE_HALF, STEM_FADE_BEAT, STEM_FADE_2BEATS, NSTEMFADE };
 extern const char *STEM_FADE_NAMES[NSTEMFADE];
 enum { AGM_WHOLE, AGM_TOP50, AGM_TOP30, AGM_TOP20, AGM_TOP10, NAGM };
@@ -625,21 +835,20 @@ enum { TRIM_PER_TRACK, TRIM_RESET, TRIM_STAYS, NTRIM };
  * Rows that open a page of their own (Gain, Stems, Layout ...) set g_ui.sub
  * in settings_change() and get a draw_*_page() in ui.c. */
 enum {
+    /* Pages are intentionally first in the settings screen; Sync is the
+     * primary submenu users need when bringing two players together. */
+    SET_LINK, SET_LAYOUT, SET_MAPPING, SET_AUDIO, SET_GAIN, SET_STEMS, SET_DVS, SET_CREDITS,
     SET_SKIN, SET_PALETTE, SET_WAVE, SET_BACKDROP,          /* look */
-    SET_FPS, SET_HPF, SET_MASTER_GAIN, SET_KEYLOCK, SET_RANGE, SET_QUANTIZE, SET_STATS, SET_ZOOM, SET_XCURVE,
+    SET_FPS, SET_HPF, SET_MASTER_GAIN, SET_KEYLOCK, SET_RANGE, SET_QUANTIZE, SET_QUANT_DIV, SET_STATS, SET_ZOOM, SET_XCURVE,
     SET_FX_AU, SET_FX_AD, SET_FX_BU, SET_FX_BD,              /* stick FX: deck A / B, stick up / down -- keep these four together */
     SET_PLAY_QUANT,
-    SET_GAIN,                          /* opens Gain & loudness (g_ui.sub 4) */
     SET_PLAYED, SET_KEYSRC,
     SET_BPM_RANGE,                     /* the folder on screen (folder_range) */
-    SET_STEMS,                         /* g_ui.sub 5 */
-    SET_LAYOUT,                        /* g_ui.sub 6 */
-    SET_MAPPING, SET_AUDIO, SET_CREDITS,                     /* g_ui.sub 1, 2, 3 */
     NSETTINGS
 };
 /* stems and layout submenu rows (settings.c) */
 #define NSTEMROWS 3
-#define NLAYOUTROWS 4
+#define NLAYOUTROWS 12
 const char *stem_row_name(int i);
 void        stem_row_value(int i, char *buf, size_t n);
 void        stem_row_change(int i, int dir);
@@ -648,10 +857,14 @@ void        layout_row_value(int i, char *buf, size_t n);
 void        layout_row_change(int i, int dir);
 int         deck_stem_mode(int k);     /* the deck plays stems (deck has them and they loaded) */
 const char *settings_name(int i);
+int         settings_visible_count(void);
+int         settings_row_at(int row);
 void        settings_value(int i, char *buf, size_t n);
 void        settings_change(int i, int dir);
 void        settings_save(void);
 void        settings_load(const char *data_dir);
+int         ui_settings_row_at(int y);
+void        ui_settings_hover(int y);
 /* gain & loudness submenu rows (settings.c) */
 #define NGAINROWS 14
 const char *gain_row_name(int i);

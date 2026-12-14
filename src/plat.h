@@ -19,3 +19,10 @@ int  plat_drives(char (*out)[8], int max);          /* Windows: "C:/", "D:/" ...
 int  plat_midi_open(char *name, size_t n);
 int  plat_midi_read(uint8_t *buf, int max);
 void plat_midi_close(void);
+
+/* MIDI output for clock send. out_open returns 1 on success (name filled).
+ * out_write sends raw bytes (returns bytes written or -1). Thread-safe on
+ * callback-based backends; on Linux it is a plain write(). */
+int  plat_midi_out_open(char *name, size_t n);
+int  plat_midi_out_write(const uint8_t *buf, int len);
+void plat_midi_out_close(void);

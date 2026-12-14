@@ -1,10 +1,22 @@
-# decks4all 1.2
+# decks4all 1.34
 
-A two-deck, XDJ-style DJ player written in C11 on SDL2.
+A single- or double-deck DJ player written in C11 on SDL2.
+
+See [setup and controls](port/decks4all/CONTROLS.md) for two-player
+WiFi control/library sync, beat master handoff, reference waveform, DVS and XML import.
+[release notes](docs/CHANGELOG.md) and the [goal status audit](docs/GOAL_STATUS.md)
+include compatibility and test limits.
+Use a trusted private LAN. Control and library metadata are unencrypted; audio always stays local.
+Build Android on Apple Silicon with `make android-tools` followed by
+`make android`. Both ABIs use the same engine and SDL2. See
+[Android packaging](platform/android/README.md).
 
 - Made for 720x720 (should adapt to others) Linux handhelds and tuned on the Anbernic R36 Ultra
   (RK3326, 4x Cortex-A35, Mali-G31, ROCKNIX). Packaged for PortMaster.
 - Also runs on Windows, macOS and Linux desktops.
+
+The PortMaster build uses Cortex-A35 `-O3` scheduling and omits the frame
+pointer. Desktop and Android builds retain the portable `-O2` profile.
 
 Created by **Kim Schultz** · @kimschultz.jpg · kimschultz.com.br
 
@@ -57,6 +69,7 @@ Ideas and feature wishes are welcome too. Thank you for playing with it!
   - per-deck headphone cue, and the headphones play the master while no cue is on (optional)
   - devices can be plugged in and out while playing
 - **Any screen size:** 720x720 is the reference, and other screens get the same layout fitted to them. Settings > Layout hides the hint lines, EQ bars or stem faders for more waveform room.
+- **Dual-screen desktop workspace:** use Settings > Layout > Double screen to choose twin decks or a deck with browser/grid editor. The dual-screen options keep the mixer placement configurable on either display.
 - **Light on the handheld:**
   - idle and deep-idle frame throttling
   - batched text rendering and cached waveform textures
@@ -65,11 +78,11 @@ Ideas and feature wishes are welcome too. Thank you for playing with it!
 ## Get it running
 | Where | Download | How |
 |--|--|--|
-| Handheld (PortMaster) | `decks4all-1.2-PortMaster.zip` | unzip into `roms/ports/` |
-| Windows | `decks4all-1.2-Windows.zip` | unzip, run `decks4all.exe` |
-| macOS | `decks4all-1.2-macOS.zip` | unzip, double-click `Build on Mac.command` |
-| Linux | `decks4all-1.2-Linux-x86_64.tar.gz` | unpack, run `decks4all.sh` |
-| Source | `decks4all-1.2-source.zip` / `.tar.gz` | see `docs/BUILDING.md` |
+| Handheld (PortMaster) | `decks4all-1.34-PortMaster.zip` | unzip into `roms/ports/` |
+| Windows | `decks4all-1.34-Windows.zip` | unzip, run `decks4all.exe` |
+| macOS | `decks4all-1.34-macOS.zip` | unzip, double-click `Build on Mac.command` |
+| Linux | `decks4all-1.34-Linux-x86_64.tar.gz` | unpack, run `decks4all.sh` |
+| Source | `decks4all-1.34-source.zip` / `.tar.gz` | see `docs/BUILDING.md` |
 
 How to play: [`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
 
@@ -79,6 +92,7 @@ How to play: [`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
 | [`docs/BUILDING.md`](docs/BUILDING.md) | every platform's build, step by step |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | source map, threads, audio path, screen layout, platform layer, how to add actions / settings / skins / FX, testing |
 | [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | what changed |
+| [`docs/GOAL_STATUS.md`](docs/GOAL_STATUS.md) | implementation audit and remaining hardware validation |
 | [`THIRD_PARTY.md`](THIRD_PARTY.md) | libraries, fonts and their licences |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | reporting bugs, sending changes |
 

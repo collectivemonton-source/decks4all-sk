@@ -71,6 +71,7 @@ void editor_open(const char *path, const char *cache_dir) {
     if (!t) t = track_load(path, g_eng.rate, cache_dir, 0);
     memset(&g_ed, 0, sizeof g_ed);
     g_ed.t = t; g_ed.open = 1; g_ed.zoom = 4.f; g_ed.anchor = -1;
+    cues_load(cache_dir, t->path, &g_ed.cues);
     engine_lock();
     g_eng.ed_track = t; g_eng.ed_pos = 0; g_eng.ed_playing = 0; g_eng.ed_metro = 1; g_eng.ed_last_beat = -1000000;
     engine_unlock();
@@ -81,11 +82,54 @@ void editor_open(const char *path, const char *cache_dir) {
 void editor_close(void) {
     if (!g_ed.open) return;
     save_now();
+    if (g_ed.cues_dirty) cues_save(g_cache_dir, g_ed.t->path, &g_ed.cues, 0);
     engine_lock();
     g_eng.ed_track = NULL; g_eng.ed_playing = 0;
     engine_unlock();
     track_release(g_ed.t);
     g_ed.t = NULL; g_ed.open = 0;
+}
+
+void editor_hotcue(int slot) {
+    if (!g_ed.t || slot < 0 || slot >= 8) return;
+    double p=editor_pos();
+    if (p < 0 || p >= 3000) return;
+    g_ed.cues.hot[slot]=p;
+    g_ed.cues.end[slot]=0;
+    g_ed.cues.mask |= 1u<<slot;
+    g_ed.cues_dirty=1;
+    cues_save(g_cache_dir,g_ed.t->path,&g_ed.cues,0);
+    for (int k=0;k<2;k++) {
+        Deck *d=&g_eng.deck[k];
+        if (d->track && !strcmp(d->track->path,g_ed.t->path)) d->cues=g_ed.cues;
+    }
+    ui_toast("HOT CUE %d SET  %.2fs",slot+1,p);
+}
+
+static void editor_sync_cues(void) {
+    for (int k=0;k<2;k++) {
+        Deck *d=&g_eng.deck[k];
+        if (d->track && g_ed.t && !strcmp(d->track->path,g_ed.t->path)) d->cues=g_ed.cues;
+    }
+}
+
+void editor_hotcue_delete(int slot) {
+    if (!g_ed.t || slot < 0 || slot >= 8 || !(g_ed.cues.mask & (1u << slot))) return;
+    g_ed.cues.mask &= ~(1u << slot);
+    g_ed.cues.hot[slot] = g_ed.cues.end[slot] = 0;
+    g_ed.cues_dirty = 1;
+    cues_save(g_cache_dir, g_ed.t->path, &g_ed.cues, 0);
+    editor_sync_cues();
+    ui_toast("HOT CUE %d DELETED", slot + 1);
+}
+
+void editor_hotcue_clear_all(void) {
+    if (!g_ed.t || !g_ed.cues.mask) { ui_toast("NO HOT CUES TO CLEAR"); return; }
+    memset(&g_ed.cues, 0, sizeof g_ed.cues);
+    g_ed.cues_dirty = 1;
+    cues_save(g_cache_dir, g_ed.t->path, &g_ed.cues, 0);
+    editor_sync_cues();
+    ui_toast("ALL HOT CUES CLEARED");
 }
 
 void editor_poll(void) {
@@ -108,6 +152,7 @@ void editor_poll(void) {
 
 double editor_pos(void) {
     if (!g_ed.t) return 0;
+    if (remote_library_client()) return remote_seconds(2);
     return editor_display_pos(now_seconds()) / g_ed.t->rate;
 }
 

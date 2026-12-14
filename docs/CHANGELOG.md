@@ -1,5 +1,90 @@
 # Changelog
 
+## 1.342 patch
+
+- Fixed the single-deck mixer status tile on three-device handheld clients so
+  `HPF LOCK ON/OFF` follows the host deck state that is actually affecting
+  audio.
+
+## 1.34
+
+- Fixed the three-device multiplayer host waveform guide so Deck A and Deck B
+  handheld clients receive the full peak waveform, not only beat markers.
+- Made individual beat-grid lines opaque so all four beats in each bar remain
+  visible on handheld GLES renderers.
+
+## 1.33
+
+- Fixed FX settings selection so all four deck/direction slots address the
+  correct runtime effect and status panels show the active slot configuration.
+- Added settings hover and mouse-wheel navigation, including lower rows such
+  as Play button quantization on desktop/macOS and touch-capable builds.
+- Updated release metadata and package names to 1.33.
+
+## 1.33
+
+- Fixed FX settings selection so all four deck/direction slots address the
+  correct runtime effect and status panels show the active slot configuration.
+- Added settings hover and mouse-wheel navigation, including lower rows such
+  as Play button quantization on desktop/macOS and touch-capable builds.
+- Updated release metadata and package names to 1.33.
+
+## 1.3 local-audio update (December 2026)
+
+- Removed the experimental Audio over WiFi/250 ms PCM transport from the
+  settings and runtime. WiFi is now reserved for control, beat synchronization,
+  artwork and library metadata; every device renders to its own local output.
+- Legacy `wifi_master_audio` settings are ignored and are not written back.
+- Removed the audio callback handoff, reducing network/audio coupling on all
+  desktop, Android and PortMaster builds.
+- Added Share Library three-instance roles: one desktop Host plus independent
+  Deck A and Deck B handheld clients. The host fans out control/library
+  metadata and applies mixer changes from either client; audio remains local.
+
+## 1.3 alpha 2 (December 2026)
+
+- Added a dedicated UDP worker, lock-free audio queues, 250 ms timestamped
+  playout, redundant packets, clock drift compensation and gap counters.
+  Both units must use alpha 2. The larger control packets include waveform peaks.
+- Either player can be beat master. MASTER transfers control without moving the
+  mix output. The other playing deck takes over on master pause or track change.
+- Single Deck shows both titles, keys, artists and covers in the upper left.
+  MT, SYNC, PFL and BROWSE share four equal buttons on the right. Paired players
+  exchange small thumbnails outside the audio stream.
+- Added a small comparison waveform on single-player screens, live over WiFi,
+  from the other local deck on two screens or from a silent reference track.
+- Added slip, vinyl jog, momentary reverse and beat roll, manual loop in/out,
+  persistent hot cues and ten memory cues or loops per track.
+- Added key shift, reverse toggle, slip reverse and a second performance page.
+  Cue and loop quantize can use half, quarter or eighth beats.
+- Rekordbox XML exports retain track title, artist and tonality metadata and can
+  relocate absolute Music paths under `OD2_REKORDBOX_MUSIC`.
+- Grid Editor now uses tap START for play/pause and hold START for hotcue
+  editing. The default layer assigns D-pad left/up/down/right to cues 1–4 and
+  Y/X/B/A to cues 5–8, while custom START-layer mappings remain respected.
+- Holding START now exposes the same eight hotcue buttons in every performance
+  mode, with theme-colored overview regions and live pressed feedback from
+  gamepad or mapped MIDI input.
+- Added opt-in stereo DVS decoding, exported rekordbox XML browsing and
+  receive-only DJ LINK beat following. Includes a debug Android APK build.
+- Wireless master remains experimental. Test with music before relying on it.
+  No physical timecode media or CDJ hardware was available for validation.
+
+## 1.3 alpha 1 (December 2026)
+
+- Added Single Deck and Single Deck Multiplayer with an APK-inspired player,
+  optional mixer, per-track trim, eight temporary hot cues and two independent
+  gamepad/MIDI mapping profiles. Single mode unloads the second track and
+  skips its DSP and waveform allocation.
+- Added quantized auto loops from 1/32 to 64 beats, reloop and single-player
+  beat jumps from 1/2 to 128 beats.
+- Added explicit two-player LAN pairing, BPM and phase follow, three mixer
+  sharing modes, local outputs and an experimental wireless master on A.
+- Added a second SDL window with twin players or browser/grid view and
+  configurable mixer placement. The two screens use one audio engine.
+- See port/decks4all/CONTROLS.md for setup and testing limitations.
+  Android, DVS, rekordbox and branded network integrations are outside this alpha.
+
 ## 1.2 (December 2026)
 - **Stems.** A track with stems split on a computer (Demucs, UVR, Logic ...)
   in a `Track.stems/` folder or as `Track (Vocals).wav`-style files plays as
@@ -148,3 +233,14 @@
 ## 0.4.0
 Button & MIDI mapping, audio routing and headphone cue, six skins, grid
 editor improvements, play button quantization, echo and roll FX.
+# 1.3-alpha2 sync/control follow-up
+
+- WiFi master handoff now performs the same one-time phase snap and ongoing
+  PLL correction as local dual-deck SYNC.
+- Added multiplayer `LIBRARY SHARING` mode to the Sync settings model.
+- Single-deck right stick defaults to tempo minus/plus horizontally and deck
+  level down/up vertically.
+- Single-deck BROWSE control now exposes FX-slot and HPF-lock status above the
+  browser action.
+- Added a baked-in Quick playlist: SELECT+L2 adds the selected track and
+  SELECT+R2 exports portable M3U8, JSON and rekordbox XML files.

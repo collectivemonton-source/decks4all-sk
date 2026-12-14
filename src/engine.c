@@ -34,6 +34,10 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 Engine g_eng;
 static char   g_msg[160];
@@ -45,6 +49,16 @@ const char *OUT_MODE_NAMES[NOUTMODES] = { "STEREO MASTER", "SPLIT CUE (L master,
 const float *engine_cue_buffer(void) { return g_cue; }
 
 #define SUB 64
+
+/* fast tanh for the soft limiter: Padé [3,2] approximant, < 2 % relative
+ * error in the limiter's working range.  Clamped to [-1,1] because the
+ * Padé overshoots past |x| > 3; the branch is never taken in practice. */
+static inline float fast_tanhf(float x) {
+    float x2 = x * x;
+    float r = x * (27.f + x2) / (27.f + 9.f * x2);
+    return r > 1.f ? 1.f : r < -1.f ? -1.f : r;
+}
+
 
 /* ---- helpers ------------------------------------------------------------ */
 
@@ -92,6 +106,7 @@ double deck_beat_phase(const Deck *d) {
 static double snap_beat(const Deck *d, double pos) {
     if (!g_eng.quantize || !deck_has_grid(d)) return pos;
     double bf = beat_frames(d), o = d->track->first_beat * d->track->rate;
+    if (g_set.quant_div>1) bf/=g_set.quant_div;
     double k = round((pos - o) / bf);
     double s = o + k * bf;
     while (s < 0) s += bf;
@@ -100,6 +115,7 @@ static double snap_beat(const Deck *d, double pos) {
 /* the beat at or just before pos (a beat a few ms ahead counts) */
 static double beat_floor(const Deck *d, double pos) {
     double bf = beat_frames(d), o = d->track->first_beat * d->track->rate;
+    if (g_set.quant_div>1) bf/=g_set.quant_div;
     double k = floor((pos - o) / bf + 0.04);
     double s = o + k * bf;
     while (s < 0) s += bf;
@@ -113,15 +129,14 @@ static void svf_run(Svf *f, float *buf, int n, float target, int rate) {
     float a = fabsf(target);
     float wet = (a - 0.04f) / 0.12f; if (wet < 0) wet = 0; if (wet > 1) wet = 1;
     int mode = target >= 0 ? 1 : -1;
-    float cut = mode > 0 ? 20.f * powf(400.f, a) : 20000.f * powf(1.f / 130.f, a);
+    float cut = mode > 0 ? 20.f * fast_powf(8.64386f, a) : 20000.f * fast_powf(-7.02237f, a);
     if (f->cur_cut <= 0) f->cur_cut = cut;
     if (mode != f->mode) { f->mode = mode; f->ic1[0] = f->ic1[1] = f->ic2[0] = f->ic2[1] = 0; f->cur_cut = cut; }
-    /* glide in the log domain: ~10 ms */
-    f->cur_cut = expf(logf(f->cur_cut) + (logf(cut) - logf(f->cur_cut)) * 0.35f);
+    f->cur_cut += (cut - f->cur_cut) * 0.35f;
     if (wet <= 0) return;
     float fc = f->cur_cut, nyq = rate * 0.45f;
     if (fc > nyq) fc = nyq;
-    float g = tanf((float)M_PI * fc / rate), k = 1.f / 0.85f;
+    float g = fast_tanpif(fc / rate), k = 1.f / 0.85f;
     float a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     for (int i = 0; i < n; i++) {
         for (int ch = 0; ch < 2; ch++) {
@@ -150,7 +165,7 @@ static void svf_run(Svf *f, float *buf, int n, float target, int rate) {
 float eq_band_gain(float v) {
     if (v <= 0.002f) return 0.f;
     if (v < 0.5f) { float t = v / 0.5f; return t * t; }          /* kill .. 0 dB */
-    return powf(10.f, (v - 0.5f) / 0.5f * 6.f / 20.f);            /* 0 .. +6 dB */
+    return fast_db2lin((v - 0.5f) * 12.f);                         /* 0 .. +6 dB */
 }
 
 typedef struct { float a1, a2, a3; } SvfK;
@@ -177,7 +192,7 @@ static void eq_run(Deck *d, float *buf, int n, int rate) {
     }
     static SvfK c1, c2; static int crate;
     if (crate != rate) {
-        float g1 = tanf((float)M_PI * 250.f / rate), g2 = tanf((float)M_PI * 2500.f / rate);
+        float g1 = fast_tanpif(250.f / rate), g2 = fast_tanpif(2500.f / rate);
         c1.a1 = 1.f / (1.f + g1 * (g1 + EQ_K)); c1.a2 = g1 * c1.a1; c1.a3 = g1 * c1.a2;
         c2.a1 = 1.f / (1.f + g2 * (g2 + EQ_K)); c2.a2 = g2 * c2.a1; c2.a3 = g2 * c2.a2;
         crate = rate;
@@ -215,7 +230,7 @@ static void hpf_run(Deck *d, float *buf, int n, int rate) {
     float target = d->hpf_lock ? 1.f : 0.f;
     if (target == 0.f && d->hpf_wet <= 0.f) { d->hp_ic1[0] = d->hp_ic1[1] = d->hp_ic2[0] = d->hp_ic2[1] = 0; return; }
     float fc = g_eng.hpf_hz > 20 ? g_eng.hpf_hz : 600.f;
-    float g = tanf((float)M_PI * fc / rate), k = 1.41421356f;      /* Butterworth */
+    float g = fast_tanpif(fc / rate), k = 1.41421356f;             /* Butterworth */
     float a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     float step = 1.f / (0.015f * rate);                             /* 15 ms ramp */
     float w = d->hpf_wet;
@@ -237,6 +252,30 @@ static void hpf_run(Deck *d, float *buf, int n, int rate) {
 }
 
 /* ---- WSOLA key lock ------------------------------------------------------ */
+
+/* Resample the stretched output by a semitone ratio. The inverse ratio
+ * in ws_step keeps the transport clock and beat grid at the requested BPM.
+ * Build the short windowed sinc filters before opening the audio device. */
+#define SHIFT_PHASES 64
+static float shift_filter[25][SHIFT_PHASES][SHIFT_TAPS];
+static double shift_ratio[25];
+static void shift_init(void) {
+    for (int i=0;i<25;i++) {
+        double ratio=shift_ratio[i]=exp2((i-12)/12.);
+        double cut=.94/fmax(1.,ratio);
+        for (int p=0;p<SHIFT_PHASES;p++) {
+            float *filter=shift_filter[i][p];
+            double sum=0;
+            for (int k=0;k<SHIFT_TAPS;k++) {
+                double x=k-(SHIFT_TAPS/2-1)-p/(double)SHIFT_PHASES;
+                double sinc=x==0?cut:sin(M_PI*cut*x)/(M_PI*x);
+                filter[k]=sinc*(.5+.5*cos(M_PI*x/(SHIFT_TAPS/2)));
+                sum+=filter[k];
+            }
+            for (int k=0;k<SHIFT_TAPS;k++) filter[k]/=sum;
+        }
+    }
+}
 
 static void ws_reset(Wsola *w, double pos) {
     memset(w, 0, sizeof *w);
@@ -469,8 +508,35 @@ static double ws_step(Deck *d, double speed) {
     return base;
 }
 
+static void shift_render(Deck *d,float *out,int n,double stretch,double ratio) {
+    Wsola *w=&d->ws;
+    for (int i=0;i<n;i++) {
+        if (w->out_read>=w->out_avail) {
+            int carry=w->out_read-w->out_avail;
+            memcpy(w->out+2*WS_HS,w->out+2*(WS_HS-SHIFT_TAPS),2*SHIFT_TAPS*sizeof(float));
+            ws_step(d,stretch);
+            w->out_read=carry;
+        }
+        const float *filter=shift_filter[d->key_shift+12][(int)(w->fraction*SHIFT_PHASES)];
+        int start=w->out_read+1-SHIFT_TAPS;
+        float left=0,right=0;
+        for (int k=0;k<SHIFT_TAPS;k++) {
+            int frame=start+k;
+            if (frame<0) frame+=WS_HS+SHIFT_TAPS;
+            left+=w->out[2*frame]*filter[k];
+            right+=w->out[2*frame+1]*filter[k];
+        }
+        out[2*i]=left; out[2*i+1]=right;
+        w->fraction+=ratio;
+        int advance=(int)w->fraction;
+        w->fraction-=advance; w->out_read+=advance;
+    }
+}
+
 /* ---- one deck, one sub-block ------------------------------------------- */
 
+static void slip_start(Deck *,int);
+static void slip_end(Deck *,int);
 static void deck_render(Deck *d, float *o, int n) {
     memset(o, 0, sizeof(float) * 2 * n);
     Track *t = d->track;
@@ -506,12 +572,17 @@ static void deck_render(Deck *d, float *o, int n) {
         g_rg = d->stem_g; g_rgd = d->id;
     }
 
-    float j = d->jog, aj = fabsf(j);
-    int scrub = !d->playing && aj > 0.10f;
+    double platter=0; int dvs=dvs_render(d,n,&platter);
+    float j = dvs?0:d->jog, aj = fabsf(j);
+    int scrub = (!d->playing || d->vinyl) && aj > 0.10f;
+    if (scrub && d->slip && d->playing) slip_start(d,ACT_VINYL);
+    else slip_end(d,ACT_VINYL);
+    if (d->slipping && d->playing) d->slip_pos+=n*(1+d->tempo)*d->pll;
     if (!d->playing && !scrub) { d->ws_active = 0; d->cur_speed = 0; return; }
 
     double speed; float gain = 1.f;
-    if (d->spin) {
+    if (dvs) speed=platter;
+    else if (d->spin) {
         const float T = 1.4f, A = 0.06f, V = 3.0f;
         float t = d->spin_t;
         if (t < A) speed = d->spin_v0 + (-V - d->spin_v0) * (t / A);
@@ -531,11 +602,15 @@ static void deck_render(Deck *d, float *o, int n) {
         double bend = aj > 0.06f ? 1 + copysign(pow((aj - 0.06) / 0.94, 1.6), j) * 0.10 : 1;
         speed = (1 + d->tempo) * bend * d->pll;
     }
+    if (d->reverse && !dvs) speed=-fabs(speed);
     d->cur_speed = speed;
 
-    if (d->keylock && !scrub && !d->spin) {
+    double ratio=shift_ratio[d->key_shift+12],stretch=speed/ratio;
+    if (d->keylock && !dvs && !d->reverse && !scrub && !d->spin &&
+        (!d->loop_on || d->loop_end-d->loop_start>WS_HS*stretch)) {
         if (!d->ws_active) { ws_reset(&d->ws, d->pos); d->ws_active = 1; }
-        for (int i = 0; i < n; i++) {
+        if (d->key_shift) shift_render(d,o,n,stretch,ratio);
+        else for (int i = 0; i < n; i++) {
             if (d->ws.out_read >= d->ws.out_avail) ws_step(d, speed);
             o[2 * i]     = d->ws.out[2 * d->ws.out_read];
             o[2 * i + 1] = d->ws.out[2 * d->ws.out_read + 1];
@@ -543,7 +618,7 @@ static void deck_render(Deck *d, float *o, int n) {
         }
         /* audible position: output sample k of a step maps to base + k*speed,
          * and in_pos = base + WS_HS*speed, so what is sounding now is: */
-        d->pos = d->ws.in_pos - (d->ws.out_avail - d->ws.out_read) * speed;
+        d->pos = d->ws.in_pos - (d->ws.out_avail - d->ws.out_read - d->ws.fraction) * stretch;
         if (d->pos < 0) d->pos = 0;
         if (done && d->ws.in_pos >= total) { d->playing = 0; d->cue_preview = 0; d->pos = (double)total; d->ws_active = 0; d->cur_speed = 0; atomic_fetch_add(&d->jumps, 1); }
     } else {
@@ -614,12 +689,15 @@ static void deck_render(Deck *d, float *o, int n) {
 
 /* ---- sync: follow the other deck's tempo, lock the phase ---------------- */
 
+static void jump_to(Deck *d, double pos);
+
 static void sync_update(Deck *d, Deck *lead) {
     d->pll = 1.0;
     d->phase_err = 0;
-    if (!d->sync) return;
-    if (!analysed(d->track) || !analysed(lead->track)) return;
-    double lead_bpm = lead->track->bpm * (1 + lead->tempo);
+    if (!d->sync || d->reverse || d->slipping) return;
+    int remote = layout_single_deck();
+    if (!analysed(d->track) || (remote ? g_eng.peer_bpm<=0 : !analysed(lead->track))) return;
+    double lead_bpm = remote ? g_eng.peer_bpm : lead->track->bpm * (1 + lead->tempo);
     double r = lead_bpm / d->track->bpm, best = r, mult = 1;
     if (fabs(r * 2 - 1) < fabs(best - 1)) { best = r * 2; mult = 2; }
     if (fabs(r / 2 - 1) < fabs(best - 1)) { best = r / 2; mult = 0.5; }
@@ -627,8 +705,9 @@ static void sync_update(Deck *d, Deck *lead) {
     if (tempo > d->range) tempo = d->range;
     if (tempo < -d->range) tempo = -d->range;
     d->tempo = tempo;
-    if (mult != 1 || !d->playing || !lead->playing || d->loop_on || d->spin || lead->spin) return;
-    double e = deck_beat_phase(lead) - deck_beat_phase(d);
+    if (mult != 1 || !d->playing || !(remote ? g_eng.peer_playing : lead->playing) || d->loop_on || d->spin || (!remote && lead->spin)) return;
+    double phase = remote ? g_eng.peer_phase+(now_seconds()-g_eng.peer_time)*lead_bpm/60 : deck_beat_phase(lead);
+    double e = phase - deck_beat_phase(d);
     e -= floor(e + 0.5);                                  /* -0.5 .. 0.5 beats */
     d->phase_err = (float)e;
     double c = e * 0.9;
@@ -652,21 +731,21 @@ const char *XCURVE_NAMES[NXCURVES] = { "SMOOTH", "BLEND", "FULL", "SLOPE", "CUT"
 
 static float ramp_cos(float t) {           /* 0..1 -> 0..1, zero slope at both ends */
     if (t <= 0) return 0; if (t >= 1) return 1;
-    return 0.5f - 0.5f * cosf((float)M_PI * t);
+    return 0.5f - 0.5f * fast_cosf_q(3.14159265f * t);
 }
 void xfade_gains(int c, float x, float *a, float *b) {
     if (x < 0) x = 0; if (x > 1) x = 1;
     switch (c) {
     case 1: *a = 1 - x; *b = x; break;
-    case 2: *a = x <= .5f ? 1 : cosf((x - .5f) * (float)M_PI);
-            *b = x >= .5f ? 1 : cosf((.5f - x) * (float)M_PI); break;
+    case 2: *a = x <= .5f ? 1 : fast_cosf_q((x - .5f) * 3.14159265f);
+            *b = x >= .5f ? 1 : fast_cosf_q((.5f - x) * 3.14159265f); break;
     case 3: {
         float t = (x - 1.f / 3) * 3; if (t < 0) t = 0; if (t > 1) t = 1;
         float s = ramp_cos(t);
-        *a = cosf(s * (float)M_PI / 2); *b = sinf(s * (float)M_PI / 2); break;
+        *a = fast_cosf_q(s * 1.57079633f); *b = fast_sinf_q(s * 1.57079633f); break;
     }
     case 4: *a = 1 - ramp_cos((x - 0.96f) / 0.04f); *b = ramp_cos(x / 0.04f); break;
-    default: *a = cosf(x * (float)M_PI / 2); *b = sinf(x * (float)M_PI / 2); break;
+    default: *a = fast_cosf_q(x * 1.57079633f); *b = fast_sinf_q(x * 1.57079633f); break;
     }
     if (*a < 0) *a = 0; if (*b < 0) *b = 0;
 }
@@ -698,7 +777,7 @@ void deck_trim(Deck *d, float db) {
 void master_manual(float db) {
     if (db < -12) db = -12; if (db > 6) db = 6;
     g_eng.master_db = db;
-    g_eng.master_gain = powf(10.f, db * 0.05f);
+    g_eng.master_gain = fast_db2lin(db);
 }
 
 /* ---- master stage -------------------------------------------------------------
@@ -762,7 +841,7 @@ static void master_stage(float *o, int n, int any_playing) {
         }
     }
     /* apply manual + auto, ramped */
-    float g1 = powf(10.f, (g_eng.master_db + g_eng.mg_auto) * 0.05f), g0 = g_eng.mg_g;
+    float g1 = fast_db2lin(g_eng.master_db + g_eng.mg_auto), g0 = g_eng.mg_g;
     g_eng.mg_g = g1;
     if (g0 != 1.f || g1 != 1.f) {
         float gs = (g1 - g0) / n;
@@ -782,11 +861,11 @@ static void gain_stage(Deck *d, float *buf, int n, int audible) {
         float st = 3.f * n / g_eng.rate;
         if (fabsf(tgt - d->ag_cur) <= st) d->ag_cur = tgt; else d->ag_cur += tgt > d->ag_cur ? st : -st;
     }
-    float tr = d->trim_db, a = 1.f - expf(-(float)n / (0.03f * g_eng.rate));
+    float tr = d->trim_db, a = 1.f - fast_expf(-(float)n / (0.03f * g_eng.rate));
     d->trim_cur += (tr - d->trim_cur) * a;
     if (fabsf(tr - d->trim_cur) < 0.01f) d->trim_cur = tr;
     float db = d->ag_cur + d->trim_cur;
-    float g1 = db == 0 ? 1.f : powf(10.f, db * 0.05f), g0 = d->g_lin;
+    float g1 = fast_db2lin(db), g0 = d->g_lin;
     d->g_lin = g1; d->ag_ui = d->ag_cur; d->gain_ui = db;
     if (g0 == 1.f && g1 == 1.f) return;
     float gs = (g1 - g0) / n;
@@ -795,25 +874,42 @@ static void gain_stage(Deck *d, float *buf, int n, int audible) {
 
 void engine_render(float *out, int frames) {
     Uint64 t0 = SDL_GetPerformanceCounter();
+    static int remote_sync_seen;
     float db[SUB * 2];
     /* the fader is smoothed (~12 ms) and its gains ramped per sample, so
      * D-pad steps and fast cuts glide instead of stepping */
-    float sa = 1.f - expf(-(float)SUB / (0.012f * g_eng.rate));
+    float sa = 1.f - fast_expf(-(float)SUB / (0.012f * g_eng.rate));
     float pa, pb; xfade_gains(g_eng.xcurve, g_eng.xf_s, &pa, &pb);
+    if (layout_single_deck()) { pa = 1; pb = 0; }
     for (int off = 0; off < frames; off += SUB) {
         int n = frames - off < SUB ? frames - off : SUB;
         g_eng.xf_s += (g_eng.xfade - g_eng.xf_s) * sa;
         if (fabsf(g_eng.xfade - g_eng.xf_s) < 1e-4f) g_eng.xf_s = g_eng.xfade;
         float na, nb; xfade_gains(g_eng.xcurve, g_eng.xf_s, &na, &nb);
+        if (layout_single_deck()) { na = 1; nb = 0; }
         float *o = out + off * 2, *q = g_cue + off * 2;
         memset(o, 0, sizeof(float) * 2 * n);
         memset(q, 0, sizeof(float) * 2 * n);
-        sync_update(&g_eng.deck[0], &g_eng.deck[1]);
-        sync_update(&g_eng.deck[1], &g_eng.deck[0]);
+        if (layout_single_deck()) {
+            sync_update(&g_eng.deck[0], &g_eng.deck[1]);
+            /* A master hand-off is the network equivalent of pressing SYNC
+             * on the other local deck: snap a large phase error once, then
+             * let the same PLL used by dual-deck mode make fine corrections. */
+            if (g_eng.deck[0].sync && !remote_sync_seen && g_eng.peer_playing &&
+                fabs(g_eng.deck[0].phase_err) > .06 && !g_eng.deck[0].loop_on)
+                jump_to(&g_eng.deck[0], fmin(total_frames(g_eng.deck[0].track),
+                    g_eng.deck[0].pos + g_eng.deck[0].phase_err * beat_frames(&g_eng.deck[0])));
+            remote_sync_seen = g_eng.deck[0].sync;
+        }
+        if (!layout_single_deck()) {
+            sync_update(&g_eng.deck[0], &g_eng.deck[1]);
+            sync_update(&g_eng.deck[1], &g_eng.deck[0]);
+        }
         double phs[2];                                  /* beat phases at the sub-block start */
         for (int k = 0; k < 2; k++) phs[k] = deck_has_grid(&g_eng.deck[k]) ? deck_beat_phase(&g_eng.deck[k]) : -1e9;
         for (int k = 0; k < 2; k++) {
             Deck *d = &g_eng.deck[k];
+            if (k && layout_single_deck()) break;
             double ph0 = phs[k];
             if (d->play_wait && !d->playing) {
                 double f = quant_start_frames(d, &g_eng.deck[!k], phs[k], phs[!k]);
@@ -863,12 +959,12 @@ void engine_render(float *out, int frames) {
             int done = atomic_load_explicit(&et->decode_state, memory_order_acquire) == 1;
             int grid = g_eng.ed_metro && analysed(et);
             double bf = grid ? 60.0 / et->bpm * et->rate : 1, fo = grid ? et->first_beat * et->rate : 0;
-            static float cdec; if (cdec == 0) cdec = expf(-1.f / (0.012f * g_eng.rate));
+            static float cdec; if (cdec == 0) cdec = fast_expf(-1.f / (0.012f * g_eng.rate));
             /* with a headphone output, the preview plays there (the master keeps
              * playing the decks); a single stereo output plays it on the master */
             int on_cue = g_eng.out_mode != OUT_STEREO;
             float *eo = on_cue ? q : o;
-            float mg = 0.75f * powf(10.f, autogain_db(et) * 0.05f);
+            float mg = 0.75f * fast_db2lin(autogain_db(et));
             for (int i = 0; i < n; i++) {
                 int64_t f = (int64_t)g_eng.ed_pos;
                 if (f >= total) { if (done) g_eng.ed_playing = 0; break; }
@@ -885,7 +981,7 @@ void engine_render(float *out, int frames) {
                 }
                 float ck = 0;
                 if (g_eng.ed_ck_env > 1e-4f) {
-                    ck = sinf(2 * (float)M_PI * g_eng.ed_ck_ph) * g_eng.ed_ck_env * 0.45f;
+                    ck = fast_sin_full(g_eng.ed_ck_ph) * g_eng.ed_ck_env * 0.45f;
                     g_eng.ed_ck_ph += g_eng.ed_ck_inc; if (g_eng.ed_ck_ph >= 1) g_eng.ed_ck_ph -= 1;
                     g_eng.ed_ck_env *= cdec;
                 }
@@ -893,12 +989,22 @@ void engine_render(float *out, int frames) {
                 g_eng.ed_pos += 1;
             }
         }
-        master_stage(o, n, g_eng.deck[0].playing || g_eng.deck[1].playing);
+        /* Share Library keeps one audio owner. Host is authoritative; if the
+         * host disappears, Deck A becomes the audible fallback. Deck B never
+         * becomes an accidental second output. */
+        int suppress_local = 0;
+        if (g_set.sharing == 3) {
+            if (g_set.wifi_topology == 2) suppress_local = link_connected();
+            else if (g_set.wifi_topology == 3) suppress_local = 1;
+            else if (g_set.wifi_topology == 0 && g_set.role == 1) suppress_local = 1;
+        }
+        if (suppress_local) { memset(o, 0, sizeof(float) * 2 * n); memset(q, 0, sizeof(float) * 2 * n); }
+        master_stage(o, n, !suppress_local && (g_eng.deck[0].playing || g_eng.deck[1].playing));
         /* soft limiter: linear below the knee, tanh above it, never past 0 dBFS */
         float mpk = 0, kn = g_eng.lim_knee, kr = 1.f - kn, ki = 1.f / kr;
         for (int i = 0; i < n * 2; i++) {
             float x = o[i], ax = fabsf(x);
-            if (ax > kn) { float y = kn + kr * tanhf((ax - kn) * ki); o[i] = x < 0 ? -y : y; ax = y; }
+            if (ax > kn) { float y = kn + kr * fast_tanhf((ax - kn) * ki); o[i] = x < 0 ? -y : y; ax = y; }
             if (ax > mpk) mpk = ax;
         }
         if (mpk > g_eng.master_vu) g_eng.master_vu = mpk;
@@ -914,7 +1020,7 @@ void engine_render(float *out, int frames) {
                 if (m < mt) { m += ms; if (m > mt) m = mt; } else if (m > mt) { m -= ms; if (m < mt) m = mt; }
                 for (int c = 0; c < 2; c++) {
                     float x = (q[2 * i + c] * (1.f - m) + o[2 * i + c] * m) * lv, ax = fabsf(x);
-                    if (ax > 0.8f) { float y = 0.8f + 0.2f * tanhf((ax - 0.8f) / 0.2f); x = x < 0 ? -y : y; }
+                    if (ax > 0.8f) { float y = 0.8f + 0.2f * fast_tanhf((ax - 0.8f) / 0.2f); x = x < 0 ? -y : y; }
                     q[2 * i + c] = x;
                 }
             }
@@ -1007,6 +1113,10 @@ static void audio_thread_fp_setup(void) {
     unsigned csr; __asm__ volatile("stmxcsr %0" : "=m"(csr));
     csr |= 0x8040;                                   /* FTZ | DAZ */
     __asm__ volatile("ldmxcsr %0" :: "m"(csr));
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    struct sched_param sp = { .sched_priority = 50 };
+    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
 #endif
 }
 
@@ -1152,6 +1262,7 @@ static void fx_setup(void) {
 
 int engine_open(int want_rate, int block, int offline) {
     memset(&g_eng, 0, sizeof g_eng);
+    shift_init();
     for (int i = 0; i < WS_N; i++) g_win[i] = 0.5f - 0.5f * cosf(2 * (float)M_PI * i / WS_N);
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
@@ -1211,11 +1322,14 @@ static void jump_to(Deck *d, double pos) {
 }
 
 void deck_load(Deck *d, Track *t) {
+    CueBank bank={0};
+    if (t) cues_load(track_cache_dir(),t->path,&bank);
     float g = 0;                                       /* the track's remembered manual GAIN */
     if (t && g_eng.ag_trim_mode == TRIM_PER_TRACK) gain_override_load(track_cache_dir(), t->path, &g);
     engine_lock();
     Track *old = d->track;
     d->track = t;
+    d->cues=bank; d->last_hot=-1; d->key_shift=d->reverse=d->slipping=d->manual_in=0; d->loop_start = d->loop_end = 0;
     g_stemmix[d->id].t = NULL; g_stemmix[d->id].epoch |= 0xFFFFFF; /* stems mix cache: next sync wraps and clears (a new track may reuse the old one's address) */
     d->pos = 0; d->cue = 0; d->playing = 0; d->cue_preview = 0;
     d->loop_on = 0; d->ws_active = 0; d->pll = 1; d->declick = 0; d->play_wait = 0;
@@ -1236,7 +1350,7 @@ void deck_play(Deck *d) {
     else {
         if (!d->playing && d->track->total_frames > 0 && d->pos >= d->track->total_frames - 1) jump_to(d, d->cue);
         const Deck *lead = &g_eng.deck[!d->id];
-        if (!d->playing && g_eng.play_quant && d->sync && lead->playing && analysed(d->track) && analysed(lead->track)) {
+        if (!d->playing && g_eng.play_quant && d->sync && analysed(d->track) && (layout_single_deck() ? g_eng.peer_playing && g_eng.peer_bpm>0 : lead->playing && analysed(lead->track))) {
             d->play_wait = 1;                           /* starts on the lead's matching beat */
         } else {
             d->playing = !d->playing;
@@ -1251,11 +1365,14 @@ void deck_play(Deck *d) {
  * deck's (both run at the same effective tempo under SYNC), or -1 when the
  * conditions are gone and the deck should simply start now. */
 static double quant_start_frames(const Deck *d, const Deck *lead, double ph_d, double ph_l) {
-    if (!d->sync || !lead->playing || !analysed(d->track) || !analysed(lead->track)) return -1;
-    double lead_bpm = lead->track->bpm * (1 + lead->tempo);
+    int remote=layout_single_deck();
+    if (!d->sync || !analysed(d->track) || (remote ? !g_eng.peer_playing || g_eng.peer_bpm<=0 :
+        !lead->playing || !analysed(lead->track))) return -1;
+    double lead_bpm = remote ? g_eng.peer_bpm : lead->track->bpm * (1 + lead->tempo);
+    if (remote) ph_l=g_eng.peer_phase+(now_seconds()-g_eng.peer_time)*lead_bpm/60;
     double r = lead_bpm / d->track->bpm;
     if (fabs(r * 2 - 1) < fabs(r - 1) || fabs(r / 2 - 1) < fabs(r - 1)) return -1;   /* half / double: no phase lock */
-    double bpf = lead_bpm * lead->pll / 60.0 / g_eng.rate;                         /* lead beats per output frame */
+    double bpf = lead_bpm * (remote ? 1 : lead->pll) / 60.0 / g_eng.rate;                         /* lead beats per output frame */
     double delta = (ph_d - floor(ph_d)) - (ph_l - floor(ph_l));
     delta -= floor(delta);
     if (delta > 0.999) delta = 0;
@@ -1287,11 +1404,34 @@ void deck_cue_up(Deck *d) {
 }
 
 void deck_hpf_toggle(Deck *d) {
+    engine_lock();
     d->hpf_lock = !d->hpf_lock;
-    msg("DECK %c: HPF %d Hz %s", 'A' + d->id, (int)g_eng.hpf_hz, d->hpf_lock ? "LOCKED" : "off");
+    int on = d->hpf_lock;
+    engine_unlock();
+    msg("DECK %c: HPF %d Hz %s", 'A' + d->id, (int)g_eng.hpf_hz, on ? "LOCKED" : "off");
+}
+
+void deck_sync_align_remote(void) {
+    Deck *d = &g_eng.deck[0];
+    if (!layout_single_deck() || !d->sync || !deck_has_grid(d) || g_eng.peer_bpm <= 0) return;
+    engine_lock();
+    sync_update(d, &g_eng.deck[1]);
+    if (fabs(d->phase_err) > .06 && !d->loop_on && d->playing && g_eng.peer_playing)
+        jump_to(d, fmin(total_frames(d->track), d->pos + d->phase_err * beat_frames(d)));
+    engine_unlock();
 }
 
 void deck_sync_toggle(Deck *d) {
+    if (layout_single_deck()) {
+        if (!link_connected()) { msg("Connect in Sync over WiFi"); return; }
+        if (link_master()) { msg("Beat master %c", 'A'+g_set.role); return; }
+        if (!d->sync && (!deck_has_grid(d) || g_eng.peer_bpm<=0)) { msg("SYNC needs beat grids"); return; }
+        engine_lock();
+        d->sync ^= 1; d->pll = 1;
+        if (d->sync) { engine_unlock(); deck_sync_align_remote(); }
+        else engine_unlock();
+        msg("Beat sync %s",d->sync ? "ON" : "OFF"); return;
+    }
     Deck *o = &g_eng.deck[!d->id];
     if (d->sync) { engine_lock(); d->sync = 0; d->pll = 1; engine_unlock(); msg("DECK %c: SYNC off", 'A' + d->id); return; }
     if (!deck_has_grid(d) || !deck_has_grid(o)) { msg("SYNC needs both decks analysed"); return; }
@@ -1318,12 +1458,15 @@ void deck_sync_toggle(Deck *d) {
 
 void deck_loop_toggle(Deck *d) {
     if (!deck_ready(d)) return;
-    if (d->loop_on) { engine_lock(); d->loop_on = 0; engine_unlock(); msg("DECK %c: LOOP exit", 'A' + d->id); return; }
+    if (d->loop_on) { engine_lock(); slip_end(d,ACT_A_LOOP); d->loop_on = 0; engine_unlock(); msg("DECK %c: LOOP exit", 'A' + d->id); return; }
     if (!deck_has_grid(d)) { msg("DECK %c: no beat grid yet", 'A' + d->id); return; }
     engine_lock();
     double s = g_eng.quantize ? beat_floor(d, d->pos) : d->pos;
+    if (d->slip) slip_start(d,ACT_A_LOOP);
+    double len=d->loop_beats*beat_frames(d);
+    if (d->pos>=s+len) s+=floor((d->pos-s)/len)*len;
     d->loop_start = s;
-    d->loop_end = s + d->loop_beats * beat_frames(d);
+    d->loop_end = s+len;
     d->loop_on = 1;
     engine_unlock();
     msg("DECK %c: LOOP %g", 'A' + d->id, d->loop_beats);
@@ -1331,7 +1474,7 @@ void deck_loop_toggle(Deck *d) {
 
 void deck_loop_scale(Deck *d, float f) {
     float nb = d->loop_beats * f;
-    if (nb < 0.125f) nb = 0.125f; if (nb > 32) nb = 32;
+    if (nb < 1.f/32) nb = 1.f/32; if (nb > 64) nb = 64;
     engine_lock();
     d->loop_beats = nb;
     if (d->loop_on && deck_has_grid(d)) {
@@ -1344,11 +1487,12 @@ void deck_loop_scale(Deck *d, float f) {
 }
 
 void deck_keylock_toggle(Deck *d) {
-    engine_lock(); d->keylock = !d->keylock; d->ws_active = 0; engine_unlock();
+    engine_lock(); d->keylock = !d->keylock; d->key_shift=0; d->ws_active = 0; engine_unlock();
     msg("DECK %c: KEY LOCK %s", 'A' + d->id, d->keylock ? "on" : "off");
 }
 
 void deck_tempo_nudge(Deck *d, double delta) {
+    if (layout_single_deck() && d->sync) { msg("Turn SYNC off to change tempo"); return; }
     if (d->sync) {                         /* audio thread writes tempo while synced */
         engine_lock(); d->sync = 0; d->pll = 1; engine_unlock();
         msg("DECK %c: SYNC off (tempo moved)", 'A' + d->id);
@@ -1359,22 +1503,169 @@ void deck_tempo_nudge(Deck *d, double delta) {
 }
 
 void deck_tempo_reset(Deck *d) {
+    if (layout_single_deck() && d->sync) { msg("Turn SYNC off to change tempo"); return; }
     engine_lock(); d->sync = 0; d->pll = 1; d->tempo = 0; engine_unlock();
     msg("DECK %c: TEMPO 0", 'A' + d->id);
 }
 
-void deck_beat_jump(Deck *d, int beats) {
+static void cue_call(Deck *d,double in,double out) {
+    if (in*d->track->rate>=total_frames(d->track)) return;
+    jump_to(d,in*d->track->rate);
+    d->loop_on=out>in+.005 && out*d->track->rate<=total_frames(d->track);
+    if (d->loop_on) {
+        d->loop_start=d->pos; d->loop_end=out*d->track->rate;
+        if (deck_has_grid(d)) d->loop_beats=(d->loop_end-d->loop_start)/beat_frames(d);
+    }
+}
+static void slip_start(Deck *d,int action) {
+    if (d->slipping || !d->playing || d->loop_on) return;
+    d->slipping=action; d->slip_pos=d->pos;
+}
+static void slip_end(Deck *d,int action) {
+    if (d->slipping!=action) return;
+    d->slipping=0; d->loop_on=0;
+    jump_to(d,fmin(d->slip_pos,total_frames(d->track)));
+}
+static void store_cues(Deck *d) {
+    cues_save(track_cache_dir(),d->track->path,&d->cues,0);
+}
+void deck_hot(Deck *d,int slot) {
+    if (!deck_ready(d) || slot<0 || slot>=8) return;
+    CueBank *c=&d->cues;
+    int exists=c->mask&(1u<<slot);
+    engine_lock();
+    d->last_hot=slot;
+    if (exists) {
+        if (d->slip) slip_start(d,ACT_HOT1+slot%4);
+        cue_call(d,c->hot[slot],c->end[slot]);
+        d->playing=1; d->play_wait=0;
+    } else {
+        c->hot[slot]=(d->loop_on?d->loop_start:snap_beat(d,d->pos))/d->track->rate;
+        c->end[slot]=d->loop_on?d->loop_end/d->track->rate:0;
+        c->mask|=1u<<slot;
+    }
+    engine_unlock();
+    if (!exists) store_cues(d);
+}
+void deck_perform(Deck *d,int action,int pressed) {
+    if (action==ACT_SLIP || action==ACT_VINYL) {
+        if (!pressed) return;
+        engine_lock();
+        if (action==ACT_SLIP) d->slip^=1; else d->vinyl^=1;
+        engine_unlock();
+        msg("%s %s",action==ACT_SLIP?"SLIP":"VINYL",(action==ACT_SLIP?d->slip:d->vinyl)?"ON":"OFF");
+        return;
+    }
+    if (!deck_ready(d)) return;
+    engine_lock();
+    if (!pressed) {
+        slip_end(d,action);
+        if (action==ACT_REVERSE || action==ACT_SLIP_REV) d->reverse=0;
+        engine_unlock(); return;
+    }
+    CueBank *c=&d->cues;
+    int save=0;
+    double now=snap_beat(d,d->pos),sec=(d->loop_on?d->loop_start:now)/d->track->rate;
+    switch (action) {
+    case ACT_SHIFT_DOWN: case ACT_SHIFT_UP: case ACT_SHIFT_RESET: {
+        int value=action==ACT_SHIFT_RESET?0:d->key_shift+(action==ACT_SHIFT_UP?1:-1);
+        if (value>=-12 && value<=12 && value!=d->key_shift) {
+            d->key_shift=value; d->keylock=1; d->ws_active=0; d->declick=0;
+        }
+        msg("KEY SHIFT %+d",d->key_shift);
+        break;
+    }
+    case ACT_REV_TOGGLE:
+        d->reverse=!d->reverse;
+        msg("REVERSE %s",d->reverse?"ON":"OFF"); break;
+    case ACT_SLIP_REV:
+        if (d->playing && !d->slipping) { slip_start(d,action); d->reverse=1; }
+        break;
+    case ACT_LOOP_IN:
+        d->loop_on=0; d->loop_start=now; d->loop_end=0; d->manual_in=1;
+        msg("LOOP IN"); break;
+    case ACT_LOOP_OUT:
+        if (!d->manual_in || now-d->loop_start<.005*d->track->rate) { msg("Set an earlier LOOP IN"); break; }
+        d->loop_end=now; d->loop_on=1; d->manual_in=0;
+        if (deck_has_grid(d)) d->loop_beats=(now-d->loop_start)/beat_frames(d);
+        if (d->pos>=now) jump_to(d,d->loop_start);
+        msg("LOOP OUT"); break;
+    case ACT_REVERSE:
+        if (d->slip) slip_start(d,action);
+        d->reverse=1; break;
+    case ACT_ROLL:
+        if (!deck_has_grid(d) || !d->playing || d->slipping || d->loop_on) break;
+        slip_start(d,action);
+        { double len=beat_frames(d)*d->loop_beats;
+          double base=g_eng.quantize?beat_floor(d,d->pos):d->pos;
+          d->loop_start=base+fmax(0,floor((d->pos-base)/len))*len;
+          d->loop_end=d->loop_start+len; d->loop_on=1; }
+        break;
+    case ACT_MEM_SAVE: {
+        int i=0;
+        while (i<c->count && c->memory[i]<sec-.001) i++;
+        if (i<c->count && fabs(c->memory[i]-sec)<.001) { msg("Memory cue already stored"); break; }
+        if (c->count>=10) { msg("10 memory cues stored"); break; }
+        for (int j=c->count;j>i;j--) { c->memory[j]=c->memory[j-1]; c->out[j]=c->out[j-1]; }
+        c->memory[i]=sec; c->out[i]=d->loop_on?d->loop_end/d->track->rate:0;
+        c->count++; save=1; msg("MEMORY %d",i+1); break;
+    }
+    case ACT_MEM_NEXT: case ACT_MEM_PREV: case ACT_MEM_DELETE: {
+        int i=-1; double distance=1e9;
+        for (int j=0;j<c->count;j++) {
+            double delta=c->memory[j]-deck_seconds(d);
+            if (action==ACT_MEM_NEXT && delta<=.02) continue;
+            if (action==ACT_MEM_PREV && delta>=-.02) continue;
+            if (fabs(delta)<distance) { i=j; distance=fabs(delta); }
+        }
+        if (i<0) { msg("No memory cue"); break; }
+        if (action==ACT_MEM_DELETE) {
+            if (distance>.1) { msg("Call the memory cue to delete"); break; }
+            c->count--;
+            for (int j=i;j<c->count;j++) { c->memory[j]=c->memory[j+1]; c->out[j]=c->out[j+1]; }
+            save=1; msg("Memory cue deleted");
+        } else {
+            d->playing=d->play_wait=0;
+            cue_call(d,c->memory[i],c->out[i]); d->cue=d->pos;
+            msg("MEMORY %d / %d",i+1,c->count);
+        }
+        break;
+    }
+    case ACT_HOT_CLEAR:
+        if (d->last_hot>=0) {
+            c->mask&=~(1u<<d->last_hot); save=1;
+            msg("Hot cue %c deleted",'A'+d->last_hot); d->last_hot=-1;
+        }
+        break;
+    }
+    engine_unlock();
+    if (save) store_cues(d);
+}
+void deck_reloop(Deck *d) {
+    if (!deck_ready(d) || d->loop_end <= d->loop_start) return;
+    engine_lock();
+    if (d->loop_on) { slip_end(d,ACT_A_LOOP); d->loop_on = 0; }
+    else { if (d->slip) slip_start(d,ACT_A_LOOP); jump_to(d,d->loop_start); d->loop_on = 1; }
+    engine_unlock();
+}
+
+void deck_beat_jump(Deck *d, double beats) {
     if (!deck_has_grid(d)) { msg("DECK %c: no beat grid yet", 'A' + d->id); return; }
     engine_lock();
     double delta = beats * beat_frames(d);
     double np = d->pos + delta;
     double len = (double)total_frames(d->track);
+    if (len<=0) { engine_unlock(); return; }
+    if (d->loop_on) {
+        delta = fmax(-d->loop_start,fmin(delta,len-d->loop_end));
+        np = d->pos+delta;
+    }
     if (np < 0) np = 0; if (np > len - 1) np = len - 1;
     delta = np - d->pos;
     if (d->loop_on) { d->loop_start += delta; d->loop_end += delta; }
     jump_to(d, np);
     engine_unlock();
-    msg("DECK %c: JUMP %+d", 'A' + d->id, beats);
+    msg("DECK %c: JUMP %+g", 'A' + d->id, beats);
 }
 
 void deck_seek_seconds(Deck *d, double s) {

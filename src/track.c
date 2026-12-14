@@ -281,9 +281,19 @@ static void grid_file(const char *dir, const char *path, char *out, size_t n) {
     if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".grid");
 }
 
+void imported_grid_save(const char *dir,const char *path,double bpm,double first) {
+    char fn[1200],tmp[1220]; grid_file(dir,path,fn,sizeof fn);
+    strcat(fn,".rb"); snprintf(tmp,sizeof tmp,"%s.tmp",fn);
+    FILE *f=fopen(tmp,"w");
+    if (!f) return;
+    fprintf(f,"bpm = %.8f\nfirst_beat = %.8f\n",bpm,first);
+    if (!fclose(f)) plat_replace_file(tmp,fn);
+}
+
 int grid_override_load(const char *dir, const char *path, double *bpm, double *fb) {
     char fn[1200]; grid_file(dir, path, fn, sizeof fn);
     FILE *f = fopen(fn, "r");
+    if (!f) { strcat(fn,".rb"); f=fopen(fn,"r"); }
     if (!f) return 0;
     double b = 0, o = -1; char line[128];
     while (fgets(line, sizeof line, f)) {
@@ -563,6 +573,8 @@ static int loader_main(void *p) {
     atomic_fetch_add(&g_loaders, 1);
     double t0 = now_seconds();
     int cached = atomic_load(&t->analysed) != 0;
+    cover_load(&t->cover,t->path);
+    atomic_store_explicit(&t->cover_ready,1,memory_order_release);
 
     /* stems first, when the track has them; any trouble falls back to the track itself */
     if (t->want_stems && g_set.stems_on) {
@@ -693,7 +705,7 @@ Track *track_load(const char *path, int rate, const char *cache_dir, int want_st
     t->want_stems = want_stems;
     char sp[NSTEMS][1024];                           /* shown as STEMS at once, before they load */
     if (want_stems && g_set.stems_on && stems_find(path, sp)) atomic_store(&t->stem_state, STEMS_LOADING);
-    read_tags(path, t->title, sizeof t->title, t->artist, sizeof t->artist, t->key, sizeof t->key);
+    library_tags(path, t->title, sizeof t->title, t->artist, sizeof t->artist, t->key, sizeof t->key);
     t->rate = rate;
     t->wave_gain = 2.f;
     t->key_det = -1;
@@ -713,4 +725,41 @@ Track *track_load(const char *path, int rate, const char *cache_dir, int want_st
     if (t->thread) SDL_DetachThread(t->thread);
     else { atomic_store(&t->decode_state, -1); track_release(t); }
     return t;
+}
+
+/* Cue files keep seconds so changing the audio sample rate preserves positions.
+ * Imported XML has its own layer. Local edits always take precedence. */
+static void cue_file(char *file,const char *dir,const char *path,int imported) {
+    cache_file(dir,path,file,1200);
+    strcpy(file+strlen(file)-4,imported?".rbcue":".cue");
+}
+void cues_save(const char *dir,const char *path,const CueBank *bank,int imported) {
+    char file[1200],tmp[1240];
+    cue_file(file,dir,path,imported);
+    snprintf(tmp,sizeof tmp,"%s.tmp",file);
+    FILE *f=fopen(tmp,"w");
+    if (!f) { od2_log("Unable to save cues for %s",path); return; }
+    for (int i=0;i<8;i++) if (bank->mask&(1u<<i))
+        fprintf(f,"%d %.8f %.8f\n",i,bank->hot[i],bank->end[i]);
+    for (int i=0;i<bank->count;i++) fprintf(f,"-1 %.8f %.8f\n",bank->memory[i],bank->out[i]);
+    int ok=!ferror(f);
+    if (fclose(f)==0 && ok) plat_replace_file(tmp,file); else remove(tmp);
+}
+void cues_load(const char *dir,const char *path,CueBank *bank) {
+    char file[1200];
+    *bank=(CueBank){0};
+    cue_file(file,dir,path,0);
+    FILE *f=fopen(file,"r");
+    if (!f) { cue_file(file,dir,path,1); f=fopen(file,"r"); }
+    if (!f) return;
+    double a,b; int k;
+    while (fscanf(f,"%d%lf%lf",&k,&a,&b)==3) {
+        if (!(a>=0 && a<3000 && b>=0 && b<=3000)) continue;
+        if (k==-1 && bank->count<10) {
+            bank->memory[bank->count]=a; bank->out[bank->count++]=b;
+        } else if (k>=0 && k<8) {
+            bank->mask|=1u<<k; bank->hot[k]=a; bank->end[k]=b;
+        }
+    }
+    fclose(f);
 }
