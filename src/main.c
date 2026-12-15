@@ -667,6 +667,8 @@ static void continuous(float dt) {
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
         if (k && layout_single_deck()) continue;
+        g_ui.fx_stick[k] = 0;
+        g_ui.jog_user[k] = 0;
         float x = st[k * 2], y = st[k * 2 + 1];
         float ftarget = 0;                             /* stick FX: + up effect, - down effect */
         if (g_stick_used[k]) {                         /* a gesture was made: wait for the centre */
@@ -705,10 +707,18 @@ static void continuous(float dt) {
         /* the two effects are independent: a locked one holds (everywhere), the
          * other still follows the stick */
         float tg[2] = { ftarget > 0 ? ftarget : 0, ftarget < 0 ? -ftarget : 0 };
-        for (int i = 0; i < 2; i++) if (g_ui.fx_lock[k][i]) tg[i] = g_ui.fx_lock_val[k][i];
+        g_ui.fx_stick[k] = ftarget;
+        /* automix-owned FX holds while the stick rests. A real stick or MIDI
+         * move (past the centre) is the user's, and automix treats it as hands off */
+        for (int i = 0; i < 2; i++) {
+            if (g_ui.am_fx[k][i] && !g_ui.fx_lock[k][i] && fabsf(ftarget) < 0.12f)
+                tg[i] = g_ui.am_fx_amt[k][i];
+            if (g_ui.fx_lock[k][i]) tg[i] = g_ui.fx_lock_val[k][i];
+        }
         float jog=d->jog;
         link_sticks(k,&jog,tg);
         d->jog=jog;
+        g_ui.jog_user[k] = jog;
         float a = dt * 18; if (a > 1) a = 1;
         for (int i = 0; i < 2; i++) {
             d->fx_amt[i] += (tg[i] - d->fx_amt[i]) * a;
@@ -975,6 +985,15 @@ static void run_cmd(const char *c) {
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
     else if (IS("pq")) { g_set.play_quant = (int)v; g_eng.play_quant = (int)v; }
     else if (IS("automix")) g_set.automix = (int)v & 3;                    /* automix.c test */
+    else if (IS("amstyle")) g_set.automix_style = (int)v ? 1 : 0;
+    else if (IS("amtr")) automix_force_style((int)v);
+    else if (IS("amint")) { int x = (int)v; if (x < 0) x = 0; if (x > 100) x = 100; g_set.automix_intensity = x; }
+    else if (IS("glitch")) { int x = (int)v; if (x < 0) x = 0; if (x > 100) x = 100; g_set.glitch_amount = x; }
+    else if (IS("targetbpm")) { int x = (int)v; g_set.automix_target_bpm = (x >= 60 && x <= 220) ? x : 0; }
+    else if (IS("amselftest")) automix_selftest();
+    else if (IS("amcfg")) od2_log("amcfg: style %d intensity %d glitch %d target %d",
+        g_set.automix_style, g_set.automix_intensity, g_set.glitch_amount, g_set.automix_target_bpm);
+    else if (IS("amxlog")) automix_debug();
     else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
         automix_state(), g_eng.deck[0].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[0]), g_eng.deck[0].volume, g_eng.deck[0].eq[2], g_eng.deck[0].sync,
         g_eng.deck[1].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[1]), g_eng.deck[1].volume, g_eng.deck[1].eq[2], g_eng.deck[1].sync, g_eng.xfade);

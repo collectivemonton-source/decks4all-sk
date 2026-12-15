@@ -602,6 +602,8 @@ static void deck_render(Deck *d, float *o, int n) {
         double bend = aj > 0.06f ? 1 + copysign(pow((aj - 0.06) / 0.94, 1.6), j) * 0.10 : 1;
         speed = (1 + d->tempo) * bend * d->pll;
     }
+    /* automix tape-stop. 0 leaves the rate alone. Sync follows tempo, not this. */
+    if (!dvs && d->brake > 0.02f && d->brake < 0.999f) speed *= d->brake;
     if (d->reverse && !dvs) speed=-fabs(speed);
     d->cur_speed = speed;
 
@@ -1332,7 +1334,7 @@ void deck_load(Deck *d, Track *t) {
     d->cues=bank; d->last_hot=-1; d->key_shift=d->reverse=d->slipping=d->manual_in=0; d->loop_start = d->loop_end = 0;
     g_stemmix[d->id].t = NULL; g_stemmix[d->id].epoch |= 0xFFFFFF; /* stems mix cache: next sync wraps and clears (a new track may reuse the old one's address) */
     d->pos = 0; d->cue = 0; d->playing = 0; d->cue_preview = 0;
-    d->loop_on = 0; d->ws_active = 0; d->pll = 1; d->declick = 0; d->play_wait = 0;
+    d->loop_on = 0; d->ws_active = 0; d->pll = 1; d->declick = 0; d->play_wait = 0; d->brake = 0;
     if (g_eng.ag_trim_mode != TRIM_STAYS) { d->trim_db = g; d->trim_cur = g; }
     for (int q = 0; q < NSTEMS; q++) {                 /* stems: all back on, unless they stay (Settings > Stems) */
         if (!g_set.stem_keep) { d->stem_vol[q] = 1.f; d->stem_mute[q] = 0; }

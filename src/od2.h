@@ -294,6 +294,7 @@ typedef struct Deck {
     double  pos;                  /* frames */
     int     playing;
     double  tempo;                /* pitch fraction, e.g. 0.025 = +2.5 % */
+    float   brake;                /* 0 off. automix tape-stop: multiplies playback rate only, not the synced tempo */
     double  range;                /* 0.08, 0.16, 0.50 */
     int     keylock;
 
@@ -482,6 +483,9 @@ extern const char *AUTOMIX_NAMES[4];
 void    automix_tick(const char *cache_dir);        /* UI thread, every frame */
 int     automix_multiplayer(void);                  /* AUTOMIX is off here */
 const char *automix_state(void);
+void        automix_selftest(void);             /* headless checks, logs amselftest: */
+void        automix_debug(void);                /* one amxlog line */
+void        automix_force_style(int tr);        /* test hook: -1 picker, else a transition */
 
 /* ---- library (library.c) ----------------------------------------------- */
 typedef struct {
@@ -686,6 +690,12 @@ typedef struct {
     int   map_confirm;
     uint8_t pad_held[20];           /* physical pad state for pressed-button feedback */
     Uint32 splash_until;             /* shared three-second startup splash */
+    /* automix expressive FX hold: continuous() keeps these amounts while the
+     * stick is at rest, so FX the computer started is not read as a hand on the stick */
+    float fx_stick[2];            /* stick / MIDI FX target this frame, -1..1 */
+    float jog_user[2];            /* jog the stick asked for, before an automix scratch */
+    int   am_fx[2][2];            /* automix owns this FX slot */
+    float am_fx_amt[2][2];
 } UiState;
 
 /* ---- settings (main.c) -------------------------------------------------- */
@@ -741,6 +751,10 @@ typedef struct {
     /* dual-screen presentation. */
     int dual_view;         /* reserved for the detailed dual-display submenu */
     int automix;           /* automix.c: 0 off, 1 automix, 2 VS computer on deck A, 3 on deck B (not saved: starts off) */
+    int automix_style;     /* 0 classic (default, same mixes as before), 1 expressive */
+    int automix_intensity; /* 0..100, how deep expressive moves are. Classic ignores it */
+    int glitch_amount;     /* 0..100, expressive glitch layer. 0 = none (default) */
+    int automix_target_bpm;/* 0 off. Between mixes, drift the leader toward this BPM */
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
@@ -851,6 +865,10 @@ enum {
     SET_PLAYED, SET_KEYSRC,
     SET_BPM_RANGE,                     /* the folder on screen (folder_range) */
     SET_AUTOMIX,                       /* automix.c: OFF, AUTOMIX, VS COMPUTER A / B (not saved) */
+    SET_AUTOMIX_STYLE,                 /* classic | expressive, saved */
+    SET_AUTOMIX_INTENSITY,             /* 0..100, saved */
+    SET_GLITCH,                        /* glitch_amount 0..100, saved, default 0 */
+    SET_AUTOMIX_BPM,                   /* automix_target_bpm, 0 off, saved */
     NSETTINGS
 };
 /* stems and layout submenu rows (settings.c) */
