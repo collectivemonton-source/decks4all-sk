@@ -1,10 +1,21 @@
 # Changelog
 
-## 1.342 patch
+## 1.412 patch
 
-- Fixed the single-deck mixer status tile on three-device handheld clients so
-  `HPF LOCK ON/OFF` follows the host deck state that is actually affecting
-  audio.
+- Rebuilt the 1.41 analysis changes with a versioned cache format so existing
+  analysis files are safely re-created instead of being read with the wrong
+  header layout.
+- Completed bar-phase propagation to the grid editor, phase meter and remote
+  deck views. Manual grid edits explicitly become bar 1.
+
+## 1.41
+
+- Added harmonic mid-band onset energy for melodic and ambient intros.
+- Added drift-aware tempo selection for tracks whose attacks move against a
+  single global BPM.
+- Added automatic four-beat downbeat detection and bar-aware grid reporting.
+- Added a sync tempo-match setting that can lock synchronization to 1:1 BPM.
+- Added double-deck multiplayer support for remote host control.
 
 ## 1.34
 

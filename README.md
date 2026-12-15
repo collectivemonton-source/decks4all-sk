@@ -1,4 +1,4 @@
-# decks4all 1.34
+# decks4all 1.41
 
 A single- or double-deck DJ player written in C11 on SDL2.
 
@@ -78,11 +78,11 @@ Ideas and feature wishes are welcome too. Thank you for playing with it!
 ## Get it running
 | Where | Download | How |
 |--|--|--|
-| Handheld (PortMaster) | `decks4all-1.34-PortMaster.zip` | unzip into `roms/ports/` |
-| Windows | `decks4all-1.34-Windows.zip` | unzip, run `decks4all.exe` |
-| macOS | `decks4all-1.34-macOS.zip` | unzip, double-click `Build on Mac.command` |
-| Linux | `decks4all-1.34-Linux-x86_64.tar.gz` | unpack, run `decks4all.sh` |
-| Source | `decks4all-1.34-source.zip` / `.tar.gz` | see `docs/BUILDING.md` |
+| Handheld (PortMaster) | `decks4all-1.41-PortMaster.zip` | unzip into `roms/ports/` |
+| Windows | `decks4all-1.41-Windows.zip` | unzip, run `decks4all.exe` |
+| macOS | `decks4all-1.41-macOS.zip` | unzip, double-click `Build on Mac.command` |
+| Linux | `decks4all-1.41-Linux-x86_64.tar.gz` | unpack, run `decks4all.sh` |
+| Source | `decks4all-1.41-source.zip` / `.tar.gz` | see `docs/BUILDING.md` |
 
 How to play: [`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
 

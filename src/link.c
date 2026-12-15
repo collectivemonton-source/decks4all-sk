@@ -41,7 +41,7 @@ BeatGuide peer_guide;
 static RemoteLibEntry *g_remote_lib;
 int g_remote_lib_n;
 static int lib_request_in[2] = {-1,-1};
-static int request_deck;
+static int request_deck, request_deck_in[2];
 static int queued=-1;
 static unsigned queued_revision,request_revision[2];
 /* UI thread only. Repeat recent edges so fast cue taps survive a missed poll.
@@ -77,7 +77,10 @@ static void receive_controls(const uint32_t *packet,int k) {
         const uint32_t *event=p+5+2*((end-n)%EVENTS);
         float v; memcpy(&v,event+1,sizeof v);
         if(!isfinite(v)) continue;
-        switch(event[0]) {
+        uint32_t cmd=event[0];
+        /* Bit 8: double-deck multiplayer client targets deck B */
+        if(cmd&0x100) { d=&g_eng.deck[1]; cmd&=~0x100u; } else d=&g_eng.deck[k];
+        switch(cmd) {
         case LINK_CMD_PLAY: deck_play(d); break;
         case LINK_CMD_CUE_DOWN: deck_cue_down(d); break;
         case LINK_CMD_CUE_UP: deck_cue_up(d); break;
@@ -87,7 +90,7 @@ static void receive_controls(const uint32_t *packet,int k) {
         case LINK_CMD_TEMPO: if(fabsf(v)<=.1f) deck_tempo_nudge(d,v); break;
         case LINK_CMD_MT: deck_keylock_toggle(d); break;
         case LINK_CMD_HPF: deck_hpf_toggle(d); break;
-        case LINK_CMD_PFL: g_eng.pfl[k]=!g_eng.pfl[k]; break;
+        case LINK_CMD_PFL: { int dk=d==&g_eng.deck[1]?1:0; g_eng.pfl[dk]=!g_eng.pfl[dk]; } break;
         case LINK_CMD_HOT: if(v>=0 && v<8) deck_hot(d,(int)v); break;
         case LINK_CMD_SCALE: if(v==.5f || v==2) deck_loop_scale(d,v); break;
         case LINK_CMD_LOOP: deck_loop_toggle(d); break;
@@ -126,14 +129,14 @@ int link_remote_library_count(void) { return g_remote_lib_n; }
 const RemoteLibEntry *link_remote_library_entry(int i) { return i >= 0 && i < g_remote_lib_n ? &g_remote_lib[i] : NULL; }
 void link_remote_library_request(int i, int deck) {
     if (i >= 0 && i < g_remote_lib_n) {
-        (void)deck; queued=i; queued_revision++;
+        queued=i | (deck ? 0x10000 : 0); queued_revision++;
     }
 }
 int link_remote_library_take_request(void) {
     for (int j=0;j<2;j++) {
         int i=lib_request_in[j]; lib_request_in[j]=-1;
         if(request_revision[j]!=library_revision) continue;
-        if (i>=0) { request_deck=j; return i; }
+        if (i>=0) { request_deck=request_deck_in[j]; return i; }
     }
     return -1;
 }
@@ -561,8 +564,8 @@ static void start(void) {
     configure_host_layout();
     external=g_set.dj_player;
     role=g_set.role; session=g_set.session; sharing=g_set.sharing;
-    if (g_set.single!=(external?1:2) && g_set.single!=3 && !(host_instance() && !external && !g_set.single)) {
-        ui_toast(external?"Choose SINGLE DECK for external beats":"Choose SINGLE DECK MULTIPLAYER in Layout"); return;
+    if (g_set.single!=(external?1:2) && g_set.single!=3 && g_set.single!=4 && !(host_instance() && !external && !g_set.single)) {
+        ui_toast(external?"Choose SINGLE DECK for external beats":"Choose a multiplayer layout"); return;
     }
     if (three_instance()) role=g_set.wifi_topology-1;
     reset_cache(); head=cache_tail=0;

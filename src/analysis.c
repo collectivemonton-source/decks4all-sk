@@ -56,6 +56,7 @@ struct Analyzer {
     Biquad  w_lp, w_hp;          /* waveform bands: <250 Hz, >2.5 kHz */
     Biquad  k_lp1, k_lp2;        /* kick band, 4th order ~120 Hz */
     Biquad  h_hp;                /* onset high band > 3 kHz */
+    Biquad  m_hp, m_lp;          /* mid band 300-2000 Hz (harmonic onsets) */
 
     /* waveform */
     double  col_len, col_acc;
@@ -64,8 +65,8 @@ struct Analyzer {
 
     /* onset envelope */
     double  hop_len, hop_acc;
-    double  e_low, e_hi; int e_n;
-    FVec    env_low, env_hi;
+    double  e_low, e_hi, e_mid; int e_n;
+    FVec    env_low, env_hi, env_mid;
 
     /* fine kick envelope */
     double  fine_len, fine_acc, f_sum; int f_n;
@@ -107,6 +108,8 @@ Analyzer *analyzer_new(int rate, Track *publish_to) {
     bq_lp(&a->k_lp1, 120, rate, 0.707);
     bq_lp(&a->k_lp2, 120, rate, 0.707);
     bq_hp(&a->h_hp, 3000, rate, 0.707);
+    bq_hp(&a->m_hp, 300, rate, 0.707);
+    bq_lp(&a->m_lp, 2000, rate, 0.707);
     a->col_len  = rate / WAVE_CPS;
     a->hop_len  = rate / ENV_RATE;
     a->fine_len = rate / FINE_RATE;
@@ -167,12 +170,14 @@ void analyzer_feed(Analyzer *a, const int16_t *s, int frames) {
         /* onset bands */
         double k = bq_run(&a->k_lp2, bq_run(&a->k_lp1, x));
         double h = bq_run(&a->h_hp, x);
-        a->e_low += k * k; a->e_hi += h * h; a->e_n++;
+        double m = bq_run(&a->m_lp, bq_run(&a->m_hp, x));
+        a->e_low += k * k; a->e_hi += h * h; a->e_mid += m * m; a->e_n++;
         if (++a->hop_acc >= a->hop_len) {
             a->hop_acc -= a->hop_len;
             fv_push(&a->env_low, (float)log(1e-9 + a->e_low / a->e_n));
             fv_push(&a->env_hi,  (float)log(1e-9 + a->e_hi  / a->e_n));
-            a->e_low = a->e_hi = 0; a->e_n = 0;
+            fv_push(&a->env_mid, (float)log(1e-9 + a->e_mid / a->e_n));
+            a->e_low = a->e_hi = a->e_mid = 0; a->e_n = 0;
         }
         a->f_sum += x * x; a->f_n++;                         /* full-band energy */
         if (++a->fine_acc >= a->fine_len) {
@@ -444,12 +449,15 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     int n = a->env_low.n;
     if (n < (int)(ENV_RATE * 8)) return -1;                 /* < 8 s: no tempo */
 
-    /* onset curve: rectified log-energy flux, local mean removed */
+    /* onset curve: rectified log-energy flux, local mean removed.
+     * Mid-band (300-2000 Hz) flux catches harmonic changes that the kick and
+     * hi-hat bands miss in ambient / pad intros and melodic passages. */
     float *o = calloc(n, sizeof(float));
     for (int t = 1; t < n; t++) {
         float dl = a->env_low.v[t] - a->env_low.v[t - 1];
         float dh = a->env_hi.v[t]  - a->env_hi.v[t - 1];
-        o[t] = (dl > 0 ? dl : 0) + 0.5f * (dh > 0 ? dh : 0);
+        float dm = a->env_mid.v[t] - a->env_mid.v[t - 1];
+        o[t] = (dl > 0 ? dl : 0) + 0.5f * (dh > 0 ? dh : 0) + 0.3f * (dm > 0 ? dm : 0);
     }
     {
         int W = (int)(ENV_RATE * 0.5);
@@ -572,8 +580,24 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     free(ol);
     double bpm0 = bb;
     double fb = bb, fs = -1;
+    /* Drift-aware sweep: a tempo that drifts against the kicks across the track
+     * gets a penalty, so the sweep naturally finds the tempo where the grid
+     * stays locked from start to finish. Tracks with live drummers or tape-era
+     * wobble converge on the best single tempo rather than an average. */
+    int have_fine = a->fine.n > 100;
+    float *flog = NULL; int fn = 0;
+    if (have_fine) {
+        fn = a->fine.n;
+        flog = malloc(fn * sizeof(float));
+        for (int i = 0; i < fn; i++) flog[i] = logf(a->fine.v[i] + 1e-6f);
+    }
     for (double b = bb - 0.08; b <= bb + 0.08; b += 0.002) {
         double sc = fold_score(o, n, 60 * ENV_RATE / b, 64, NULL);
+        if (have_fine && r->duration > 30) {
+            double d = grid_drift(flog, fn, o, n, b, r->duration);
+            if (d < 0.025) sc *= 1.0 + 0.15 * (0.025 - d) / 0.025;
+            else sc *= fmax(0.7, 1.0 - 2.0 * (d - 0.025));
+        }
         if (sc > fs) { fs = sc; fb = b; }
     }
     /* Snap to an integer (or .5) BPM when the difference could not be told
@@ -588,14 +612,11 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
         if (drift < 0.04) { fb = snaps[i]; fs = fold_score(o, n, 60 * ENV_RATE / fb, 64, NULL); break; }
     }
     /* whole numbers first (see whole_bpm) */
-    if (a->fine.n > 100) {
-        int fn = a->fine.n;
-        float *f = malloc(fn * sizeof(float));
-        for (int i = 0; i < fn; i++) f[i] = logf(a->fine.v[i] + 1e-6f);
-        double w = whole_bpm(f, fn, o, n, fb, r->duration, atomic_load(&g_bpm_lo));
-        free(f);
+    if (have_fine) {
+        double w = whole_bpm(flog, fn, o, n, fb, r->duration, atomic_load(&g_bpm_lo));
         if (w != fb) { fb = w; fs = fold_score(o, n, 60 * ENV_RATE / fb, 64, NULL); }
     }
+    free(flog);
     if (getenv("OD2_DEBUG_TEMPO"))
         fprintf(stderr, "  coarse %.2f, fold %.3f, final %.4f score %.3f\n", bpm0, bb, fb, fs);
     r->bpm = fb;
@@ -605,6 +626,60 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
      * to side-chain pumping that drags any mean-based phase) */
     double P = 60 * ENV_RATE / fb, ph = 0;
     fold_score(o, n, P, 128, &ph);
+
+    /* Downbeat detection: fold the kick-band onset at 4× the beat period.
+     * In a 4/4 bar the kick pattern has a period of 4 beats, with beat 1
+     * (the downbeat) carrying the strongest accent.  Rebuild kick-only onsets
+     * from env_low (already freed as ol, but env_low is still alive). */
+    r->bar_phase = 0;
+    {
+        float *ko = calloc(n, sizeof(float));
+        for (int t = 1; t < n; t++) {
+            float dl = a->env_low.v[t] - a->env_low.v[t - 1];
+            ko[t] = dl > 0 ? dl : 0;
+        }
+        int W = (int)(ENV_RATE * 0.5);
+        float *km = calloc(n, sizeof(float));
+        double acc = 0;
+        for (int t = 0; t < n; t++) {
+            acc += ko[t]; if (t >= W) acc -= ko[t - W];
+            km[t] = (float)(acc / (t < W ? t + 1 : W));
+        }
+        for (int t = 0; t < n; t++) { float v = ko[t] - km[t]; ko[t] = v > 0 ? v : 0; }
+        free(km);
+        double bar_P = 4 * P;
+        if (bar_P > 1 && n > (int)(bar_P * 4)) {
+            double bh[256] = {0};
+            int bins = 128;
+            double inv = bins / bar_P, fbb = bins, ib = 1.0 / bins;
+            for (int t = 0; t < n; t++) {
+                if (ko[t] <= 0) continue;
+                double pos = fmod_pos(t * inv, fbb, ib);
+                int b0 = (int)pos; double fr = pos - b0;
+                bh[b0] += ko[t] * (1 - fr);
+                bh[b0 + 1 == bins ? 0 : b0 + 1] += ko[t] * fr;
+            }
+            /* smooth and find the peak in each quarter (each beat of the bar) */
+            double sh[128];
+            for (int b = 0; b < bins; b++)
+                sh[b] = 0.25 * bh[(b + bins - 1) % bins] + 0.5 * bh[b] + 0.25 * bh[(b + 1) % bins];
+            double qtr_e[4] = {0};
+            int qsz = bins / 4;
+            for (int q = 0; q < 4; q++) {
+                double peak = 0;
+                for (int b = q * qsz; b < (q + 1) * qsz; b++)
+                    if (sh[b] > peak) peak = sh[b];
+                qtr_e[q] = peak;
+            }
+            int best = 0;
+            for (int q = 1; q < 4; q++) if (qtr_e[q] > qtr_e[best]) best = q;
+            r->bar_phase = best;
+            if (getenv("OD2_DEBUG_TEMPO"))
+                fprintf(stderr, "  downbeat: quarter energies [%.2f %.2f %.2f %.2f] -> beat %d\n",
+                        qtr_e[0], qtr_e[1], qtr_e[2], qtr_e[3], best + 1);
+        }
+        free(ko);
+    }
     free(o);
     double period = 60.0 / fb;
     /* flux at hop t marks energy that arrived during hop t: centre of hop */
@@ -684,7 +759,7 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
 
 void analyzer_free(Analyzer *a) {
     if (!a) return;
-    free(a->wave); free(a->env_low.v); free(a->env_hi.v); free(a->fine.v); free(a->ld.v);
+    free(a->wave); free(a->env_low.v); free(a->env_hi.v); free(a->env_mid.v); free(a->fine.v); free(a->ld.v);
     keydet_free(a->kd);
     free(a);
 }

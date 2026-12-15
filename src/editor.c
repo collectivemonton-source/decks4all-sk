@@ -38,11 +38,14 @@ static void apply(double bpm, double fb, int user) {
     if (bpm < 40) bpm = 40; if (bpm > 300) bpm = 300;
     fb = norm_fb(fb, bpm);
     engine_lock();
-    t->bpm = bpm; t->first_beat = fb;
+    t->bpm = bpm; t->first_beat = fb; t->bar_phase = 0;
     atomic_store(&t->analysed, 1);
     for (int k = 0; k < 2; k++) {                    /* same file on a deck, other object */
         Track *dt = g_eng.deck[k].track;
-        if (dt && dt != t && !strcmp(dt->path, t->path)) { dt->bpm = bpm; dt->first_beat = fb; atomic_store(&dt->analysed, 1); }
+        if (dt && dt != t && !strcmp(dt->path, t->path)) {
+            dt->bpm = bpm; dt->first_beat = fb; dt->bar_phase = 0;
+            atomic_store(&dt->analysed, 1);
+        }
     }
     engine_unlock();
     g_ed.user_grid = user;
@@ -185,8 +188,10 @@ int editor_bar_beat(double s, int *bar, int *beat) {
     if (!has_grid()) return 0;
     double per = 60.0 / g_ed.t->bpm;
     long k = (long)floor((s - g_ed.t->first_beat) / per + 1e-6);
-    if (k < 0) return 0;
-    *bar = (int)(k / 4) + 1; *beat = (int)(k % 4) + 1;
+    long grid_beat = k + g_ed.t->bar_phase;
+    long bar_index = grid_beat >= 0 ? grid_beat / 4 : -((-grid_beat + 3) / 4);
+    if (bar_index < 0) return 0;
+    *bar = (int)bar_index + 1; *beat = (int)(grid_beat - bar_index * 4) + 1;
     return 1;
 }
 

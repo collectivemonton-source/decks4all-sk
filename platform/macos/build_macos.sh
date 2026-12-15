@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds "decks4all.app" on a Mac (Apple Silicon or Intel).
 #
-#   cd decks4all-1.34 && ./platform/macos/build_macos.sh
+#   cd decks4all-1.41 && ./platform/macos/build_macos.sh
 #
 # Needs: Xcode Command Line Tools (the script offers to install them) and
 # Homebrew (https://brew.sh) for SDL2. SDL2 is linked statically or bundled so the

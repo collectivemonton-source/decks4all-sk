@@ -246,13 +246,9 @@ static void hotcue_layer_defaults(int *t) {
 }
 static void start_layer_defaults(void) {
     int *t = g_pad_map[LAYER_START];
-    t[B_Y] = ACT_A_STEM_VOC; t[B_X] = ACT_A_STEM_DRM; t[B_L1] = ACT_A_STEM_BAS; t[B_L2] = ACT_A_STEM_INS;
-    t[B_B] = ACT_B_STEM_VOC; t[B_A] = ACT_B_STEM_DRM; t[B_R1] = ACT_B_STEM_BAS; t[B_R2] = ACT_B_STEM_INS;
-    t[B_L3] = ACT_A_STEMS_ALL; t[B_R3] = ACT_B_STEMS_ALL;
-    /* START is the universal hotcue layer. The stem actions remain available
-     * on the shoulder buttons, while the eight face/D-pad positions are
-     * consistent across single, multiplayer, and double-deck layouts. */
-    hotcue_layer_defaults(t);
+    t[B_X] = ACT_B_STEM_VOC; t[B_Y] = ACT_B_STEM_DRM; t[B_A] = ACT_B_STEM_BAS; t[B_B] = ACT_B_STEM_INS;
+    t[B_L1] = ACT_A_STEM_VOC; t[B_R1] = ACT_A_STEM_INS; t[B_L2] = ACT_A_STEM_DRM; t[B_R2] = ACT_A_STEM_BAS;
+    t[B_L3] = ACT_A_KEYLOCK; t[B_R3] = ACT_B_KEYLOCK;
 }
 void mapping_defaults(void) {
     memset(g_pad_map, 0, sizeof g_pad_map);
@@ -280,10 +276,10 @@ void mapping_defaults(void) {
     start_layer_defaults();
     p[B_Y] = ACT_A_CUE;  p[B_X] = ACT_A_PLAY;  p[B_B] = ACT_B_CUE;  p[B_A] = ACT_B_PLAY;
     p[B_L1] = ACT_A_SYNC; p[B_R1] = ACT_B_SYNC; p[B_L2] = ACT_A_LOOP; p[B_R2] = ACT_B_LOOP;
-    p[B_START] = ACT_BROWSER; p[B_L3] = ACT_A_JUMP_FWD; p[B_R3] = ACT_B_JUMP_FWD;
-    s[B_Y] = ACT_A_KEYLOCK; s[B_X] = ACT_A_HPF; s[B_B] = ACT_B_KEYLOCK; s[B_A] = ACT_B_HPF;
+    p[B_START] = ACT_BROWSER; p[B_L3] = ACT_A_PFL; p[B_R3] = ACT_B_PFL;
+    s[B_X] = ACT_A_HPF; s[B_Y] = ACT_A_TEMPO0; s[B_A] = ACT_B_HPF; s[B_B] = ACT_B_TEMPO0;
     s[B_L1] = ACT_A_LOOP_X2; s[B_L2] = ACT_A_LOOP_HALF; s[B_R1] = ACT_B_LOOP_X2; s[B_R2] = ACT_B_LOOP_HALF;
-    s[B_L3] = ACT_A_TEMPO0; s[B_R3] = ACT_B_TEMPO0;
+    s[B_L3] = ACT_A_JUMP_FWD; s[B_R3] = ACT_B_JUMP_FWD;
     memset(g_midi_map, 0, sizeof g_midi_map);
 }
 
@@ -338,22 +334,39 @@ static void gain_step(int k, float step) {
 static void action_down(int a) {
     Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
     if (remote_library_client()) {
-        if (a == ACT_A_PLAY || a == ACT_B_PLAY) { link_remote_command(LINK_CMD_PLAY,0); return; }
-        if (a == ACT_A_CUE || a == ACT_B_CUE) { link_remote_command(LINK_CMD_CUE_DOWN,0); return; }
+        /* In double-deck multiplayer (mode 4), ACT_B_* commands target deck B
+         * on the host via the 0x100 flag; in single-deck modes both A and B
+         * actions target the one assigned deck (no flag). */
+        int dm = layout_double_multiplayer();
+        int b_flag = 0x100;
+        if (a == ACT_A_PLAY) { link_remote_command(LINK_CMD_PLAY,0); return; }
+        if (a == ACT_B_PLAY) { link_remote_command(dm?LINK_CMD_PLAY|b_flag:LINK_CMD_PLAY,0); return; }
+        if (a == ACT_A_CUE) { link_remote_command(LINK_CMD_CUE_DOWN,0); return; }
+        if (a == ACT_B_CUE) { link_remote_command(dm?LINK_CMD_CUE_DOWN|b_flag:LINK_CMD_CUE_DOWN,0); return; }
         if (a>=ACT_HOT1 && a<=ACT_HOT8) {
             link_remote_command(LINK_CMD_HOT,a-ACT_HOT1); return;
         }
         switch(a) {
         case ACT_A_JUMP_FWD: link_remote_command(LINK_CMD_JUMP,g_set.jump_beats); return;
         case ACT_A_JUMP_BACK: link_remote_command(LINK_CMD_JUMP,-g_set.jump_beats); return;
+        case ACT_B_JUMP_FWD: link_remote_command(dm?LINK_CMD_JUMP|b_flag:LINK_CMD_JUMP,g_set.jump_beats); return;
+        case ACT_B_JUMP_BACK: link_remote_command(dm?LINK_CMD_JUMP|b_flag:LINK_CMD_JUMP,-g_set.jump_beats); return;
         case ACT_A_TEMPO0: link_remote_command(LINK_CMD_RESET,0); return;
+        case ACT_B_TEMPO0: link_remote_command(dm?LINK_CMD_RESET|b_flag:LINK_CMD_RESET,0); return;
         case ACT_A_SYNC: link_remote_command(LINK_CMD_SYNC,0); return;
+        case ACT_B_SYNC: link_remote_command(dm?LINK_CMD_SYNC|b_flag:LINK_CMD_SYNC,0); return;
         case ACT_A_PFL: link_remote_command(LINK_CMD_PFL,0); return;
+        case ACT_B_PFL: link_remote_command(dm?LINK_CMD_PFL|b_flag:LINK_CMD_PFL,0); return;
         case ACT_A_KEYLOCK: link_remote_command(LINK_CMD_MT,0); return;
+        case ACT_B_KEYLOCK: link_remote_command(dm?LINK_CMD_MT|b_flag:LINK_CMD_MT,0); return;
         case ACT_A_HPF: link_remote_command(LINK_CMD_HPF,0); return;
+        case ACT_B_HPF: link_remote_command(dm?LINK_CMD_HPF|b_flag:LINK_CMD_HPF,0); return;
         case ACT_A_LOOP: link_remote_command(LINK_CMD_LOOP,0); return;
+        case ACT_B_LOOP: link_remote_command(dm?LINK_CMD_LOOP|b_flag:LINK_CMD_LOOP,0); return;
         case ACT_A_LOOP_HALF: link_remote_command(LINK_CMD_SCALE,.5f); return;
+        case ACT_B_LOOP_HALF: link_remote_command(dm?LINK_CMD_SCALE|b_flag:LINK_CMD_SCALE,.5f); return;
         case ACT_A_LOOP_X2: link_remote_command(LINK_CMD_SCALE,2); return;
+        case ACT_B_LOOP_X2: link_remote_command(dm?LINK_CMD_SCALE|b_flag:LINK_CMD_SCALE,2); return;
         case ACT_PITCH_UP: case ACT_PITCH_DOWN: link_remote_command(LINK_CMD_TEMPO,a==ACT_PITCH_UP?.0005f:-.0005f); return;
         case ACT_QUANTIZE: link_remote_command(LINK_CMD_QUANTIZE,0); return;
         }
@@ -418,7 +431,9 @@ static void action_down(int a) {
 
 static void action_up(int a) {
     if (remote_library_client() && (a == ACT_A_CUE || a == ACT_B_CUE)) {
-        link_remote_command(LINK_CMD_CUE_UP,0);
+        int cmd = LINK_CMD_CUE_UP;
+        if (layout_double_multiplayer() && a == ACT_B_CUE) cmd |= 0x100;
+        link_remote_command(cmd, 0);
         return;
     }
     if ((a>=ACT_HOT1 && a<=ACT_HOT8) || (a>=ACT_SLIP && a<=ACT_SLIP_REV))

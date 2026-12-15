@@ -8,7 +8,7 @@ typedef struct {
 typedef struct {
     uint32_t pos,speed,bpm,first,gain,playing,cue,length;
     char title[256],artist[256],key[16];
-    uint32_t detected,loop_beats,loop_start,loop_end,mask,hot[8],motion;
+    uint32_t detected,bar_phase,loop_beats,loop_start,loop_end,mask,hot[8],motion;
 } View;
 _Static_assert(sizeof(CachePacket)<sizeof(AudioPacket) && sizeof(CachePacket)!=4*WORDS,"cache packet size");
 _Static_assert(sizeof(View)<=CHUNK*NBANDS && sizeof(RemoteLibEntry)<=CHUNK*NBANDS,"payload size");
@@ -67,12 +67,13 @@ static void serve_cache(const Control *to,int owner) {
         snprintf(r.rel,sizeof r.rel,"%.255s",e->rel);
         p.index=htonl(row); memcpy(p.bytes,&r,sizeof r); transmit(&p,to,sizeof r);
     }
-    if(q[1]==library_revision && q[7] && q[8]<(unsigned)g_lib.n &&
+    { unsigned ri=q[8]&0xFFFF, rd=(q[8]>>16)&1;
+    if(q[1]==library_revision && q[7] && ri<(unsigned)g_lib.n &&
        (served_id[owner]!=to->p[ID] || (int32_t)(q[7]-served[owner])>0)) {
         served_id[owner]=to->p[ID]; served[owner]=q[7];
         request_revision[owner]=library_revision;
-        lib_request_in[owner]=q[8];
-    }
+        lib_request_in[owner]=ri; request_deck_in[owner]=rd;
+    } }
     for(int k=0;k<3;k++) {
         if(k==2 && g_ed.open && owner!=grid_owner) continue;
         Deck grid={0};
@@ -109,7 +110,7 @@ static void serve_cache(const Control *to,int owner) {
             v.gain=htonl(lround(t->wave_gain*1000));
             if(atomic_load(&t->analysed)==1) {
                 v.bpm=htonl(lround(t->bpm*1000)); v.first=htonl(lround(t->first_beat*1000));
-                v.detected=htonl(t->key_det+1);
+                v.detected=htonl(t->key_det+1); v.bar_phase=htonl(t->bar_phase);
             }
             snprintf(v.title,sizeof v.title,"%s",t->title[0]?t->title:"Untitled");
             snprintf(v.artist,sizeof v.artist,"%s",t->artist);
@@ -164,7 +165,7 @@ static void accept_cache(CachePacket *p,double now) {
         if(!t->wave) {
             t->wave=malloc(MAX_WAVE_COLS*NBANDS);
             if(!t->wave) return;
-            d->track=t; t->rate=1000;
+            d->track=t; d->id=k; t->rate=1000;
             memcpy(t->title,v.title,sizeof v.title-1); memcpy(t->artist,v.artist,sizeof v.artist-1);
             memcpy(t->key,v.key,sizeof v.key-1);
         }
@@ -173,6 +174,7 @@ static void accept_cache(CachePacket *p,double now) {
         t->wave_gain=fmin(16,fmax(.1,ntohl(v.gain)*.001));
         t->bpm=ntohl(v.bpm)*.001; t->first_beat=(int32_t)ntohl(v.first)*.001;
         t->key_det=(int)ntohl(v.detected)-1; t->analysed=t->bpm>0;
+        t->bar_phase=(int)ntohl(v.bar_phase)&3;
         double prediction=remote_seconds(k),pos=ntohl(v.pos)*.001;
         d->tempo=fmin(3,fmax(.25,ntohl(v.speed)*.000001))-1;
         d->cur_speed=fmin(20,fmax(-20,(int32_t)ntohl(v.motion)*.000001));

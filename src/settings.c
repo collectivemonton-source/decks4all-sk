@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-Settings g_set = { 0, 60, 600, 0, 1, 16, 1, 0, 6, 0, { { FX_HPF, FX_LPF }, { FX_HPF, FX_LPF } }, 0,
+Settings g_set = { 0, 60, 600, 0, 1, 16, 1, 0, 6, 0, { { FX_HPF, FX_LPF }, { FX_HPF, FX_LPF } }, 0, 0,
                    OUT_STEREO, 0, 0, 80, 1, 0, "", "",
                    1, -14, AGM_TOP30, 3, 18, 0, TRIM_PER_TRACK, 1, -14, 2, 6, 0, -2, 0, 0,
                    1, STEM_FADE_SHORT, 0,   /* stems: load, mute fade, keep mutes */
@@ -30,7 +30,7 @@ static const int SETTINGS_ORDER[] = {
     SET_LINK, SET_LAYOUT, SET_MAPPING, SET_AUDIO, SET_GAIN, SET_STEMS, SET_DVS, SET_CREDITS,
     SET_FPS, SET_HPF, SET_MASTER_GAIN, SET_KEYLOCK, SET_RANGE, SET_QUANTIZE,
     SET_QUANT_DIV, SET_STATS, SET_ZOOM, SET_XCURVE, SET_FX_AU, SET_FX_AD, SET_FX_BU, SET_FX_BD,
-    SET_PLAY_QUANT, SET_PLAYED, SET_KEYSRC, SET_BPM_RANGE
+    SET_PLAY_QUANT, SET_SYNC_LOCK, SET_PLAYED, SET_KEYSRC, SET_BPM_RANGE
 };
 static int fx_row_hidden(int setting) {
     if (!layout_single_deck()) return 0;
@@ -73,7 +73,8 @@ static const char *NAMES[NSETTINGS] = {       /* the list's labels, by row (od2.
     [SET_KEYLOCK] = "Key lock on new decks", [SET_RANGE] = "Pitch range", [SET_QUANTIZE] = "Quantize", [SET_QUANT_DIV] = "Cue and loop grid",
     [SET_STATS] = "Show DSP / FPS", [SET_ZOOM] = "Default waveform zoom", [SET_XCURVE] = "Crossfader curve",
     [SET_FX_AU] = "Deck A stick UP", [SET_FX_AD] = "Deck A stick DOWN", [SET_FX_BU] = "Deck B stick UP", [SET_FX_BD] = "Deck B stick DOWN",
-    [SET_PLAY_QUANT] = "Play button quantization", [SET_GAIN] = "Gain & loudness (auto-gain, master, limiter)",
+    [SET_PLAY_QUANT] = "Play button quantization", [SET_SYNC_LOCK] = "Sync tempo match",
+    [SET_GAIN] = "Gain & loudness (auto-gain, master, limiter)",
     [SET_PLAYED] = "Played-track marks (this set)", [SET_KEYSRC] = "Key shown", [SET_BPM_RANGE] = "BPM range for this folder",
     [SET_STEMS] = "Stems", [SET_DVS] = "DVS decoder", [SET_LINK] = "Sync over WiFi", [SET_LAYOUT] = "Layout", [SET_MAPPING] = "Button & MIDI mapping",
     [SET_AUDIO] = "Audio routing & headphone cue", [SET_CREDITS] = "Credits",
@@ -94,6 +95,7 @@ void settings_value(int i, char *b, size_t n) {
     case SET_RANGE: if (g_set.range_pct >= 100) snprintf(b, n, "WIDE \xC2\xB1" "100 %%"); else snprintf(b, n, "\xC2\xB1%d %%", g_set.range_pct); break;
     case SET_QUANT_DIV: snprintf(b,n,"1/%d beat",g_set.quant_div?g_set.quant_div:1); break;
     case SET_QUANTIZE: snprintf(b, n, "%s", g_set.quantize ? "ON" : "OFF"); break;
+    case SET_SYNC_LOCK: snprintf(b, n, "%s", g_set.sync_lock ? "LOCK (1:1)" : "AUTO (half/double)"); break;
     case SET_STATS: snprintf(b, n, "%s", g_set.show_stats ? "ON" : "OFF"); break;
     case SET_ZOOM: snprintf(b, n, "%d s", g_set.zoom_default); break;
     case SET_XCURVE: snprintf(b, n, "%s", XCURVE_NAMES[g_set.xcurve]); break;
@@ -184,6 +186,7 @@ void settings_change(int i, int dir) {
         break;
     }
     case SET_PLAY_QUANT: g_set.play_quant = !g_set.play_quant; break;
+    case SET_SYNC_LOCK: g_set.sync_lock = !g_set.sync_lock; break;
     case SET_PLAYED: if (dir > 0 && library_played_count()) { library_clear_played(); ui_toast("Played marks cleared -- a new set"); } return;
     case SET_KEYSRC: g_set.key_src = !g_set.key_src; break;
     case SET_BPM_RANGE: {                  /* for the folder on screen (and its sub-folders) */
@@ -229,6 +232,7 @@ void settings_load(const char *data_dir) {
             else if (!strncmp(k, "fx_", 3) && strlen(k) == 5 && (k[3] == 'a' || k[3] == 'b') && (k[4] == 'u' || k[4] == 'd'))
                 g_set.fx[k[3] == 'b'][k[4] == 'd'] = v < 0 || v >= NFX ? 0 : v;
             else if (!strcmp(k, "play_quant")) g_set.play_quant = !!v;
+            else if (!strcmp(k, "sync_lock")) g_set.sync_lock = !!v;
             else if (!strcmp(k, "bpm_range")) g_set.bpm_range = v >= 0 && v < NBPMRANGES ? v : 0;   /* 1.0: migrated */
             else if (!strcmp(k, "key_shown_detected")) g_set.key_src = v != 0;
             else if (!strcmp(k, "browser_sort")) g_set.sort = v >= 0 && v < NSORT ? v : 0;
@@ -254,7 +258,7 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "stem_mute_fade")) g_set.stem_fade = clampi(v, 0, NSTEMFADE - 1);
             else if (!strcmp(k, "stem_mutes_stay")) g_set.stem_keep = v != 0;
             else if (!strcmp(k, "layout_stem_faders")) g_set.lay_stem_faders = v != 0;
-            else if (!strcmp(k, "single_deck")) g_set.single = clampi(v,0,3);
+            else if (!strcmp(k, "single_deck")) g_set.single = clampi(v,0,4);
             else if (!strcmp(k,"double_screen")) g_set.dual = clampi(v,0,2);
             else if (!strcmp(k,"screen_mixers")) g_set.placement = clampi(v,0,3);
             else if (!strcmp(k,"dvs_format") && v>=0 && v<9) g_set.dvs_format=v;
@@ -298,7 +302,7 @@ void settings_save(void) {
             g_set.range_pct, g_set.quantize, g_set.show_stats, g_set.zoom_default, g_set.xcurve);
     fprintf(f, "fx_au = %d\nfx_ad = %d\nfx_bu = %d\nfx_bd = %d\n", g_set.fx[0][0], g_set.fx[0][1], g_set.fx[1][0], g_set.fx[1][1]);
     fprintf(f, "# fx: 0 off 1 low-pass 2 high-pass 3 echo 4 reverb 5 roll 6 gate 7 crush 8 flanger 9 noise\n");
-    fprintf(f, "play_quant = %d\n", g_set.play_quant);
+    fprintf(f, "play_quant = %d\nsync_lock = %d\n", g_set.play_quant, g_set.sync_lock);
     fprintf(f, "browser_sort = %d\nkey_shown_detected = %d\n", g_set.sort, g_set.key_src);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);
     fprintf(f, "autogain = %d\nautogain_target = %d\nautogain_measure = %d\nautogain_max_boost = %d\n"
@@ -474,7 +478,7 @@ static const char *LAYOUT_NAMES[NLAYOUTROWS] = {
 const char *layout_row_name(int i) { return i >= 0 && i < NLAYOUTROWS ? LAYOUT_NAMES[i] : ""; }
 void layout_row_value(int i, char *b, size_t n) {
     if (!i) {
-        const char *name = g_set.single==3 ? "DOUBLE DECK HOST" : g_set.single==2 ? "SINGLE DECK MULTIPLAYER" : g_set.single ? "SINGLE DECK" : "DOUBLE DECK";
+        const char *name = g_set.single==4 ? "DOUBLE DECK MULTIPLAYER" : g_set.single==3 ? "DOUBLE DECK HOST" : g_set.single==2 ? "SINGLE DECK MULTIPLAYER" : g_set.single ? "SINGLE DECK" : "DOUBLE DECK";
         snprintf(b,n,"%s",name); return;
     }
     if (i == 1) { snprintf(b,n,"%s",g_set.hide_mixer ? "HIDDEN" : "SHOWN"); return; }
@@ -499,12 +503,12 @@ void layout_row_change(int i, int dir) {
         g_set.dual=0;
         if (!layout_single_deck()) deck_load(b, NULL);
         engine_lock();
-        /* User-facing order: SINGLE, DOUBLE, SINGLE MULTIPLAYER, HOST. */
-        static const int modes[] = { 1, 0, 2, 3 };
-        int at = 0; while (at < 4 && modes[at] != g_set.single) at++;
-        at = (at + (dir > 0 ? 1 : 3)) % 4;
+        /* User-facing order: SINGLE, DOUBLE, SINGLE MULTI, HOST, DOUBLE MULTI. */
+        static const int modes[] = { 1, 0, 2, 3, 4 };
+        int at = 0; while (at < 5 && modes[at] != g_set.single) at++;
+        at = (at + (dir > 0 ? 1 : 4)) % 5;
         g_set.single = modes[at];
-        if (g_set.single == 3) {
+        if (g_set.single == 3 || g_set.single == 4) {
             /* Host mode is also the Share Library topology. Keep an explicitly
              * chosen Sync role; infer only when this is a fresh configuration. */
             configure_host_layout();

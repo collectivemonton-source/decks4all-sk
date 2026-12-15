@@ -215,7 +215,8 @@ static void browser_press(int b) {
         else if (b==B_LEFT && n && link_remote_library_entry(0)->kind==LIB_UP)
             link_remote_library_request(0,assigned_deck_b());
         else if ((b==B_Y || b==B_B || b==B_RIGHT || b==B_A) && g_ui.sel>=0 && g_ui.sel<n) {
-            link_remote_library_request(g_ui.sel,assigned_deck_b());
+            int deck = layout_double_multiplayer() ? (b==B_B||b==B_A?1:0) : assigned_deck_b();
+            link_remote_library_request(g_ui.sel, deck);
             ui_toast(link_remote_library_entry(g_ui.sel)->kind==LIB_TRACK?"LOADING ON HOST":"OPENING FOLDER");
         }
         if (g_ui.sel<0) g_ui.sel=0; if (g_ui.sel>=n && n) g_ui.sel=n-1;
@@ -1337,9 +1338,7 @@ int main(int argc, char **argv) {
     pad_config();
     int audio_ok = engine_open(envi("OD2_RATE", 44100), envi("OD2_BLOCK", 512), 0) == 0;
     if (!audio_ok) g_eng.rate = 44100;
-#ifdef __ANDROID__
-    g_set.single=1;
-#endif
+    /* Android used to force single deck; now all platforms default to double deck */
     load_settings();
     mapping_load(g_data);
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();

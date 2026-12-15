@@ -1,4 +1,4 @@
-# decks4all 1.34 -- a DJ player (C11 + SDL2)
+# decks4all 1.41 -- a DJ player (C11 + SDL2)
 # Made for 720x720 Linux handhelds (PortMaster); also runs on Linux, Windows
 # and macOS desktops. See BUILDING.md for the long version.
 #
@@ -7,18 +7,18 @@
 #   make drawcount  host build that logs draw calls and overdraw per frame (test/drawcount.h)
 #
 #   make aarch64    handheld binary   build/decks4all.aarch64        (aarch64-linux-gnu-gcc, SDL2 in cross/)
-#   make port       PortMaster zip    dist/decks4all-1.34-PortMaster.zip
-#   make linux      Linux x86_64      dist/decks4all-1.34-Linux-x86_64.tar.gz
+#   make port       PortMaster zip    dist/decks4all-1.41-PortMaster.zip
+#   make linux      Linux x86_64      dist/decks4all-1.41-Linux-x86_64.tar.gz
 #                   (built with `zig cc` against glibc 2.27 when zig is available, else gcc)
-#   make windows    Windows x64       dist/decks4all-1.34-Windows.zip
+#   make windows    Windows x64       dist/decks4all-1.41-Windows.zip
 #                   (x86_64-w64-mingw32-gcc; run `make fetch-sdl-windows` once first)
-#   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.34-macOS-<arch>.zip
-#   make source     source archives   dist/decks4all-1.34-source.zip / .tar.gz, and the Mac build kit
-#                                     dist/decks4all-1.34-macOS.zip (source + "Build on Mac.command")
+#   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.41-macOS-<arch>.zip
+#   make source     source archives   dist/decks4all-1.41-source.zip / .tar.gz, and the Mac build kit
+#                                     dist/decks4all-1.41-macOS.zip (source + "Build on Mac.command")
 #   make dist       port + linux + windows + source
 #   make clean
 
-VERSION = 1.34
+VERSION = 1.41
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c

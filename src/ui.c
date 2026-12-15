@@ -1686,12 +1686,13 @@ static void draw_phase(int y0) {
     const int h = 26;
     surface(0, y0, SCREEN_W, h);
     for (int k = 0; k < 2; k++) {
-        const Deck *d = &g_eng.deck[k];
+        const Deck *d = layout_double_multiplayer() ? &remote_decks[k] : &g_eng.deck[k];
         int side = k ^ assigned_deck_b();
         int x0 = side == 0 ? 10 : SCREEN_W - 10 - 4 * 40;
         int lit = -1;
         if (deck_has_grid(d)) {
             double ph = deck_beat_phase(d);
+            if (d->track) ph += d->track->bar_phase;
             lit = ((int)floor(ph) % 4 + 4) % 4;
         }
         for (int i = 0; i < 4; i++) {
@@ -3184,12 +3185,12 @@ static void draw_player(void) {
     track_header(0,role,u);
     track_header(1,role,u);
     if (t) {
-        fmt_time(remain,sizeof remain,deck_length(d)-g_disp[screen_index],1);
+        fmt_time(remain,sizeof remain,deck_length(d)-g_disp[d->id],1);
         if (deck_bpm(d)>0) snprintf(bpm,sizeof bpm,"%.2f",deck_bpm(d));
     }
     const char *buttons[]={"MT","SYNC","PFL","BROWSE"};
     const int actions[]={ACT_A_KEYLOCK,ACT_A_SYNC,ACT_A_PFL,ACT_BROWSER};
-    Col accents[]={d->keylock?dc:LINE,d->sync?dc:LINE,g_eng.pfl[screen_index]?LOOPC:LINE,dc};
+    Col accents[]={d->keylock?dc:LINE,d->sync?dc:LINE,g_eng.pfl[d->id]?LOOPC:LINE,dc};
     for (int i=0;i<4;i++) {
         int x=w*(4+i)/8, end=w*(5+i)/8;
         player_key(x,0,end-x,u,buttons[i],NULL,accents[i],actions[i]);
@@ -3210,7 +3211,7 @@ static void draw_player(void) {
         text_c(F_BOLD,22,x,u+19,c,values[i]);
     }
     for (int i=0;i<10;i++) {
-        col(g_ui.vu[screen_index]*10>i ? (i>7?BARC:GOOD) : LINE);
+        col(g_ui.vu[d->id]*10>i ? (i>7?BARC:GOOD) : LINE);
         fill(w-19,2*u-(i+1)*(u/10),13,u/10-1);
     }
     if (!g_ui.mixer_open || !mixer_visible()) draw_phase(2*u);
@@ -3297,15 +3298,18 @@ static void draw_player(void) {
 }
 
 static void draw_double_deck(void) {
+    int dm = layout_double_multiplayer();
+    Deck *da = dm ? &remote_decks[0] : &g_eng.deck[0];
+    Deck *db = dm ? &remote_decks[1] : &g_eng.deck[1];
     const int hh = HDR_H + 2, wy = hh + 36;
     const int wh = WAVE_H, yp = wy + wh + 2, yb = yp + 28, yo = yb + wh + 4;
-    draw_header(&g_eng.deck[0], 0);
-    draw_overview(&g_eng.deck[0], hh);
-    draw_wave(&g_eng.deck[0], wy, wh);
+    draw_header(da, 0);
+    draw_overview(da, hh);
+    draw_wave(da, wy, wh);
     draw_phase(yp);
-    draw_wave(&g_eng.deck[1], yb, wh);
-    draw_overview(&g_eng.deck[1], yo);
-    draw_header(&g_eng.deck[1], yo + 34);
+    draw_wave(db, yb, wh);
+    draw_overview(db, yo);
+    draw_header(db, yo + 34);
     int mix = mixer_visible() ? MIX_H : 0;
     if (mix) draw_mixer(yo + 34 + HDR_H + 4);
     if (g_hints_on) draw_pane_hints(yo + 34 + HDR_H + 4 + mix + 2, 0);
@@ -3316,8 +3320,12 @@ void ui_draw(SDL_Renderer *r) {
     if (draw_splash()) return;
     double now = now_seconds();
     for (int k = 0; k < 2; k++) {
-        const Deck *d = &g_eng.deck[k];
-        g_disp[k] = d->track ? deck_display_pos(k, now) / d->track->rate : 0;
+        if (layout_double_multiplayer()) {
+            g_disp[k] = remote_seconds(k);
+        } else {
+            const Deck *d = &g_eng.deck[k];
+            g_disp[k] = d->track ? deck_display_pos(k, now) / d->track->rate : 0;
+        }
     }
     g_hints_on = g_set.lay_hints;
     int mix = mixer_visible() ? MIX_H : 0;

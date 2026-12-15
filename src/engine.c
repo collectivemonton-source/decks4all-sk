@@ -699,8 +699,10 @@ static void sync_update(Deck *d, Deck *lead) {
     if (!analysed(d->track) || (remote ? g_eng.peer_bpm<=0 : !analysed(lead->track))) return;
     double lead_bpm = remote ? g_eng.peer_bpm : lead->track->bpm * (1 + lead->tempo);
     double r = lead_bpm / d->track->bpm, best = r, mult = 1;
-    if (fabs(r * 2 - 1) < fabs(best - 1)) { best = r * 2; mult = 2; }
-    if (fabs(r / 2 - 1) < fabs(best - 1)) { best = r / 2; mult = 0.5; }
+    if (!g_set.sync_lock) {
+        if (fabs(r * 2 - 1) < fabs(best - 1)) { best = r * 2; mult = 2; }
+        if (fabs(r / 2 - 1) < fabs(best - 1)) { best = r / 2; mult = 0.5; }
+    }
     double tempo = best - 1;
     if (tempo > d->range) tempo = d->range;
     if (tempo < -d->range) tempo = -d->range;

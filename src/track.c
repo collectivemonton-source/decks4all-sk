@@ -250,7 +250,7 @@ void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an
 /* ---- cache ------------------------------------------------------------- */
 
 #define CACHE_MAGIC "OD2C"
-#define CACHE_VER 6   /* 6: 1.1 -- key detection; 5: -- loudness for auto-gain, beat 1 fix, whole-number BPM, octave */
+#define CACHE_VER 7   /* 7: bar phase and harmonic/drift-aware analysis; 6: key detection */
 /* the file's version word also carries the BPM range the result was made for
  * (Settings > BPM range): another range reads as "not analysed yet" */
 static uint32_t cache_ver(void) { return CACHE_VER | (uint32_t)atomic_load(&g_bpm_lo) << 16; }
@@ -273,6 +273,7 @@ typedef struct {
     uint32_t wave_cols;
     float  lufs, lufs_loud, peak_db, lufs_top[4];
     int32_t key; float key_conf;
+    int32_t bar_phase;
 } CacheHdr;
 
 static void grid_file(const char *dir, const char *path, char *out, size_t n) {
@@ -384,7 +385,9 @@ void grid_override_clear(const char *dir, const char *path) {
 int cache_load(const char *dir, const char *path, AnalysisResult *r) {
     if (cache_load_raw(dir, path, r) != 0) return -1;
     double b, o;
-    if (grid_override_load(dir, path, &b, &o)) { r->bpm = b; r->first_beat = o; r->user_grid = 1; }
+    if (grid_override_load(dir, path, &b, &o)) {
+        r->bpm = b; r->first_beat = o; r->bar_phase = 0; r->user_grid = 1;
+    }
     return 0;
 }
 
@@ -403,6 +406,7 @@ int cache_load_raw(const char *dir, const char *path, AnalysisResult *r) {
         r->lufs = h.lufs; r->lufs_loud = h.lufs_loud; r->peak_db = h.peak_db;
         memcpy(r->lufs_top, h.lufs_top, sizeof r->lufs_top);
         r->key = h.key; r->key_conf = h.key_conf;
+        r->bar_phase = h.bar_phase;
         r->wave = malloc((size_t)h.wave_cols * NBANDS + 1);
         ok = fread(r->wave, NBANDS, h.wave_cols, f) == h.wave_cols;
         if (!ok) { free(r->wave); r->wave = NULL; }
@@ -425,6 +429,7 @@ void cache_save(const char *dir, const char *path, const AnalysisResult *r) {
     h.lufs = r->lufs; h.lufs_loud = r->lufs_loud; h.peak_db = r->peak_db;
     memcpy(h.lufs_top, r->lufs_top, sizeof h.lufs_top);
     h.key = r->key; h.key_conf = r->key_conf;
+    h.bar_phase = r->bar_phase;
     int ok = fwrite(&h, sizeof h, 1, f) == 1 &&
              (r->wave_cols == 0 || fwrite(r->wave, NBANDS, r->wave_cols, f) == (size_t)r->wave_cols);
     ok &= fclose(f) == 0;
@@ -485,8 +490,8 @@ static void apply_loudness(Track *t, const AnalysisResult *r) {
 }
 
 static void apply_result(Track *t, const AnalysisResult *r) {
-    t->bpm = r->bpm; t->first_beat = r->first_beat; t->audio_start = r->audio_start;
-    t->default_cue = r->default_cue; t->wave_gain = r->wave_gain;
+    t->bpm = r->bpm; t->first_beat = r->first_beat; t->bar_phase = r->bar_phase;
+    t->audio_start = r->audio_start; t->default_cue = r->default_cue; t->wave_gain = r->wave_gain;
     apply_loudness(t, r);
     atomic_store_explicit(&t->analysed, r->bpm > 0 ? 1 : -1, memory_order_release);
 }

@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.34"
+#define OD2_VERSION "1.41"
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs
@@ -124,6 +124,7 @@ typedef struct Track {
     _Atomic int analysed;               /* bpm / grid valid */
     double   bpm;                       /* native tempo */
     double   first_beat;                /* seconds: a beat on the grid */
+    int      bar_phase;                 /* 0-3: which beat in a 4-beat bar first_beat sits on (0 = downbeat) */
     double   audio_start;               /* seconds: first audible sound */
     double   default_cue;               /* seconds */
     float    wave_gain;                 /* display normalisation */
@@ -179,6 +180,7 @@ typedef struct {
     float  wave_gain;
     uint8_t *wave; int wave_cols;
     double confidence;
+    int    bar_phase;             /* 0-3: beat within a 4-beat bar that first_beat sits on (0 = downbeat) */
     int    user_grid;             /* bpm / first_beat come from the grid editor */
     float  lufs, lufs_loud;       /* integrated / loud-part (loudest 30 %) loudness, LUFS (LOUD_UNKNOWN: none) */
     float  lufs_top[4];           /* power mean of the loudest 50 / 30 / 20 / 10 % of 3 s windows */
@@ -697,6 +699,7 @@ typedef struct {
     int xcurve;
     int fx[2][2];                 /* [deck][0 stick up, 1 stick down] */
     int play_quant;               /* 0 off, 1 quantized while SYNC is on */
+    int sync_lock;                /* 0 AUTO (half/double), 1 LOCK (1:1 only) */
     int out_mode, master_mono, cue_mix, cue_level;      /* percent for mix / level */
     int hp_auto;                  /* headphones play the master while no deck cue is on */
     int bpm_range;                /* tempo analysis range: 0 AUTO, k = (50 + 10k) .. 2x that BPM */
@@ -791,19 +794,17 @@ void deck_hot(Deck *d, int slot);
 void deck_reloop(Deck *d);
 extern Settings g_set;
 /* Layout mode 3 is double-deck on the host and single-deck on its assigned
- * handheld clients. */
+ * handheld clients. Mode 4 (DOUBLE DECK MULTIPLAYER) is double-deck on both
+ * host and clients: every device sees both decks, clients control remotely. */
 static inline void configure_host_layout(void) {
-    if (g_set.single!=3) return;
+    if (g_set.single!=3 && g_set.single!=4) return;
     g_set.sharing=3;
     g_set.dj_player=0;
-    /* The desktop host is authoritative even if an older settings file
-     * contains a handheld topology value. Handhelds keep their explicit A/B
-     * role and infer it only when no topology has been saved. */
     if (g_desktop) g_set.wifi_topology=1;
     else if (g_set.wifi_topology<2) g_set.wifi_topology=2+g_set.role;
 }
 static inline int library_host(void) {
-    return g_set.sharing==3 && ((g_set.single==3 && g_desktop) ||
+    return g_set.sharing==3 && (((g_set.single==3 || g_set.single==4) && g_desktop) ||
                                 g_set.wifi_topology==1);
 }
 static inline int remote_library_client(void) {
@@ -816,6 +817,9 @@ static inline int layout_single_deck(void) {
 }
 static inline int layout_single_multiplayer(void) {
     return g_set.single==2 || (g_set.single==3 && g_set.wifi_topology!=1);
+}
+static inline int layout_double_multiplayer(void) {
+    return g_set.single==4 && g_set.wifi_topology!=1;
 }
 static inline int assigned_deck_b(void) {
     return layout_single_multiplayer() && (g_set.sharing==3 && g_set.wifi_topology ?
@@ -841,7 +845,7 @@ enum {
     SET_SKIN, SET_PALETTE, SET_WAVE, SET_BACKDROP,          /* look */
     SET_FPS, SET_HPF, SET_MASTER_GAIN, SET_KEYLOCK, SET_RANGE, SET_QUANTIZE, SET_QUANT_DIV, SET_STATS, SET_ZOOM, SET_XCURVE,
     SET_FX_AU, SET_FX_AD, SET_FX_BU, SET_FX_BD,              /* stick FX: deck A / B, stick up / down -- keep these four together */
-    SET_PLAY_QUANT,
+    SET_PLAY_QUANT, SET_SYNC_LOCK,
     SET_PLAYED, SET_KEYSRC,
     SET_BPM_RANGE,                     /* the folder on screen (folder_range) */
     NSETTINGS
