@@ -1,4 +1,4 @@
-# decks4all 1.414
+# decks4all 1.420
 
 A single- or double-deck DJ player written in C11 on SDL2.
 
@@ -76,13 +76,15 @@ Ideas and feature wishes are welcome too. Thank you for playing with it!
   - streaming decode, so playback starts right away
 
 ## Get it running
-| Where | Download | How |
-|--|--|--|
-| Handheld (PortMaster) | `decks4all-1.414-PortMaster.zip` | unzip into `roms/ports/` |
-| Windows | `decks4all-1.414-Windows.zip` | unzip, run `decks4all.exe` |
-| macOS | `decks4all-1.414-macOS.zip` | unzip, double-click `Build on Mac.command` |
-| Linux | `decks4all-1.414-Linux-x86_64.tar.gz` | unpack, run `decks4all.sh` |
-| Source | `decks4all-1.414-source.zip` / `.tar.gz` | see `docs/BUILDING.md` |
+| Platform | Download | How to start |
+|---|---|---|
+| Handheld | [PortMaster ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-PortMaster.zip) | Extract into `roms/ports/` |
+| Mac with Apple Silicon | [Mac app ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-macOS-arm64.zip) | Extract and open decks4all.app. The app is ad hoc signed and unnotarized. |
+| Windows x64 | [Windows ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-Windows.zip) | Extract and run decks4all.exe |
+| Linux x86_64 | [Linux archive](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-Linux-x86_64.tar.gz) | Extract and run decks4all.sh |
+| Android | [Debug APK](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-Android-debug.apk) | Test build for arm64-v8a and x86_64 |
+| Mac build kit | [Source and build script](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-macOS.zip) | Extract and open Build on Mac.command |
+| Source | [ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-source.zip) or [tar.gz](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-source.tar.gz) | Build instructions are in docs/BUILDING.md |
 
 How to play: [`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
 

@@ -250,7 +250,7 @@ void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an
 /* ---- cache ------------------------------------------------------------- */
 
 #define CACHE_MAGIC "OD2C"
-#define CACHE_VER 7   /* 7: bar phase and harmonic/drift-aware analysis; 6: key detection */
+#define CACHE_VER 8   /* 8: attack-relative bar phase and octave fixes; 7: bar phase and harmonic/drift-aware analysis; 6: key detection */
 /* the file's version word also carries the BPM range the result was made for
  * (Settings > BPM range): another range reads as "not analysed yet" */
 static uint32_t cache_ver(void) { return CACHE_VER | (uint32_t)atomic_load(&g_bpm_lo) << 16; }
@@ -382,12 +382,16 @@ void grid_override_clear(const char *dir, const char *path) {
     remove(fn);
 }
 
-int cache_load(const char *dir, const char *path, AnalysisResult *r) {
-    if (cache_load_raw(dir, path, r) != 0) return -1;
+void grid_apply_override(const char *dir, const char *path, AnalysisResult *r) {
     double b, o;
     if (grid_override_load(dir, path, &b, &o)) {
         r->bpm = b; r->first_beat = o; r->bar_phase = 0; r->user_grid = 1;
     }
+}
+
+int cache_load(const char *dir, const char *path, AnalysisResult *r) {
+    if (cache_load_raw(dir, path, r) != 0) return -1;
+    grid_apply_override(dir, path, r);
     return 0;
 }
 
@@ -612,8 +616,7 @@ static int loader_main(void *p) {
                             AnalysisResult res;
                             if (analyzer_finish(an, &res) == 0) {
                                 cache_save(g_cache_dir, t->path, &res);
-                                double gb, go;
-                                if (grid_override_load(g_cache_dir, t->path, &gb, &go)) { res.bpm = gb; res.first_beat = go; res.user_grid = 1; }
+                                grid_apply_override(g_cache_dir, t->path, &res);
                                 apply_result(t, &res);
                                 library_note(t->path, &res);
                             } else { t->audio_start = res.audio_start; t->default_cue = res.audio_start; apply_loudness(t, &res); atomic_store(&t->analysed, -1); }
@@ -683,8 +686,7 @@ static int loader_main(void *p) {
             AnalysisResult r;
             if (analyzer_finish(an, &r) == 0) {
                 cache_save(g_cache_dir, t->path, &r);
-                double gb, go;                      /* a hand-made grid wins */
-                if (grid_override_load(g_cache_dir, t->path, &gb, &go)) { r.bpm = gb; r.first_beat = go; r.user_grid = 1; }
+                grid_apply_override(g_cache_dir, t->path, &r);
                 apply_result(t, &r);
                 library_note(t->path, &r);
                 od2_log("analysis: %s  %.2f BPM  first beat %.3f s  cue %.3f s  (conf %.2f)",

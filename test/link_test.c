@@ -61,6 +61,8 @@ static int host_test(void) {
     for(int k=0;k<2;k++) {
         for(int x=0;x<9000*NBANDS;x++) waves[k][x]=(x+37*k)%251;
         tracks[k].rate=48000; tracks[k].wave=waves[k]; tracks[k].wave_cols=9000;
+        tracks[k].analysed=1; tracks[k].bpm=127.5+k;
+        tracks[k].first_beat=k ? .251 : -.012; tracks[k].bar_phase=k+1;
         snprintf(tracks[k].title,sizeof tracks[k].title,"Track %d",k);
         if(!who) g_eng.deck[k].track=&tracks[k];
     }
@@ -121,6 +123,9 @@ static int host_test(void) {
         for(int k=0;k<2;k++) {
             Track *t=remote_decks[k].track;
             ok &= t && t->wave_cols==9000 && !memcmp(t->wave,waves[k],sizeof waves[k])
+                && t->bar_phase==tracks[k].bar_phase
+                && fabs(t->bpm-tracks[k].bpm)<.0001
+                && fabs(t->first_beat-tracks[k].first_beat)<.0001
                 && !strcmp(t->title,tracks[k].title);
         }
         for(int j=0;j<270;j++) {

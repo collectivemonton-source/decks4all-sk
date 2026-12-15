@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.420
+
+- Kept fractional tempos when rounding would cause drift. Removed an octave
+  change during whole-BPM rounding and tightened double-time detection.
+- Checked repeated bass attacks across sections and located the start of
+  each bar relative to the final grid, including pickup beats.
+- Aligned waveform bars, phase lights, grid editor and metronome accents.
+  Preserved manual downbeats across fresh analysis and cached loads.
+- Refreshed the automatic analysis cache and added timing and remote grid tests.
+
 ## 1.414
 
 - Added independent stereo deck outputs on a four-channel interface or two

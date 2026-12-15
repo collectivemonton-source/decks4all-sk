@@ -33,17 +33,17 @@ static double norm_fb(double fb, double bpm) {
     return fb;
 }
 
-static void apply(double bpm, double fb, int user) {
+static void apply_grid(double bpm, double fb, int phase, int user) {
     Track *t = g_ed.t;
     if (bpm < 40) bpm = 40; if (bpm > 300) bpm = 300;
-    fb = norm_fb(fb, bpm);
+    if (user) fb = norm_fb(fb, bpm);
     engine_lock();
-    t->bpm = bpm; t->first_beat = fb; t->bar_phase = 0;
+    t->bpm = bpm; t->first_beat = fb; t->bar_phase = phase;
     atomic_store(&t->analysed, 1);
     for (int k = 0; k < 2; k++) {                    /* same file on a deck, other object */
         Track *dt = g_eng.deck[k].track;
         if (dt && dt != t && !strcmp(dt->path, t->path)) {
-            dt->bpm = bpm; dt->first_beat = fb; dt->bar_phase = 0;
+            dt->bpm = bpm; dt->first_beat = fb; dt->bar_phase = phase;
             atomic_store(&dt->analysed, 1);
         }
     }
@@ -51,6 +51,13 @@ static void apply(double bpm, double fb, int user) {
     g_ed.user_grid = user;
     if (user) { g_ed.dirty = 1; g_ed.dirty_at = now_seconds(); }
     library_set_grid(t->path, bpm, user);
+}
+
+/* Manual sidecars store a downbeat. Preserve the detected bar during
+ * nudges, tempo edits and snaps, even when the track starts with a pickup. */
+static void apply(double bpm, double fb, int user) {
+    int phase = has_grid() ? g_ed.t->bar_phase : 0;
+    apply_grid(bpm, fb - phase * 60.0 / bpm, 0, user);
 }
 
 static void save_now(void) {
@@ -141,7 +148,7 @@ void editor_poll(void) {
     if (!t) return;
     int an = atomic_load(&t->analysed);
     if (an != 0 && !g_ed.have_orig) {
-        g_ed.orig_bpm = t->bpm; g_ed.orig_fb = t->first_beat; g_ed.have_orig = 1;
+        g_ed.orig_bpm = t->bpm; g_ed.orig_fb = t->first_beat; g_ed.orig_phase = t->bar_phase; g_ed.have_orig = 1;
         double b, o;
         g_ed.orig_user = g_ed.user_grid = grid_override_load(g_cache_dir, t->path, &b, &o);
     }
@@ -235,7 +242,7 @@ void editor_set_downbeat(void) {
     double per = 60.0 / g_ed.t->bpm, fb = g_ed.t->first_beat, p = editor_pos();
     double b = fb + round((p - fb) / per) * per;
     g_ed.anchor = b;
-    apply(g_ed.t->bpm, b, 1);
+    apply_grid(g_ed.t->bpm, b, 0, 1);
 }
 
 /* ---- finding the beat -------------------------------------------------------
@@ -332,7 +339,7 @@ void editor_snap_to_hit(void) {
 
 void editor_revert(void) {
     if (!g_ed.t || !g_ed.have_orig || g_ed.orig_bpm <= 0) return;
-    apply(g_ed.orig_bpm, g_ed.orig_fb, g_ed.orig_user);
+    apply_grid(g_ed.orig_bpm, g_ed.orig_fb, g_ed.orig_phase, g_ed.orig_user);
     if (!g_ed.orig_user) { grid_override_clear(g_cache_dir, g_ed.t->path); g_ed.dirty = 0; }
     else { g_ed.dirty = 1; g_ed.dirty_at = now_seconds(); }
     g_ed.anchor = -1;
@@ -345,6 +352,6 @@ void editor_auto(void) {
     if (cache_load_raw(g_cache_dir, t->path, &r) != 0 || r.bpm <= 0) { ui_toast("No analysis to go back to yet"); return; }
     free(r.wave);
     grid_override_clear(g_cache_dir, t->path);
-    apply(r.bpm, r.first_beat, 0);
+    apply_grid(r.bpm, r.first_beat, r.bar_phase, 0);
     g_ed.dirty = 0; g_ed.anchor = -1;
 }

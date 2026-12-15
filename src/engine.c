@@ -1002,7 +1002,7 @@ void engine_render(float *out, int frames) {
                     if (k != g_eng.ed_last_beat) {
                         if (k == g_eng.ed_last_beat + 1 && f >= fo) {
                             g_eng.ed_ck_env = 1; g_eng.ed_ck_ph = 0;
-                            g_eng.ed_ck_inc = (((k % 4) + 4) % 4 == 0 ? 1760.f : 1175.f) / g_eng.rate;
+                            g_eng.ed_ck_inc = (grid_beat_in_bar(k, et->bar_phase) == 0 ? 1760.f : 1175.f) / g_eng.rate;
                         }
                         g_eng.ed_last_beat = k;
                     }

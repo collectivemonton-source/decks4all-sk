@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.414"
+#define OD2_VERSION "1.420"
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs
@@ -230,6 +230,11 @@ static inline float track_sample(const Track *t, int64_t frame, int ch) {
 }
 
 /* ---- cache (track.c) --------------------------------------------------- */
+/* Grid indices may be negative before the first audible beat. */
+static inline int grid_beat_in_bar(long k, int phase) {
+    return (int)((k % 4 + phase + 4) % 4);
+}
+void grid_apply_override(const char *dir, const char *path, AnalysisResult *r);
 int  cache_load(const char *cache_dir, const char *path, AnalysisResult *r);   /* applies a grid override */
 int  cache_load_raw(const char *cache_dir, const char *path, AnalysisResult *r);
 void cache_save(const char *cache_dir, const char *path, const AnalysisResult *r);
@@ -559,6 +564,7 @@ typedef struct {
     int    open;
     Track *t;
     double orig_bpm, orig_fb;
+    int orig_phase;
     int    orig_user, have_orig;
     double anchor;                /* seconds: BPM changes pivot on this beat, <0 none */
     float  zoom;                  /* seconds across the main waveform */

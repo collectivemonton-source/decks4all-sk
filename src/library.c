@@ -187,7 +187,10 @@ static int worker(void *p) {
         decoder_close(dec);
         if (!aborted) {
             int ok = analyzer_finish(an, &r) == 0;
-            if (ok) cache_save(g_lib.cache, path, &r);
+            if (ok) {
+                cache_save(g_lib.cache, path, &r);
+                grid_apply_override(g_lib.cache, path, &r);
+            }
             if (!ok) r.bpm = 0;
             library_note(path, &r);
             od2_log("library: %s -> %.2f BPM (%.1f s)", rel, r.bpm, now_seconds() - t0);

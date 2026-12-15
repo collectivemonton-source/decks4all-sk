@@ -1639,7 +1639,7 @@ static void draw_wave(const Deck *d, int y0, int h) {
             double bt = fb + k * per;
             if (bt < 0) continue;
             float x = (float)(cx + (bt - pos) * pps);
-            int bar = (k % 4 + 4) % 4 == 0;
+            int bar = grid_beat_in_bar(k, t->bar_phase) == 0;
             if (bar) {
                 col(BARC);
                 SDL_FRect m1 = { x - 1, (float)y0, 2, 7 }, m2 = { x - 1, (float)(y0 + h - 7), 2, 7 };
@@ -1695,8 +1695,7 @@ static void draw_phase(int y0) {
         int lit = -1;
         if (deck_has_grid(d)) {
             double ph = deck_beat_phase(d);
-            if (d->track) ph += d->track->bar_phase;
-            lit = ((int)floor(ph) % 4 + 4) % 4;
+            lit = grid_beat_in_bar((long)floor(ph), d->track->bar_phase);
         }
         for (int i = 0; i < 4; i++) {
             Col c = i == lit ? (i == 0 ? BARC : DECKC[k]) : LINE;
@@ -2311,7 +2310,7 @@ static void drift_window(int i, const Track *t, double len, int x0, int y0) {
         long k0 = (long)ceil((c - DSPAN / 2 - fb) / per), k1 = (long)floor((c + DSPAN / 2 - fb) / per);
         for (long k = k0; k <= k1; k++) {
             float x = (float)(x0 + DW / 2 + (fb + k * per - c) * DW / DSPAN);
-            int bar = (k % 4 + 4) % 4 == 0;
+            int bar = grid_beat_in_bar(k, t->bar_phase) == 0;
             if (bar) { col(BARC); SDL_FRect l = { x - 1, (float)y0, 2, DH }; SDL_RenderFillRectF(R, &l); }
             else { cola(TEXT, 110); SDL_FRect l = { x - 0.5f, (float)y0, 1, DH }; SDL_RenderFillRectF(R, &l); }
         }
@@ -2389,10 +2388,10 @@ static void draw_editor(void) {
             double bt = fb + k * per;
             if (bt < 0) continue;
             float x = (float)(cx + (bt - pos) * pps);
-            int bi = (int)((k % 4 + 4) % 4);
+            int bi = grid_beat_in_bar(k, t->bar_phase);
             if (bi == 0) {
                 col(BARC); SDL_FRect l = { x - 1, (float)wy, 2, (float)wh }; SDL_RenderFillRectF(R, &l);
-                snprintf(b, sizeof b, "%ld", k / 4 + 1);
+                snprintf(b, sizeof b, "%ld", (k + t->bar_phase) / 4 + 1);
                 float w = text_w(F_BOLD, 15, b) + 8;
                 col(BARC); fill((int)(x + 1), wy, (int)w, 18);
                 text(F_BOLD, 15, x + 5, wy, BG, b);

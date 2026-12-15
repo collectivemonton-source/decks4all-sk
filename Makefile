@@ -1,4 +1,4 @@
-# decks4all 1.414 -- a DJ player (C11 + SDL2)
+# decks4all 1.420 -- a DJ player (C11 + SDL2)
 # Made for 720x720 Linux handhelds (PortMaster); also runs on Linux, Windows
 # and macOS desktops. See BUILDING.md for the long version.
 #
@@ -7,18 +7,18 @@
 #   make drawcount  host build that logs draw calls and overdraw per frame (test/drawcount.h)
 #
 #   make aarch64    handheld binary   build/decks4all.aarch64        (aarch64-linux-gnu-gcc, SDL2 in cross/)
-#   make port       PortMaster zip    dist/decks4all-1.414-PortMaster.zip
-#   make linux      Linux x86_64      dist/decks4all-1.414-Linux-x86_64.tar.gz
+#   make port       PortMaster zip    dist/decks4all-1.420-PortMaster.zip
+#   make linux      Linux x86_64      dist/decks4all-1.420-Linux-x86_64.tar.gz
 #                   (built with `zig cc` against glibc 2.27 when zig is available, else gcc)
-#   make windows    Windows x64       dist/decks4all-1.414-Windows.zip
+#   make windows    Windows x64       dist/decks4all-1.420-Windows.zip
 #                   (x86_64-w64-mingw32-gcc; run `make fetch-sdl-windows` once first)
-#   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.414-macOS-<arch>.zip
-#   make source     source archives   dist/decks4all-1.414-source.zip / .tar.gz, and the Mac build kit
-#                                     dist/decks4all-1.414-macOS.zip (source + "Build on Mac.command")
+#   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.420-macOS-<arch>.zip
+#   make source     source archives   dist/decks4all-1.420-source.zip / .tar.gz, and the Mac build kit
+#                                     dist/decks4all-1.420-macOS.zip (source + "Build on Mac.command")
 #   make dist       port + linux + windows + source
 #   make clean
 
-VERSION = 1.414
+VERSION = 1.420
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c
@@ -195,9 +195,16 @@ android-tools:
 	sh platform/android/prepare.sh
 android:
 	sh platform/android/package.sh
-checks: host
+checks: host tempo-test
 	sh test/split_deck.sh
 	sh test/player_test.sh
 	sh test/features.sh
 	sh test/cover_test.sh
 	sh test/sync_test.sh
+
+.PHONY: tempo-test
+tempo-test: build/tempo_test
+	./build/tempo_test
+build/tempo_test: test/tempo_test.c src/analysis.c src/key.c src/od2.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -o $@ test/tempo_test.c src/analysis.c src/key.c $$(sdl2-config --cflags --libs) $(HOST_FLAGS) -lm
