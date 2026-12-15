@@ -142,6 +142,10 @@ static const struct { const char *key, *name; int deck, cont; } ACT[NACT] = {
     [ACT_HOT8] = {"HOT8","Hot cue 8 / H",0,0},
     [ACT_PITCH_DOWN] = {"PITCH_DOWN","Tempo -",0,0},
     [ACT_PITCH_UP] = {"PITCH_UP","Tempo +",0,0},
+    [ACT_A_PITCH_DOWN] = {"A_PITCH_DOWN","Deck A  tempo -",0,0},
+    [ACT_A_PITCH_UP] = {"A_PITCH_UP","Deck A  tempo +",0,0},
+    [ACT_B_PITCH_DOWN] = {"B_PITCH_DOWN","Deck B  tempo -",1,0},
+    [ACT_B_PITCH_UP] = {"B_PITCH_UP","Deck B  tempo +",1,0},
     [ACT_NONE]         = { "NONE", "--", -1, 0 },
     [ACT_A_CUE]        = { "A_CUE", "Deck A  CUE", 0, 0 },
     [ACT_A_PLAY]       = { "A_PLAY", "Deck A  PLAY / PAUSE", 0, 0 },
@@ -368,6 +372,8 @@ static void action_down(int a) {
         case ACT_A_LOOP_X2: link_remote_command(LINK_CMD_SCALE,2); return;
         case ACT_B_LOOP_X2: link_remote_command(dm?LINK_CMD_SCALE|b_flag:LINK_CMD_SCALE,2); return;
         case ACT_PITCH_UP: case ACT_PITCH_DOWN: link_remote_command(LINK_CMD_TEMPO,a==ACT_PITCH_UP?.0005f:-.0005f); return;
+        case ACT_A_PITCH_UP: case ACT_A_PITCH_DOWN: link_remote_command(LINK_CMD_TEMPO,a==ACT_A_PITCH_UP?.0005f:-.0005f); return;
+        case ACT_B_PITCH_UP: case ACT_B_PITCH_DOWN: link_remote_command(dm?LINK_CMD_TEMPO|b_flag:LINK_CMD_TEMPO,a==ACT_B_PITCH_UP?.0005f:-.0005f); return;
         case ACT_QUANTIZE: link_remote_command(LINK_CMD_QUANTIZE,0); return;
         }
     }
@@ -380,6 +386,8 @@ static void action_down(int a) {
     case ACT_SYNC_MASTER: link_toggle_master(); break;
     case ACT_RELOOP: deck_reloop(A); break;
     case ACT_PITCH_DOWN: case ACT_PITCH_UP: deck_tempo_nudge(A,a == ACT_PITCH_UP ? .0005 : -.0005); break;
+    case ACT_A_PITCH_DOWN: case ACT_A_PITCH_UP: deck_tempo_nudge(A,a == ACT_A_PITCH_UP ? .0005 : -.0005); break;
+    case ACT_B_PITCH_DOWN: case ACT_B_PITCH_UP: deck_tempo_nudge(B,a == ACT_B_PITCH_UP ? .0005 : -.0005); break;
     case ACT_BANK: g_ui.bank ^= 1; ui_toast("Hot cues %s",g_ui.bank ? "E-H" : "A-D"); break;
     case ACT_HOT1: case ACT_HOT2: case ACT_HOT3: case ACT_HOT4:
     case ACT_HOT5: case ACT_HOT6: case ACT_HOT7: case ACT_HOT8:

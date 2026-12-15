@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.43
+
+- Improved octave detection for tempo analysis: added harmonic comb filter
+  evidence from kick and all-onset bands to resolve half-time / double-time
+  ambiguity. Tracks with weak kicks but clear rhythmic onsets now read at the
+  correct double tempo. Refreshed the analysis cache.
+- Fixed BPM (tempo) control in multiplayer double deck mode. The stick tempo
+  nudge was applied locally instead of being sent to the host.
+- Added per-deck tempo nudge actions (A/B tempo +/-) to button mapping so
+  tempo can be mapped to any button in any layout including multiplayer.
+
 ## 1.420
 
 - Kept fractional tempos when rounding would cause drift. Removed an octave

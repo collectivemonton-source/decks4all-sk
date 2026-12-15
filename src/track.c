@@ -250,7 +250,7 @@ void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an
 /* ---- cache ------------------------------------------------------------- */
 
 #define CACHE_MAGIC "OD2C"
-#define CACHE_VER 8   /* 8: attack-relative bar phase and octave fixes; 7: bar phase and harmonic/drift-aware analysis; 6: key detection */
+#define CACHE_VER 9   /* 9: harmonic comb filter candidates, improved octave test, weighted phase; 8: attack-relative bar phase and octave fixes */
 /* the file's version word also carries the BPM range the result was made for
  * (Settings > BPM range): another range reads as "not analysed yet" */
 static uint32_t cache_ver(void) { return CACHE_VER | (uint32_t)atomic_load(&g_bpm_lo) << 16; }

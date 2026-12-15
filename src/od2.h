@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.420"
+#define OD2_VERSION "1.43"
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs
@@ -627,6 +627,7 @@ enum {
     ACT_B_STEM_VOC_VOL, ACT_B_STEM_DRM_VOL, ACT_B_STEM_BAS_VOL, ACT_B_STEM_INS_VOL,
     ACT_JUMP_SMALL, ACT_JUMP_BIG, ACT_RELOOP, ACT_MIXER, ACT_BANK,
     ACT_HOT1, ACT_HOT2, ACT_HOT3, ACT_HOT4, ACT_HOT5, ACT_HOT6, ACT_HOT7, ACT_HOT8, ACT_PITCH_DOWN, ACT_PITCH_UP,
+    ACT_A_PITCH_DOWN, ACT_A_PITCH_UP, ACT_B_PITCH_DOWN, ACT_B_PITCH_UP,
     ACT_SYNC_MASTER,
     ACT_SLIP, ACT_VINYL, ACT_ROLL, ACT_REVERSE, ACT_LOOP_IN, ACT_LOOP_OUT, ACT_MEM_SAVE, ACT_MEM_PREV, ACT_MEM_NEXT, ACT_MEM_DELETE, ACT_HOT_CLEAR,
     ACT_SHIFT_DOWN, ACT_SHIFT_UP, ACT_SHIFT_RESET, ACT_REV_TOGGLE, ACT_SLIP_REV,

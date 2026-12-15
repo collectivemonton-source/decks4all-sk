@@ -602,8 +602,10 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     enum { NG = 809, NPK = 6, NC = NPK * 3, NF = NC };
     double gv[NG], cand[NC]; int nc = 0;
     for (int g = 0; g < NG; g++) gv[g] = acf_at(acf, lacf + 1, 60 * ENV_RATE / (TMIN + g * 0.25));
+    /* Pick peaks from raw ACF, then rank families using the harmonic comb
+     * filter score (which naturally suppresses sub-harmonic ghosts). */
     int pk[NPK]; int np = 0;
-    for (int k = 0; k < NPK; k++) {                         /* top local maxima, best first */
+    for (int k = 0; k < NPK; k++) {
         int bi = -1;
         for (int g = 1; g < NG - 1; g++) {
             if (gv[g] < gv[g - 1] || gv[g] < gv[g + 1]) continue;
@@ -645,7 +647,17 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
             refine_t(ol, n, bb, 0.003, &sl); refine_t(ol, n, 2 * bb, 0.003, &sl2);
             double gk = sl > 0 ? sl2 / sl : 0;
             int dbl;
-            if (bb > 116.5) dbl = rl >= 0.7 && gk >= 1.25;     /* the double is 233+: only a clear kick on the off-beat */
+            double comb_S = 0, comb_G = 0;
+            if (bb > 116.5) {
+                /* The double is 233+: require clear off-beat evidence from
+                 * BOTH kick and all-onset bands.  The old test used only kick,
+                 * which was fooled by syncopated bass (e.g. 180 BPM read as
+                 * 240 because the bass pattern has a strong off-beat). */
+                double so, so2; refine_t(o, n, bb, 0.003, &so); refine_t(o, n, 2 * bb, 0.003, &so2);
+                double ra = offbeat_ratio(o, n, bb), ga = so > 0 ? so2 / so : 0;
+                comb_S = (rl + ra) / 2; comb_G = (gk + ga) / 2;
+                dbl = rl >= 0.7 && ra >= 0.55 && gk >= 1.25;
+            }
             else {
                 /* 88-116 BPM: the double (176-232) is the hardcore / frenchcore / D&B
                  * zone, where a half-time reading is the usual mistake. Kick-band and
@@ -654,14 +666,16 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
                  * tracks with known tempo (SOPHIE - Ponyboy 108 stays 108). */
                 double so, so2; refine_t(o, n, bb, 0.003, &so); refine_t(o, n, 2 * bb, 0.003, &so2);
                 double ra = offbeat_ratio(o, n, bb), ga = so > 0 ? so2 / so : 0;
-                double S = (rl + ra) / 2, G = (gk + ga) / 2;
-                dbl = (S >= 0.75 && G >= 1.08) || (S >= 0.62 && G >= 1.22);
-                if (getenv("OD2_DEBUG_TEMPO")) fprintf(stderr, "  low zone: onsets off-beat %.2f, gain %.2f  S %.3f G %.3f\n", ra, ga, S, G);
+                comb_S = (rl + ra) / 2; comb_G = (gk + ga) / 2;
+                dbl = (comb_S >= 0.75 && comb_G >= 1.08)
+                   || (comb_S >= 0.62 && comb_G >= 1.22)
+                   || (ra >= 0.75 && ga >= 1.35);
+                if (getenv("OD2_DEBUG_TEMPO")) fprintf(stderr, "  low zone: onsets off-beat %.2f, gain %.2f  S %.3f G %.3f\n", ra, ga, comb_S, comb_G);
             }
-            /* Above 200 BPM require an independently sharper kick fold.
-             * Eighth-note hats alone can make the combined score double. */
-            if (2*bb > 200 && gk < 1.20) dbl = 0;
-            if (getenv("OD2_DEBUG_TEMPO")) fprintf(stderr, "  octave check %.2f: off-beat kick %.2f, gain %.2f -> %s\n", bb, rl, gk, dbl ? "double" : "keep");
+            /* Above 200 BPM require an independently sharper kick fold,
+             * unless the combined evidence is overwhelming. */
+            if (2*bb > 200 && gk < 1.20 && !(comb_S >= 0.85 && comb_G >= 1.15)) dbl = 0;
+            if (getenv("OD2_DEBUG_TEMPO")) fprintf(stderr, "  octave check %.2f: off-beat kick %.3f, gain %.4f -> %s\n", bb, rl, gk, dbl ? "double" : "keep");
             if (dbl) bb = refine_t(o, n, 2 * bb, 0.003, NULL);
         }
     }
@@ -716,9 +730,41 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     r->confidence = fold_score(o, n, 60 * ENV_RATE / fb, 64, NULL);
 
     /* phase: peak of the folded histogram (the MODE of the onsets -- robust
-     * to side-chain pumping that drags any mean-based phase) */
+     * to side-chain pumping that drags any mean-based phase).
+     * Also compute an exponentially weighted fold (decay ~8 s) that emphasises
+     * the second half of the track -- what the DJ hears approaching the mix
+     * point.  When the two disagree by more than a quarter beat, prefer the
+     * weighted version: the ending is more reliable than a long ambient intro. */
     double P = 60 * ENV_RATE / fb, ph = 0;
     fold_score(o, n, P, 128, &ph);
+    {
+        double decay = 8.0 * ENV_RATE;
+        double wh[128] = {0};
+        for (int t = 0; t < n; t++) {
+            if (o[t] <= 0) continue;
+            double w = exp((t - n) / decay);
+            double pos = fmod_pos(t * 128.0 / P, 128.0, 1.0 / 128);
+            int b0 = (int)pos; double fr = pos - b0;
+            wh[b0] += o[t] * w * (1 - fr);
+            wh[b0 + 1 == 128 ? 0 : b0 + 1] += o[t] * w * fr;
+        }
+        double ws[128], wbest = -1; int wbi = 0;
+        for (int b = 0; b < 128; b++) {
+            ws[b] = 0.25 * wh[(b + 127) % 128] + 0.5 * wh[b] + 0.25 * wh[(b + 1) % 128];
+            if (ws[b] > wbest) { wbest = ws[b]; wbi = b; }
+        }
+        double ym = ws[(wbi + 127) % 128], y0 = ws[wbi], yp = ws[(wbi + 1) % 128];
+        double den = ym - 2 * y0 + yp, d = den != 0 ? 0.5 * (ym - yp) / den : 0;
+        if (d > 0.5) d = 0.5; if (d < -0.5) d = -0.5;
+        double wph = (wbi + d) / 128.0 * P;
+        double diff = fabs(remainder((wph - ph) / P, 1.0));
+        if (diff > 0.25 && wbest > 0) {
+            if (getenv("OD2_DEBUG_TEMPO"))
+                fprintf(stderr, "  phase: uniform %.2f vs weighted %.2f (diff %.2f beats) -> weighted\n",
+                        ph / P, wph / P, diff);
+            ph = wph;
+        }
+    }
 
     double period = 60.0 / fb;
     /* Reuse the octave envelope storage for linear bass energy. */

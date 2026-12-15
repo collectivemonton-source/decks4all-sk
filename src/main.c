@@ -684,7 +684,11 @@ static void continuous(float dt) {
             }
         } else if (g_held[B_SELECT] && !layout_single_deck()) {
             d->jog = 0;
-            if (x != 0) deck_tempo_nudge(d, 0.04 * (d->range / 0.16) * x * x * x * dt);
+            if (x != 0) {
+                float delta = 0.04 * (d->range / 0.16) * x * x * x * dt;
+                if (remote_library_client()) link_remote_command(LINK_CMD_TEMPO | (k ? 0x100 : 0), delta);
+                else deck_tempo_nudge(d, delta);
+            }
             if (y != 0) { d->volume -= y * 0.9f * dt; if (d->volume < 0) d->volume = 0; if (d->volume > 1) d->volume = 1; }
         } else {
             if (layout_single_deck()) {
