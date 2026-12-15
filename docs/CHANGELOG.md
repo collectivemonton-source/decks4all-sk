@@ -15,6 +15,14 @@
   on the R36 Ultra X): it defaults `DEVICE_ARCH` to aarch64 and no longer
   fails when `pm_platform_helper`, `pm_finish` or gptokeyb2 are missing.
   Documented the `roms/ports_scripts/` launcher folder of EmuELEC-based firmware.
+- Added M4A playback: AAC-LC, HE-AAC and HE-AACv2 through FAAD2 2.11.4, and
+  Apple Lossless through Apple's reference decoder (ported to C). MP4 demux
+  with minimp4. iTunes title, artist, key and cover art are read. More
+  than two channels are downmixed to stereo; 20 to 32-bit ALAC plays at
+  16 bits.
+- Hardened the ALAC decoder against damaged files (bounded bit reads,
+  frame and config checks, defined 32-bit arithmetic). 304 fuzzed files
+  pass AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## 1.43
 
