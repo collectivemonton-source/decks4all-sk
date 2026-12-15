@@ -37,6 +37,10 @@
 - Added Settings > Audio routing > Master / headphone sync: delays the
   master or the headphones by up to 150 ms in 2 ms steps, crossfaded.
   The routing screen shows the buffer, drift and dropouts.
+- Added Settings > Layout > Text size (NORMAL / LARGE / LARGEST) for sharp
+  screens where the text comes out small, such as 1024x768 handhelds. The
+  screen is drawn at fewer lines and scaled up, so text and controls get up
+  to 28 % bigger there. Applies at once and is saved.
 
 ## 1.43
 
