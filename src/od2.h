@@ -231,6 +231,7 @@ static inline float track_sample(const Track *t, int64_t frame, int ch) {
 int  cache_load(const char *cache_dir, const char *path, AnalysisResult *r);   /* applies a grid override */
 int  cache_load_raw(const char *cache_dir, const char *path, AnalysisResult *r);
 void cache_save(const char *cache_dir, const char *path, const AnalysisResult *r);
+int  cache_peek(const char *cache_dir, const char *path, double *bpm, double *dur, int *key, float *lufs_loud);   /* GENIUS_V1 */
 /* grid editor overrides: <cache>/<hash>.grid, kept apart from the analysis
  * cache so re-analysis never overwrites a hand-made grid */
 int  grid_override_load(const char *cache_dir, const char *path, double *bpm, double *first_beat);
@@ -294,6 +295,7 @@ typedef struct Deck {
     double  pos;                  /* frames */
     int     playing;
     double  tempo;                /* pitch fraction, e.g. 0.025 = +2.5 % */
+    float   brake;                /* 0 off. automix tape-stop multiplies rate only; sync still follows tempo */
     double  range;                /* 0.08, 0.16, 0.50 */
     int     keylock;
 
@@ -361,6 +363,11 @@ typedef struct Deck {
     /* published for the UI after every audio block (seqlock in Engine) */
     double  ui_pos, ui_speed;
     _Atomic int jumps;            /* bumped on every discontinuity */
+    /* HOTCUE_V1: hot cues (frames, < 0 = empty) and a loop armed for the next downbeat */
+    double  hot[4];
+    int     loop_arm;             /* 1: start a loop at loop_arm_at */
+    double  loop_arm_at;          /* frames, a downbeat */
+    float   loop_arm_beats;
 } Deck;
 
 typedef struct Engine {
@@ -459,6 +466,14 @@ void    deck_tempo_nudge(Deck *d, double delta);    /* user tempo change */
 void    deck_tempo_reset(Deck *d);
 void    deck_beat_jump(Deck *d, double beats);
 void    deck_seek_seconds(Deck *d, double s);
+/* HOTCUE_V1 */
+void    deck_hot_press(Deck *d, int n);             /* empty: set (on the beat); set: jump, keeping the beat phase */
+void    deck_hot_set(Deck *d, int n, double sec);   /* sec < 0 clears */
+void    deck_hot_clear_all(Deck *d);
+double  deck_hot_seconds(const Deck *d, int n);     /* -1 when empty */
+void    deck_loop_bar(Deck *d, float beats);        /* loop from the next downbeat; again = exit */
+void    deck_hot_tick(Deck *d);                     /* UI thread, every frame */
+void    hot_file_path(const char *dir, const char *path, char *out, size_t n);
 void    deck_hpf_toggle(Deck *d);
 float   eq_band_gain(float knob);                   /* 0..1 knob -> linear gain */
 float   autogain_db(const Track *t);                /* auto-gain for this track, dB (0 when off / unknown) */
@@ -482,6 +497,35 @@ extern const char *AUTOMIX_NAMES[4];
 void    automix_tick(const char *cache_dir);        /* UI thread, every frame */
 int     automix_multiplayer(void);                  /* AUTOMIX is off here */
 const char *automix_state(void);
+/* ---- SETS (sets.c) ------------------------------------------------------ */
+#define SET_MAX    64
+#define SET_TRACKS 1000
+#define SET_NAME   40
+void        sets_init(const char *data_dir);
+int         sets_count(void);
+const char *sets_name(int i);
+int         sets_tracks(int i);
+const char *sets_path(int i, int j);
+const char *sets_title(int i, int j);
+int         sets_active(void);
+void        sets_set_active(int i);
+int         sets_find(const char *name);
+int         sets_create(const char *name);           /* index, or -1 */
+int         sets_rename(int i, const char *name);
+int         sets_delete(int i);
+int         sets_add(int i, const char *path, const char *title);
+int         sets_remove(int i, int j);
+int         sets_move(int i, int j, int dir);         /* new index of the track */
+int         sets_next(const char *after, const char *not2, char *out, size_t n);
+void    automix_toggle(void);                       /* mixer button, START+SELECT, F5, MIDI note 96: AUTOMIX on / off */
+int     automix_on(void);                           /* the AUTOMIX mode is on (VS COMPUTER is not) */
+const char *automix_pick_why(void);                /* GENIUS_V1: why the last GENIUS pick ("" none) */
+const char *automix_transition_name(void);
+const char *automix_glitch_name(void);
+void        automix_tempo_command(int deck, double percent, int absolute);
+int         automix_parse_tempo(const char *line, int *deck, int *absolute, double *percent);
+void        automix_selftest(void);
+void        automix_force_style(int tr);           /* test hook, -1 = picker */
 
 /* ---- library (library.c) ----------------------------------------------- */
 typedef struct {
@@ -620,12 +664,17 @@ enum {
     ACT_B_STEM_VOC, ACT_B_STEM_DRM, ACT_B_STEM_BAS, ACT_B_STEM_INS, ACT_B_STEMS_ALL,
     ACT_A_STEM_VOC_VOL, ACT_A_STEM_DRM_VOL, ACT_A_STEM_BAS_VOL, ACT_A_STEM_INS_VOL,
     ACT_B_STEM_VOC_VOL, ACT_B_STEM_DRM_VOL, ACT_B_STEM_BAS_VOL, ACT_B_STEM_INS_VOL,
+    /* HOTCUE_V1 */
+    ACT_A_HOT1, ACT_A_HOT2, ACT_A_HOT3, ACT_A_HOT4, ACT_B_HOT1, ACT_B_HOT2, ACT_B_HOT3, ACT_B_HOT4,
+    ACT_A_HOT_CLEAR, ACT_B_HOT_CLEAR, ACT_A_LOOP_BAR, ACT_B_LOOP_BAR,
     ACT_JUMP_SMALL, ACT_JUMP_BIG, ACT_RELOOP, ACT_MIXER, ACT_BANK,
     ACT_HOT1, ACT_HOT2, ACT_HOT3, ACT_HOT4, ACT_HOT5, ACT_HOT6, ACT_HOT7, ACT_HOT8, ACT_PITCH_DOWN, ACT_PITCH_UP,
     ACT_SYNC_MASTER,
     ACT_SLIP, ACT_VINYL, ACT_ROLL, ACT_REVERSE, ACT_LOOP_IN, ACT_LOOP_OUT, ACT_MEM_SAVE, ACT_MEM_PREV, ACT_MEM_NEXT, ACT_MEM_DELETE, ACT_HOT_CLEAR,
     ACT_SHIFT_DOWN, ACT_SHIFT_UP, ACT_SHIFT_RESET, ACT_REV_TOGGLE, ACT_SLIP_REV,
     ACT_A_JOG, ACT_B_JOG, ACT_A_JOG64, ACT_B_JOG64,
+    ACT_AUTOMIX,                                          /* automix.c: AUTOMIX on / off */
+    ACT_SETS,                                             /* SETS_V1: open the SETS screen */
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -645,6 +694,9 @@ void        mapping_save(void);
 void        mapping_pad_press(int btn, int layer);        /* deck screen */
 void        mapping_pad_release(int btn);
 int         mapping_held_action(int btn);                 /* action a held button triggered */
+void        mapping_mode_press(int btn, int mode);        /* SELMODE_V1: plain layer in LOOP / HOT CUES / EFFECTS */
+int         mapping_mode_action(int btn, int mode);       /* 0: the button keeps its plain action */
+const char *mapping_mode_name(int mode);
 int         mapping_action_held(int act);                 /* any mapped pad or MIDI source is held */
 int         mapping_pad_of(int act, int *layer, int *btn);/* first pad binding, 0 if none */
 int         mapping_hotcue_slot(int layer, int btn);
@@ -668,9 +720,14 @@ typedef struct {
     int   reanalyse;              /* the BPM range changed: re-analyse when Settings closes */
     int   fx_lock[2][2];          /* [deck][0 up, 1 down] stick FX locked (stick + SELECT) */
     float fx_lock_val[2][2];      /* the locked amounts, 0..1 */
+    float fx_stick[2];            /* stick / MIDI FX target this frame, -1..1 */
+    float jog_user[2];            /* jog from the stick, before an automix scratch */
+    int   am_fx[2][2];            /* automix owns this FX slot */
+    float am_fx_amt[2][2];
     float zoom;                   /* seconds visible in the deck waveforms */
     char  toast[160];
     Uint32 toast_until;
+    Uint32 quit_ask;              /* QUITASK_V1: SELECT+START asked to quit at this tick (0 = no card) */
     float fps;
     int   show_pad_debug;
     char  pad_debug[96];
@@ -686,6 +743,17 @@ typedef struct {
     int   map_confirm;
     uint8_t pad_held[20];           /* physical pad state for pressed-button feedback */
     Uint32 splash_until;             /* shared three-second startup splash */
+    /* SETS_V1: the SETS screen (named sets; AUTOMIX mixes the active one) */
+    int   sets_open, sets_sel, sets_tsel, sets_col, sets_scroll, sets_tscroll;
+    int   sets_ren;                  /* renaming the selected set */
+    int   sets_preset;               /* rename: which preset name */
+    char  sets_rbuf[48];
+    int   sets_kr, sets_kc;          /* SETS_V2 rename keyboard: the key under the cursor */
+    Uint32 sets_confirm_until;       /* SELECT+B pressed once: press again to delete */
+    /* SELMODE_V1: SELECT taps cycle NORMAL -> LOOP -> HOT CUES -> EFFECTS */
+    int   sel_mode;                  /* 0 normal, 1 loop, 2 hot cues, 3 effects */
+    int   sel_used;                  /* SELECT was used as a modifier this press */
+    Uint32 sel_down_at;
 } UiState;
 
 /* ---- settings (main.c) -------------------------------------------------- */
@@ -741,6 +809,11 @@ typedef struct {
     /* dual-screen presentation. */
     int dual_view;         /* reserved for the detailed dual-display submenu */
     int automix;           /* automix.c: 0 off, 1 automix, 2 VS computer on deck A, 3 on deck B (not saved: starts off) */
+    int automix_pick;      /* GENIUS_V1: AUTOMIX picks the next track 0 in order (set / folder), 1 GENIUS (tempo, key, energy) */
+    int automix_style;     /* 0 classic (default), 1 expressive. Absent in settings.conf stays classic */
+    int automix_intensity; /* 0..100, expressive move depth. Classic ignores it */
+    int glitch_amount;     /* 0..100, expressive glitch layer. 0 = none (default) */
+    int automix_target_bpm;/* 0 off. Between mixes, drift the leader toward this BPM; GENIUS picks against it */
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
@@ -851,6 +924,11 @@ enum {
     SET_PLAYED, SET_KEYSRC,
     SET_BPM_RANGE,                     /* the folder on screen (folder_range) */
     SET_AUTOMIX,                       /* automix.c: OFF, AUTOMIX, VS COMPUTER A / B (not saved) */
+    SET_AUTOMIX_PICK,                  /* GENIUS_V1: IN ORDER / GENIUS */
+    SET_AUTOMIX_STYLE,
+    SET_AUTOMIX_INTENSITY,
+    SET_GLITCH,
+    SET_AUTOMIX_BPM,
     NSETTINGS
 };
 /* stems and layout submenu rows (settings.c) */
@@ -886,6 +964,71 @@ void        audio_row_change(int i, int dir);
 void        audio_apply_routing(void);
 
 extern UiState g_ui;
+
+/* ---- Soulseek panel (decks4all-1080, SOULSEEK_PANEL_1080) -------------------
+ * Local tracks and Soulseek results in one list. The app writes files in the
+ * data folder and tools/sk_bridge.py talks to slskd (see main.c). */
+#define SK_MAX 300
+/* SK_LAUNCHER_V2: launcher layout, sized from the screen height so it scales down */
+#define SK_U(px)  ((int)((px) * (SCREEN_H >= 1000 ? 1.0 : SCREEN_H >= 700 ? 0.72 : 0.48)))
+#define SK_HDR    SK_U(84)       /* top bar with the search pill */
+#define SK_CHIPY  SK_U(150)      /* filter chips */
+#define SK_CHIPH  SK_U(44)
+#define SK_CHIPW  SK_U(250)
+#define SK_TOP    SK_U(214)      /* first result row */
+#define SK_ROW    SK_U(80)       /* result row height */
+#define SK_BAR    SK_U(104)      /* now-playing bar at the bottom */
+#define SK_BTN    SK_U(48)       /* A / B buttons */
+enum { SK_CLOUD, SK_QUEUED, SK_GETTING, SK_LOCAL, SK_FAILED };
+typedef struct {
+    char kind;                    /* 'L' on this machine, 'C' on Soulseek */
+    int  state, pct, kbps;
+    long long size;
+    char user[64], file[512], local[1024], name[256], folder[256];
+} SkItem;
+typedef struct {
+    int  open, n, sel, scroll, seq, sent_seq, typed;
+    int  filter, nl, nc, force, got, kb, kr, kc;   /* kb: on-screen keyboard open, kr / kc its key */ /* filter 0 all, 1 on this device, 2 on Soulseek; counts */
+    char q[128], status[160];
+    /* SK_LOGIN_V1 the Soulseek account screen: lf = focus (0 user, 1 password,
+     * 2 Connect, 3 Log out, 4 Close). The password lives here only while it is
+     * typed: Connect hands it to the credential store and wipes it. */
+    int  login, lf, lseq;
+    char luser[64], lpass[128];
+    char astate[16], auser[64], amsg[160];        /* from DATA/sk_account.txt (the bridge) */
+    SkItem e[SK_MAX];
+} SkState;
+#define SK_LCARD_W  SK_U(760)
+#define SK_LCARD_H  SK_U(350)
+#define SK_LX0      ((SCREEN_W - SK_LCARD_W) / 2)
+#define SK_LY0      (SK_HDR + SK_U(16))
+#define SK_LFY(i)   (SK_LY0 + SK_U(112) + (i) * SK_U(72))   /* user / password fields */
+#define SK_LFH      SK_U(56)
+#define SK_LBY      (SK_LY0 + SK_U(268))                     /* button row */
+#define SK_LBH      SK_U(52)
+#define SK_LBW      SK_U(210)
+#define SK_LBX(i)   (SK_LX0 + SK_U(32) + (i) * (SK_LBW + SK_U(20)))
+#define SK_ACCT_W   SK_U(330)                                /* account button, top right */
+#define SK_CRED_TARGET "decks4all-sk/soulseek"
+extern SkState g_sk;
+/* SK_OSK_V4 on-screen keyboard: 4 rows of 10 keys, then SPACE (cols 0-3), DELETE (4-6), SEARCH (7-9) */
+#define SK_KCOLS 10
+#define SK_KROWS 5
+#define SK_KW  (SK_U(150) < (SCREEN_W * 94 / 100 - 2 * SK_KPAD - 9 * SK_KG) / 10 ? SK_U(150) : (SCREEN_W * 94 / 100 - 2 * SK_KPAD - 9 * SK_KG) / 10)
+#define SK_KH  SK_U(72)
+#define SK_KG  SK_U(10)
+#define SK_KPAD SK_U(22)
+#define SK_KTOP SK_U(50)                 /* room for the help line */
+#define SK_KPW (SK_KCOLS * SK_KW + (SK_KCOLS - 1) * SK_KG + 2 * SK_KPAD)
+#define SK_KPH (SK_KROWS * SK_KH + (SK_KROWS - 1) * SK_KG + 2 * SK_KPAD + SK_KTOP)
+#define SK_KX0 ((SCREEN_W - SK_KPW) / 2)
+#define SK_KY0 (SCREEN_H - SK_BAR - SK_U(14) - SK_KPH)
+extern const char *const SK_KEYS[SK_KROWS - 1][SK_KCOLS];
+extern const char *const SK_KEYS_UP[SK_KROWS - 1][SK_KCOLS];   /* SK_LOGIN_V1 shifted, account screen */
+extern int g_sk_shift;
+extern int g_sets_chip_x0, g_sets_chip_x1, g_chip_x0[3], g_chip_x1[3];   /* SETS_V2: where the launcher drew the SETS chip */
+extern const char *const SET_KEYS[SK_KROWS - 1][SK_KCOLS];   /* SETS_V2 rename keyboard */
+int sk_xbox(void);                       /* 1: the pad prints Xbox labels (A bottom, Y top) */
 /* tempo analysis range (analysis.c): 0 = AUTO, else the lowest BPM of a one-octave range
  * (results land in lo .. 2*lo); set from Settings, read by the analysis threads */
 extern _Atomic int g_bpm_lo;

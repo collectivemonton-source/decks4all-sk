@@ -26,3 +26,16 @@ void plat_midi_close(void);
 int  plat_midi_out_open(char *name, size_t n);
 int  plat_midi_out_write(const uint8_t *buf, int len);
 void plat_midi_out_close(void);
+
+/* SK_LOGIN_V1 saved Soulseek login (decks4all-sk). Windows: Credential Manager,
+ * generic credential `target` (user name + password, nothing on disk in the app's
+ * folders). Elsewhere: `file` (in the data folder), readable only by this user.
+ * save / del return 1 on success; load returns 1 and fills user (pass may be NULL). */
+int  plat_cred_save(const char *target, const char *file, const char *user, const char *pass);
+int  plat_cred_load(const char *target, const char *file, char *user, size_t un, char *pass, size_t pn);
+int  plat_cred_del(const char *target, const char *file);
+
+/* SK_SELFSTART_V1: start a helper program in the background, no window, not waited for.
+ * argv[0] is the program (a path, or a name looked up on PATH), argv ends with NULL.
+ * Returns 1 when it started. */
+int  plat_spawn(const char *const *argv);

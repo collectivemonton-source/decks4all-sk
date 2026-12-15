@@ -21,11 +21,11 @@
 VERSION = 1.34
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
-      src/stems.c src/automix.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c
-HDR = src/link_cache.inc third_party/stb_image.h src/od2.h src/plat.h third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
+      src/stems.c src/automix.c src/sets.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c src/fxhost.c
+HDR = src/link_cache.inc third_party/stb_image.h src/od2.h src/plat.h src/fxhost.h third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
 
 CFLAGS  ?= -O3
-CFLAGS  += -fno-math-errno -std=gnu11 -Wall -Wno-misleading-indentation -Wno-unused-function
+CFLAGS  += -Ithird_party/clap/include -fno-math-errno -std=gnu11 -Wall -Wno-misleading-indentation -Wno-unused-function
 ARM_CFLAGS ?= $(CFLAGS) -O3 -fomit-frame-pointer
 CC      ?= gcc
 CC_ARM  ?= aarch64-linux-gnu-gcc

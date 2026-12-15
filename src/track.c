@@ -281,6 +281,12 @@ static void grid_file(const char *dir, const char *path, char *out, size_t n) {
     if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".grid");
 }
 
+void hot_file_path(const char *dir, const char *path, char *out, size_t n) {   /* HOTCUE_V1 */
+    cache_file(dir, path, out, n);
+    size_t l = strlen(out);
+    if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".hot");
+}
+
 void imported_grid_save(const char *dir,const char *path,double bpm,double first) {
     char fn[1200],tmp[1220]; grid_file(dir,path,fn,sizeof fn);
     strcat(fn,".rb"); snprintf(tmp,sizeof tmp,"%s.tmp",fn);
@@ -409,6 +415,22 @@ int cache_load_raw(const char *dir, const char *path, AnalysisResult *r) {
     }
     fclose(f);
     return ok ? 0 : -1;
+}
+
+/* GENIUS_V1: tempo, length, key and loud-part loudness from the cache header only
+ * (no waveform read): 0 ok, -1 not analysed yet. Applies a grid override. */
+int cache_peek(const char *dir, const char *path, double *bpm, double *dur, int *key, float *lufs_loud) {
+    char fn[1200]; cache_file(dir, path, fn, sizeof fn);
+    FILE *f = fopen(fn, "rb");
+    if (!f) return -1;
+    CacheHdr h;
+    int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, CACHE_MAGIC, 4) && h.ver == cache_ver();
+    fclose(f);
+    if (!ok) return -1;
+    double b, o;
+    *bpm = grid_override_load(dir, path, &b, &o) ? b : h.bpm;
+    *dur = h.duration; *key = h.key; *lufs_loud = h.lufs_loud;
+    return 0;
 }
 
 void cache_save(const char *dir, const char *path, const AnalysisResult *r) {

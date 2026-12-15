@@ -229,6 +229,7 @@ static int g_skin = -1, g_skin_gen;
 
 static float lum(Col c) { return (0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b) / 255.f; }
 static Col mixc(Col a, Col b, float t);
+static Col mode_col(int m);                     /* SELMODE_V1 */
 static const Col WHITE_, BLACK_;
 /* a waveform set's colour made readable on this palette's background:
  * on a light one a white band turns into the text colour and bright bands
@@ -1209,6 +1210,7 @@ static void text_fit(int font, int px, float x, float y, float maxw, Col c, cons
     text(font, px, x, y, c, buf);
 }
 
+static SDL_Rect g_am_btn;                     /* the mixer's AUTOMIX button, where it was drawn this frame */
 static float pill(float x, float y, const char *s, Col bg, Col fg) {
     float w = text_w(F_SEMI, 13, s) + 12;
     col(bg); fill((int)x, (int)y, (int)w, 17);
@@ -1449,6 +1451,7 @@ static void draw_header(const Deck *d, int y0) {
     int an = atomic_load(&((Track *)t)->analysed);
     int st = atomic_load(&((Track *)t)->decode_state);
     const Deck *other = &g_eng.deck[!d->id];
+    if (automix_on() && !d->id) px += pill(px, py, "AUTOMIX", GOOD, BG);   /* also when the mixer is hidden */
     if (g_eng.pfl[d->id]) px += pill(px, py, "HP CUE", LOOPC, BG);
     if (d->play_wait) px += pill(px, py, "WAIT BEAT", (SDL_GetTicks() / 150) & 1 ? dc : LINE, (SDL_GetTicks() / 150) & 1 ? BG : TEXT);
     if (d->sync) px += pill(px, py, "SYNC", dc, BG);
@@ -1884,7 +1887,21 @@ static void draw_mixer(int y0) {
     snprintf(b, sizeof b, "CROSSFADER \xC2\xB7 %s", XCURVE_NAMES[g_eng.xcurve]);
     text_c(F_SEMI, 13, SCREEN_W / 2, y0 + (cp ? 4 : 8), FAINT, b);
     snprintf(b, sizeof b, "QUANTIZE %s", g_eng.quantize ? "ON" : "OFF");
-    text_c(F_SEMI, 13, SCREEN_W / 2, y0 + (cp ? 18 : 26), g_eng.quantize ? DIM : FAINT, b);
+    text_c(F_SEMI, 13, SCREEN_W / 2 - 70, y0 + (cp ? 18 : 26), g_eng.quantize ? DIM : FAINT, b);
+    {   /* AUTOMIX button: tap / click it, START + SELECT, F5 or MIDI note 96 */
+        int on = automix_on(), vs = g_set.automix >= 2, bw = 132, bh = cp ? 15 : 19;
+        int bx = SCREEN_W / 2 + 4, by = y0 + (cp ? 16 : 23);
+        const char *st = automix_state();
+        if (vs) snprintf(b, sizeof b, "VS COMPUTER");
+        else if (on && (!strcmp(st, "mixing") || !strcmp(st, "armed"))) snprintf(b, sizeof b, "AUTOMIX Â· MIX");
+        else if (on && !strcmp(st, "hands off")) snprintf(b, sizeof b, "AUTOMIX Â· YOU");
+        else snprintf(b, sizeof b, "AUTOMIX %s", on ? "ON" : "OFF");
+        if (on || vs) { col(GOOD); fill(bx, by, bw, bh); }
+        else { col(BG); fill(bx, by, bw, bh); col(LINE); frame(bx, by, bw, bh); }
+        cola(on || vs ? BG : FAINT, 255); fill(bx + 7, by + bh / 2 - 3, 6, 6);   /* the dot */
+        text_c(F_BOLD, cp ? 12 : 13, bx + bw / 2 + 6.f, by + (cp ? 0 : 2), on || vs ? BG : DIM, b);
+        g_am_btn = (SDL_Rect){ bx, by, bw, bh };
+    }
     col(BG); fill(xx, xy - 3, xw, 6);
     col(FAINT); vline(xx + xw / 2, xy - 8, xy + 8);
     text(F_BOLD, 17, xx - 18, xy - 11, DECKC[0], "A");
@@ -2063,8 +2080,8 @@ static void draw_pane_hints(int y0, int browser) {
      * device or the mapping: build and measure them only then. */
     int screen = g_ed.open && !g_ui.settings ? 1 : g_ui.settings ? 10 + g_ui.sub : browser ? 7 : 8;
     uint32_t key = 2166136261u;
-    int parts[4] = { screen, g_ui.select_held + 2 * g_ui.start_held, g_ui.kb_hints, SCREEN_W };
-    for (int i = 0; i < 4; i++) { key ^= (uint32_t)parts[i]; key *= 16777619u; }
+    int parts[5] = { screen, g_ui.select_held + 2 * g_ui.start_held, g_ui.kb_hints, SCREEN_W, g_ui.sel_mode };
+    for (int i = 0; i < 5; i++) { key ^= (uint32_t)parts[i]; key *= 16777619u; }
     if (screen == 8) for (int i = 0; i < NLAYERS * B_COUNT; i++) { key ^= (uint32_t)g_pad_map[i / B_COUNT][i % B_COUNT]; key *= 16777619u; }
     static uint32_t ckey; static int cfs, cvalid; static float cw[2]; static char l1[640], l2[640];
     if (!cvalid || key != ckey) {
@@ -2092,6 +2109,16 @@ static void draw_pane_hints(int y0, int browser) {
     } else if (browser) {
         t1 = g_set.single==1 ? "@DPAD select    @Y load    @B reference    @L1 / @R1 page" : g_set.single ? "@DPAD select    @LEFT / @RIGHT folders    @L1 / @R1 page    @Y / @B load" : "@DPAD[ / L-STICK] select    @LEFT / @RIGHT folder up / open    @L1 / @R1 page    @Y / @B load A / B";
         t2 = layout_single_deck() ? "@X / @A play    @L2 GRID EDITOR    @R2 SETTINGS    @START close" : "@X / @A play A / B    @L2 GRID EDITOR    @R2 SETTINGS    @SEL+@UP/@DOWN sort    @START close";
+    } else if (g_ui.sel_mode && !g_ui.select_held && !g_ui.start_held) {   /* SELMODE_V1 */
+        static const char *M1[4] = { "",
+            "LOOP   @Y / @B loop next bar A / B    @X / @A auto loop A / B    @L1 / @R1 loop \xC3\xB7" "2    @L2 / @R2 loop x2",
+            "HOT CUES   A: @Y 1  @X 2  @L1 3  @L2 4      B: @B 1  @A 2  @R1 3  @R2 4   (set / jump)",
+            "EFFECTS   A: @Y LOW  @X MID  @L1 HI kill  @L2 HPF  @L3 EQ flat      B: @B  @A  @R1  @R2  @R3" };
+        static const char *M2[4] = { "",
+            "@LEFT / @RIGHT jump A    @DOWN / @UP jump B    tap @SELECT: next mode    hold @SELECT: NORMAL",
+            "tap @SELECT: next mode    hold @SELECT: NORMAL    @START browse",
+            "tap @SELECT: next mode (NORMAL)    hold @SELECT: NORMAL    @START browse" };
+        t1 = M1[g_ui.sel_mode]; t2 = M2[g_ui.sel_mode];
     } else {
         deck_hints(g_ui.select_held ? LAYER_SELECT : g_ui.start_held ? LAYER_START : LAYER_PLAIN, l1, l2, sizeof l1);
         t1 = t2 = NULL;
@@ -2102,7 +2129,7 @@ static void draw_pane_hints(int y0, int browser) {
     ckey = key; cvalid = 1;
     }
     int fs = cfs;
-    Col c = g_ui.select_held || (g_ui.start_held && screen == 8) ? LOOPC : DIM;
+    Col c = g_ui.select_held || (g_ui.start_held && screen == 8) ? LOOPC : screen == 8 && g_ui.sel_mode ? mode_col(g_ui.sel_mode) : DIM;
     for (int k = 0; k < 2; k++) {
         const char *l = k ? l2 : l1; float y = y0 + (k ? 23 : 4);
         float w = cw[k];
@@ -2228,6 +2255,437 @@ static void draw_browser(void) {
         col(DIM); fill(SCREEN_W - 6, by, 4, bh);
     }
     draw_hints(g_sh - 44);
+}
+
+
+/* ---- Soulseek panel (decks4all-1080, SOULSEEK_PANEL_1080) ------------------ */
+static void disc(float cx, float cy, float r) {
+    for (int dy = (int)-r; dy <= (int)r; dy++) { float w = sqrtf(r * r - (float)(dy * dy)); fill((int)(cx - w), (int)cy + dy, (int)(2 * w + 1), 1); }
+}
+/* a cloud, 40 x 28, with a down arrow cut in it (not downloaded yet) */
+static void cloud_icon(int x, int y, Col c, Col cut, int arrow) {
+    col(c); disc(x + 12, y + 18, 9); disc(x + 22, y + 12, 11); disc(x + 31, y + 18, 8); fill(x + 12, y + 18, 19, 9);
+    if (arrow) { col(cut); fill(x + 20, y + 8, 5, 10); for (int k = 0; k < 6; k++) fill(x + 17 + k, y + 18 + k, 11 - 2 * k, 1); }
+}
+static void sk_size(long long b, char *o, size_t n) {
+    if (b >= 1000000) snprintf(o, n, "%.1f MB", b / 1e6); else if (b > 0) snprintf(o, n, "%lld KB", b / 1000); else o[0] = 0;
+}
+/* ---- the music launcher (SK_LAUNCHER_V2): decks4all versión MONTON ------ */
+static Col sk_hue(const char *s) {                    /* a steady colour per title */
+    unsigned h = 2166136261u; for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+    float H = (h % 360) / 60.f, S = 0.55f, V = 0.78f, C = V * S, X = C * (1 - fabsf(fmodf(H, 2) - 1)), m = V - C, r, g, b;
+    if (H < 1) { r = C; g = X; b = 0; } else if (H < 2) { r = X; g = C; b = 0; } else if (H < 3) { r = 0; g = C; b = X; }
+    else if (H < 4) { r = 0; g = X; b = C; } else if (H < 5) { r = X; g = 0; b = C; } else { r = C; g = 0; b = X; }
+    return rgba((int)((r + m) * 255), (int)((g + m) * 255), (int)((b + m) * 255), 255);
+}
+static void sk_initials(const char *s, char *o) {     /* "05. Cumbia Del Polvo" -> "CD" */
+    int n = 0, start = 1;
+    for (; *s && n < 2; s++) {
+        unsigned char c = (unsigned char)*s;
+        int letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (letter && start) o[n++] = (char)(c >= 'a' ? c - 32 : c);
+        start = !(letter || (c >= '0' && c <= '9') || c >= 0x80 || c == '\'');
+    }
+    if (!n) o[n++] = '#';
+    o[n] = 0;
+}
+static void sk_title(const char *name, char *o, size_t n) {   /* file name without the extension */
+    snprintf(o, n, "%s", name);
+    char *d = strrchr(o, '.'); if (d && strlen(d) < 7) *d = 0;
+}
+static void sk_cover(int x, int y, int sz, const char *title) {   /* a cover tile: colour and initials */
+    Col c = sk_hue(title);
+    grad(x, y, sz, sz, c, mixc(c, BLACK_, 0.45f));
+    cola(WHITE_, 40); fill(x, y, sz, 2);
+    char in[4]; sk_initials(title, in);
+    int px = sz >= 70 ? 30 : sz >= 50 ? 24 : sz >= 36 ? 17 : 13;
+    text_c(F_BOLD, px, x + sz / 2.f, y + (sz - px * 1.25f) / 2, WHITE_, in);
+}
+static void sk_cloud(float x, float y, float s, Col c, Col cut, int arrow) {   /* cloud_icon, s times as big */
+    col(c); disc(x + 12 * s, y + 18 * s, 9 * s); disc(x + 22 * s, y + 12 * s, 11 * s); disc(x + 31 * s, y + 18 * s, 8 * s);
+    fill((int)(x + 12 * s), (int)(y + 18 * s), (int)(19 * s), (int)(9 * s));
+    if (arrow) { col(cut); fill((int)(x + 20 * s), (int)(y + 7 * s), (int)(5 * s), (int)(11 * s));
+        for (int k = 0; k < (int)(6 * s); k++) fill((int)(x + 17 * s) + k, (int)(y + 18 * s) + k, (int)(11 * s) - 2 * k, 1); }
+}
+static void sk_pill(float x0, float y0, float x1, float y1, Col c) {   /* a flat rounded bar */
+    float r = (y1 - y0) / 2;
+    P2 p[34]; int n = capsule_pts(p, x0 + r, (y0 + y1) / 2, x1 - r, (y0 + y1) / 2, r, 16);
+    fan((x0 + x1) / 2, (y0 + y1) / 2, p, n, c, c);
+}
+static const char *sk_deck_title(const Deck *d, char *o, size_t n) {
+    if (!d->track) { snprintf(o, n, "Empty"); return o; }
+    if (d->track->title[0]) snprintf(o, n, "%s", d->track->title);
+    else { const char *b = strrchr(d->track->path, '/'), *b2 = strrchr(d->track->path, '\\'); if (b2 > b) b = b2; sk_title(b ? b + 1 : d->track->path, o, n); }
+    return o;
+}
+/* ---- SETS (SETS_V1) ----------------------------------------------------------
+ * Named sets: the left column lists them, the right one the selected set's
+ * tracks in the order AUTOMIX plays them. */
+static Col mode_col(int m) {
+    static const Col MC[4] = { { 128, 128, 128, 255 }, { 255, 140, 30, 255 }, { 60, 140, 255, 255 }, { 60, 200, 110, 255 } };
+    return MC[m >= 0 && m < 4 ? m : 0];
+}
+static void draw_sets(void) {
+    const int W = SCREEN_W, H = SCREEN_H, u14 = SK_U(14), u32 = SK_U(32);
+    const int big = H >= 1000, fs = big ? 22 : 15, fsm = big ? 17 : 13;
+    char b[512];
+    int n = sets_count(), act = sets_active();
+    if (g_ui.sets_sel >= n) g_ui.sets_sel = n - 1;
+    if (g_ui.sets_sel < 0) g_ui.sets_sel = 0;
+    int sel = g_ui.sets_sel, nt = sets_tracks(sel);
+    if (g_ui.sets_tsel >= nt) g_ui.sets_tsel = nt - 1;
+    if (g_ui.sets_tsel < 0) g_ui.sets_tsel = 0;
+    Col card = mixc(BG, WHITE_, 0.07f), card2 = mixc(BG, WHITE_, 0.13f);
+    Col acc = n ? sk_hue(sets_name(sel)) : DECKC[0];
+    col(BG); fill(0, 0, W, H);
+    grad(0, 0, W, SK_U(420), mixc(BG, acc, 0.38f), BG);
+    /* header */
+    text(F_BOLD, big ? 34 : 24, u32, SK_U(22), TEXT, "SETS");
+    snprintf(b, sizeof b, "%s%s%s", act >= 0 ? "Active: " : "No active set -- AUTOMIX plays the folder on screen",
+             act >= 0 ? sets_name(act) : "", act >= 0 ? (automix_on() ? "   |   AUTOMIX ON, in this order" : "   |   AUTOMIX off") : "");
+    text_fit(F_SEMI, fsm, u32 + SK_U(130), SK_U(34), W - 2 * u32 - SK_U(130), act >= 0 ? TEXT : DIM, b);
+    const int top = SK_U(100), bottom = H - SK_U(84), rh = SK_U(64);
+    const int lx = u32, lw = (int)(W * 0.32f), rx = lx + lw + SK_U(28), rw = W - rx - u32;
+    /* left: the sets */
+    text(F_BOLD, fsm, lx, top - SK_U(28) + 4, g_ui.sets_col == 0 ? TEXT : DIM, "YOUR SETS");
+    int rows = (bottom - top) / rh;
+    if (sel < g_ui.sets_scroll) g_ui.sets_scroll = sel;
+    if (sel >= g_ui.sets_scroll + rows) g_ui.sets_scroll = sel - rows + 1;
+    if (g_ui.sets_scroll < 0) g_ui.sets_scroll = 0;
+    if (!n) { char e[120]; hint_expand("No sets yet: @X makes one", e, sizeof e); text_fit(F_SEMI, fs, lx, top + SK_U(10), lw, DIM, e); }
+    for (int r = 0; r < rows; r++) {
+        int i = g_ui.sets_scroll + r; if (i >= n) break;
+        int y = top + r * rh, on = i == sel;
+        if (on) sk_pill((float)lx - SK_U(10), (float)y + 2, (float)(lx + lw), (float)(y + rh - 2), g_ui.sets_col == 0 ? card2 : card);
+        col(sk_hue(sets_name(i))); disc(lx + SK_U(16), y + rh / 2.f, SK_U(10));
+        text_fit(F_SEMI, fs, lx + SK_U(40), y + SK_U(9), lw - SK_U(150), TEXT, sets_name(i));
+        snprintf(b, sizeof b, "%d track%s", sets_tracks(i), sets_tracks(i) == 1 ? "" : "s");
+        text(F_SEMI, fsm, lx + SK_U(40), y + SK_U(36), DIM, b);
+        if (i == act) {
+            float bx1 = lx + lw - SK_U(12), bx0 = bx1 - SK_U(110), by0 = y + SK_U(18), by1 = y + rh - SK_U(18);
+            sk_pill(bx0, by0, bx1, by1, GOOD);
+            text_c(F_BOLD, fsm, (bx0 + bx1) / 2, (by0 + by1) / 2 - fsm * 0.62f, BG, "ACTIVE");
+        }
+    }
+    /* right: the tracks of the selected set */
+    if (n) {
+        snprintf(b, sizeof b, "%s  --  the order AUTOMIX plays", sets_name(sel));
+        text_fit(F_BOLD, fsm, rx, top - SK_U(28) + 4, rw, g_ui.sets_col == 1 ? TEXT : DIM, b);
+        int trows = (bottom - top) / rh, ts = g_ui.sets_tsel;
+        if (ts < g_ui.sets_tscroll) g_ui.sets_tscroll = ts;
+        if (ts >= g_ui.sets_tscroll + trows) g_ui.sets_tscroll = ts - trows + 1;
+        if (g_ui.sets_tscroll < 0) g_ui.sets_tscroll = 0;
+        if (!nt) text_fit(F_SEMI, fs, rx, top + SK_U(10), rw, DIM, "Empty. In the library (START), SELECT+Y adds the selected track to the active set.");
+        for (int r = 0; r < trows; r++) {
+            int j = g_ui.sets_tscroll + r; if (j >= nt) break;
+            int y = top + r * rh, on = j == ts && g_ui.sets_col == 1;
+            const char *path = sets_path(sel, j);
+            int pk = -1;
+            for (int k = 0; k < 2; k++) if (g_eng.deck[k].track && !strcmp(g_eng.deck[k].track->path, path)) pk = k;
+            if (on) sk_pill((float)rx - SK_U(10), (float)y + 2, (float)(rx + rw), (float)(y + rh - 2), card2);
+            snprintf(b, sizeof b, "%d", j + 1);
+            text_r(F_SEMI, fsm, rx + SK_U(36), y + SK_U(20), DIM, b);
+            int played = library_played(path);
+            text_fit(F_SEMI, fs, rx + SK_U(52), y + SK_U(9), rw - SK_U(220), played && pk < 0 ? DIM : TEXT, sets_title(sel, j));
+            const char *slash = strrchr(path, '/'); const char *bs = strrchr(path, '\\');
+            const char *dir = bs > slash ? bs : slash;
+            snprintf(b, sizeof b, "%s", played ? "played" : dir ? dir + 1 : path);
+            text_fit(F_SEMI, fsm, rx + SK_U(52), y + SK_U(36), rw - SK_U(220), DIM, b);
+            if (pk >= 0) {
+                float bx1 = rx + rw - SK_U(12), bx0 = bx1 - SK_U(230), by0 = y + SK_U(18), by1 = y + rh - SK_U(18);
+                sk_pill(bx0, by0, bx1, by1, DECKC[pk]);
+                snprintf(b, sizeof b, "DECK %c%s", 'A' + pk, g_eng.deck[pk].playing ? "  PLAYING" : "");
+                text_c(F_BOLD, fsm, (bx0 + bx1) / 2, (by0 + by1) / 2 - fsm * 0.62f, BG, b);
+            }
+        }
+    }
+    /* hints */
+    col(LINE); SDL_RenderDrawLine(R, 0, bottom + SK_U(8), W, bottom + SK_U(8));
+    char l1[400], l2[400];
+    if (g_ui.sets_ren) {
+        hint_expand("@UP / @DOWN / @LEFT / @RIGHT pick a key    @B type    @A delete    @Y space", l1, sizeof l1);
+        hint_expand("@START ok    @X cancel    @L2 / @R2 ready names (TECNO, CUMBIA...)", l2, sizeof l2);
+    } else if (g_ui.sets_col == 0) {
+        hint_expand("@UP / @DOWN set    @RIGHT its tracks    @A make active    @X new set    @Y rename", l1, sizeof l1);
+        hint_expand("@SEL+@A AUTOMIX on / off    @SEL+@B delete set (twice)    @B / @START / @R3 close", l2, sizeof l2);
+    } else {
+        hint_expand("@UP / @DOWN track    @Y load A    @B load B    @L1 / @R1 move up / down    @LEFT sets", l1, sizeof l1);
+        hint_expand("@SEL+@A AUTOMIX on / off    @SEL+@B take track out (twice)    @START / @R3 close", l2, sizeof l2);
+    }
+    text_c(F_SEMI, fsm, W / 2.f, bottom + SK_U(18), DIM, l1);
+    text_c(F_SEMI, fsm, W / 2.f, bottom + SK_U(18) + fsm + SK_U(10), DIM, l2);
+    (void)u14;
+    if (g_ui.sets_ren) {                               /* the rename card lies over the list */
+        text_flush();
+        cola(BLACK_, 150); fill(0, 0, W, H);
+        /* SETS_V2: the name on a card, the keyboard under it (same keys and layout as the search keyboard) */
+        int x0 = SK_KX0, y0k = SK_KY0;
+        float cw = (float)SK_KPW, ch = SK_U(150), cx0 = (float)x0, cy0 = y0k - ch - SK_U(16);
+        if (cy0 < SK_U(10)) cy0 = SK_U(10);
+        sk_pill(cx0, cy0, cx0 + cw, cy0 + ch, card2);
+        text_c(F_BOLD, fsm, W / 2.f, cy0 + SK_U(18), DIM, "NAME THIS SET");
+        snprintf(b, sizeof b, "%s_", g_ui.sets_rbuf);
+        text_c(F_BOLD, big ? 40 : 28, W / 2.f, cy0 + SK_U(62), TEXT, b);
+        col(mixc(BG, WHITE_, 0.10f)); fill(x0, y0k, SK_KPW, SK_KPH);
+        char kh[300]; hint_expand("@B type    @A delete    @Y space    @X cancel    @START ok", kh, sizeof kh);
+        text_c(F_SEMI, fsm, x0 + SK_KPW / 2.f, y0k + SK_KPAD - 2, DIM, kh);
+        int kfs = H >= 1000 ? 28 : H >= 700 ? 20 : 15;
+        for (int r = 0; r < SK_KROWS; r++) {
+            int ky = y0k + SK_KPAD + SK_KTOP + r * (SK_KH + SK_KG);
+            int n = r < SK_KROWS - 1 ? SK_KCOLS : 3;
+            for (int k = 0; k < n; k++) {
+                int c0 = r < SK_KROWS - 1 ? k : k == 0 ? 0 : k == 1 ? 4 : 7, span = r < SK_KROWS - 1 ? 1 : k == 0 ? 4 : 3;
+                int kx = x0 + SK_KPAD + c0 * (SK_KW + SK_KG), kw = span * SK_KW + (span - 1) * SK_KG;
+                int on = g_ui.sets_kr == r && (r < SK_KROWS - 1 ? g_ui.sets_kc == k : g_ui.sets_kc >= c0 && g_ui.sets_kc < c0 + span);
+                int ok = r == SK_KROWS - 1 && k == 2;
+                Col kc = on ? TEXT : ok ? mixc(GOOD, BG, 0.25f) : mixc(BG, WHITE_, 0.18f);
+                sk_pill((float)kx, (float)ky, (float)(kx + kw), (float)(ky + SK_KH), kc);
+                const char *lab = r < SK_KROWS - 1 ? SET_KEYS[r][k] : k == 0 ? "space" : k == 1 ? "delete" : "OK";
+                text_c(F_BOLD, r < SK_KROWS - 1 ? kfs : kfs - 6, kx + kw / 2.f, ky + SK_KH / 2.f - kfs * 0.66f, on ? BG : TEXT, lab);
+            }
+        }
+    }
+}
+
+int g_sets_chip_x0 = -1, g_sets_chip_x1 = -1, g_chip_x0[3], g_chip_x1[3];   /* SETS_V2: chip spans, for clicks */
+static void draw_soulseek(void) {
+    const int W = SCREEN_W, H = SCREEN_H, u14 = SK_U(14), u24 = SK_U(24), u32 = SK_U(32);
+    char b[512], nm[256];
+    Col card = mixc(BG, WHITE_, 0.07f), card2 = mixc(BG, WHITE_, 0.13f);
+    col(BG); fill(0, 0, W, H);
+    /* a wash of the highlighted track's colour behind the top, as launchers do */
+    Col acc = g_sk.n ? sk_hue(g_sk.e[g_sk.sel].name) : DECKC[0];
+    grad(0, 0, W, SK_U(420), mixc(BG, acc, 0.38f), BG);
+
+    /* top bar: name, search pill, status */
+    col(TEXT); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(17)); { Col h = BG; col(h); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(5)); }
+    col(acc); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(3));
+    text(F_BOLD, SK_U(30) >= 26 ? 24 : 17, u32 + SK_U(40), SK_HDR / 2.f - SK_U(16), TEXT, "decks4all");
+    text(F_BOLD, H >= 1000 ? 15 : 13, u32 + SK_U(40), SK_HDR / 2.f + SK_U(8), acc.r + acc.g + acc.b > 60 ? mixc(acc, WHITE_, 0.35f) : TEXT, "VERSI\xC3\x93N MONTON");
+    float px0 = W * 0.27f, px1 = fminf(W * 0.73f, (float)(W - u32 - SK_ACCT_W - u14)), py0 = SK_U(16), py1 = SK_HDR - SK_U(16);
+    if (g_sk.kb) sk_pill(px0 - 4, py0 - 4, px1 + 4, py1 + 4, acc);   /* SK_OSK_V4: lit while typing */
+    sk_pill(px0, py0, px1, py1, g_sk.typed || g_sk.kb ? card2 : card);
+    { float cx = px0 + SK_U(34), cy = (py0 + py1) / 2 - 2, r = SK_U(11);       /* magnifier */
+      col(DIM); disc(cx, cy, r); col(g_sk.typed ? card2 : card); disc(cx, cy, r - SK_U(4) - 1); col(DIM);
+      for (int k = 0; k < SK_U(9); k++) fill((int)(cx + r * 0.6f) + k, (int)(cy + r * 0.6f) + k, SK_U(4), SK_U(4)); }
+    int fs = H >= 1000 ? 24 : 17;
+    float ty = (py0 + py1) / 2 - fs * 0.62f;
+    if (g_sk.q[0]) { snprintf(b, sizeof b, "%s%s", g_sk.q, (SDL_GetTicks() / 500) & 1 ? "|" : ""); text_fit(F_SEMI, fs, px0 + SK_U(62), ty, px1 - px0 - SK_U(90), TEXT, b); }
+    else text_fit(F_SEMI, fs - 4, px0 + SK_U(62), ty + 3, px1 - px0 - SK_U(90), DIM, g_sk.kb ? "Type a song, an artist or a folder" : "What do you want to play?  Songs, artists, folders");
+    { /* SK_LOGIN_V1 account button, top right */
+      int on = !strcmp(g_sk.astate, "online"), bad = !strcmp(g_sk.astate, "error");
+      float ax1 = W - u32, ax0 = ax1 - SK_ACCT_W, ay0 = SK_U(18), ay1 = SK_HDR - SK_U(18);
+      sk_pill(ax0, ay0, ax1, ay1, g_sk.login ? card2 : card);
+      col(on ? GOOD : bad ? rgba(235, 87, 87, 255) : DIM); disc(ax0 + SK_U(28), (ay0 + ay1) / 2, SK_U(8));
+      if (on) snprintf(b, sizeof b, "%s", g_sk.auser);
+      else if (!strcmp(g_sk.astate, "starting") || !strcmp(g_sk.astate, "connecting")) snprintf(b, sizeof b, "Connecting...");
+      else if (!strcmp(g_sk.astate, "external")) snprintf(b, sizeof b, "Soulseek (own slskd)");
+      else snprintf(b, sizeof b, "Sign in to Soulseek");
+      text_fit(F_SEMI, H >= 1000 ? 18 : 13, ax0 + SK_U(48), (ay0 + ay1) / 2 - (H >= 1000 ? 12 : 9), SK_ACCT_W - SK_U(64), TEXT, b); }
+    if (g_sk.login) text_r(F_SEMI, H >= 1000 ? 17 : 13, W - u32, SK_CHIPY + SK_CHIPH / 2.f - (H >= 1000 ? 11 : 8), DIM, g_sk.status);
+
+    /* title and filter chips (not under the account card: text is drawn above shapes) */
+    if (!g_sk.login) {
+    if (g_sk.q[0]) snprintf(b, sizeof b, "Results for \"%s\"", g_sk.q); else snprintf(b, sizeof b, "Your music");
+    text_fit(F_BOLD, H >= 1000 ? 30 : 20, u32, SK_U(98), W - 2 * u32, TEXT, b);
+    static const char *CH[3] = { "All", "On this device", "On Soulseek" };
+    int cnt[3] = { g_sk.nl + g_sk.nc, g_sk.nl, g_sk.nc };
+    /* SETS_V2: chip widths. On a narrow screen the filter chips shrink to their text, so the
+     * SETS chip still fits; the status text is drawn only where it does not touch a chip. */
+    int fs = H >= 1000 ? 17 : 13, a = sets_active();
+    char lab[3][64], sb[300]; float fw[3];
+    for (int c = 0; c < 3; c++) { snprintf(lab[c], sizeof lab[c], "%s  %d", CH[c], cnt[c]); fw[c] = (float)SK_CHIPW; }
+    if (a >= 0) snprintf(sb, sizeof sb, "SETS: %s  %d", sets_name(a), sets_tracks(a)); else snprintf(sb, sizeof sb, "SETS");
+    { char l[200]; hint_expand(g_ui.kb_hints ? "" : "  @R3", l, sizeof l); strncat(sb, l, sizeof sb - strlen(sb) - 1); }
+    float sneed = text_w(F_SEMI, fs, sb) + SK_U(36), stw = g_sk.status[0] ? text_w(F_SEMI, fs, g_sk.status) + SK_U(24) : 0;
+    float right = W - u32;                                   /* the chips end here */
+    if (3 * (SK_CHIPW + u14) + (sneed > SK_CHIPW ? sneed : SK_CHIPW) > right - u32 - stw)
+        for (int c = 0; c < 3; c++) fw[c] = text_w(F_SEMI, fs, lab[c]) + SK_U(40);
+    float x = (float)u32;
+    for (int c = 0; c < 3; c++) {
+        int on = g_sk.filter == c;
+        g_chip_x0[c] = (int)x; g_chip_x1[c] = (int)(x + fw[c]);
+        sk_pill(x, (float)SK_CHIPY, x + fw[c], (float)(SK_CHIPY + SK_CHIPH), on ? TEXT : card2);
+        text_c(F_SEMI, fs, x + fw[c] / 2.f, SK_CHIPY + SK_CHIPH / 2.f - (H >= 1000 ? 11 : 8), on ? BG : TEXT, lab[c]);
+        x += fw[c] + u14;
+    }
+    { /* SETS_V1: the SETS chip (R3) -- the active set and its size */
+      float cw = sneed < SK_CHIPW ? SK_CHIPW : sneed;
+      int show_status = stw > 0 && x + cw <= right - stw;
+      if (x + cw > right) cw = right - x;
+      g_sets_chip_x0 = (int)x; g_sets_chip_x1 = (int)(x + cw);
+      sk_pill(x, (float)SK_CHIPY, x + cw, (float)(SK_CHIPY + SK_CHIPH), a >= 0 ? mixc(card2, GOOD, 0.35f) : card2);
+      text_fit(F_SEMI, fs, x + SK_U(18), SK_CHIPY + SK_CHIPH / 2.f - (H >= 1000 ? 11 : 8), cw - SK_U(30), TEXT, sb);
+      if (show_status) text_r(F_SEMI, fs, right, SK_CHIPY + SK_CHIPH / 2.f - (H >= 1000 ? 11 : 8), DIM, g_sk.status); }
+
+    }
+    /* the list */
+    const int top = SK_TOP, rh = SK_ROW, bottom = H - SK_BAR - SK_U(30), rows = (bottom - top) / rh;
+    const int rx = W - SK_U(28), bw = SK_BTN, cov = rh - SK_U(16), tx = u32 + cov + SK_U(20);
+    const int tw = W - tx - SK_U(470);
+    if (g_sk.kb || g_sk.login) {                       /* the keyboard or the account card covers the list */
+    } else if (g_sk.n == 0) {
+        text_c(F_SEMI, H >= 1000 ? 20 : 15, W / 2.f, (top + bottom) / 2.f - 20, DIM,
+               !g_sk.got ? "Looking..." : g_sk.q[0] ? "Nothing yet. Soulseek answers can take a few seconds." : "No music found in your folders");
+    } else {
+        if (g_sk.sel < g_sk.scroll) g_sk.scroll = g_sk.sel;
+        if (g_sk.sel >= g_sk.scroll + rows) g_sk.scroll = g_sk.sel - rows + 1;
+        if (g_sk.scroll < 0) g_sk.scroll = 0;
+        for (int r = 0; r < rows; r++) {
+            int i = g_sk.scroll + r;
+            if (i >= g_sk.n) break;
+            const SkItem *e = &g_sk.e[i];
+            int y = top + r * rh, sel = i == g_sk.sel;
+            int local = e->state == SK_LOCAL, getting = e->state == SK_QUEUED || e->state == SK_GETTING;
+            if (sel) { sk_pill((float)(u32 - SK_U(12)), (float)y + 2, (float)(W - SK_U(14)), (float)(y + rh - 2), card2); }
+            sk_title(e->name, nm, sizeof nm);
+            sk_cover(u32, y + (rh - cov) / 2, cov, nm);
+            if (!local) { cola(BLACK_, getting ? 90 : 120); fill(u32, y + (rh - cov) / 2, cov, cov); }   /* not here yet: dimmed */
+            text_fit(F_SEMI, H >= 1000 ? 22 : 15, tx, y + SK_U(12), tw, local ? TEXT : mixc(TEXT, BG, 0.15f), nm);
+            int sx = tx;
+            if (local) {                                     /* a green dot: on this device */
+                col(GOOD); disc(tx + SK_U(7), y + SK_U(55), SK_U(7));
+                sx += SK_U(22);
+            }
+            if (e->kind == 'L') snprintf(b, sizeof b, "%s", e->folder);
+            else if (local) snprintf(b, sizeof b, "Downloaded  \xC2\xB7  %s", e->folder);
+            else snprintf(b, sizeof b, "%s  \xC2\xB7  %s", e->user, e->folder);
+            text_fit(F_SEMI, H >= 1000 ? 17 : 13, sx, y + SK_U(44), tw - (sx - tx), DIM, b);
+            if (getting) {                                   /* progress under the title */
+                int pw = tw; col(card2); fill(tx, y + rh - SK_U(12), pw, SK_U(4));
+                col(GOOD); fill(tx, y + rh - SK_U(12), pw * (e->pct < 0 ? 0 : e->pct > 100 ? 100 : e->pct) / 100, SK_U(4));
+            }
+            /* format, bitrate and size */
+            const char *dot = strrchr(e->name, '.');
+            char fmt[48] = "";
+            if (dot && strlen(dot) < 7) { for (int k = 1; dot[k] && k < 7; k++) fmt[k - 1] = (char)(dot[k] >= 'a' && dot[k] <= 'z' ? dot[k] - 32 : dot[k]); }
+            if (e->kbps > 0) { size_t l = strlen(fmt); snprintf(fmt + l, sizeof fmt - l, "%s%d kbps", fmt[0] ? "  " : "", e->kbps); }
+            char sz[32]; sk_size(e->size, sz, sizeof sz);
+            int mx = rx - 2 * bw - SK_U(40);
+            text_r(F_BOLD, H >= 1000 ? 15 : 13, mx, y + SK_U(16), DIM, fmt);
+            text_r(F_SEMI, H >= 1000 ? 15 : 13, mx, y + SK_U(44), e->state == SK_FAILED ? rgba(235, 87, 87, 255) : DIM, e->state == SK_FAILED ? "Failed, try another" : getting ? (e->state == SK_QUEUED ? "Waiting in queue" : "Downloading") : sz);
+            /* actions: A / B when it is here, the cloud when it is not */
+            int by = y + (rh - bw) / 2;
+            if (local) {
+                for (int k = 0; k < 2; k++) {
+                    int bx = k ? rx - bw : rx - 2 * bw - SK_U(10);
+                    Col dc = DECKC[k];
+                    if (!sel) dc = mixc(dc, BG, 0.35f);
+                    col(dc); disc(bx + bw / 2.f, by + bw / 2.f, bw / 2.f);
+                    text_c(F_BOLD, H >= 1000 ? 20 : 15, bx + bw / 2.f, by + bw / 2.f - (H >= 1000 ? 13 : 10), BG, k ? "B" : "A");
+                }
+            } else {
+                float cs = H >= 1000 ? 1.45f : 1.0f, cx = rx - 42 * cs + SK_U(4);
+                Col bad = rgba(235, 87, 87, 255);
+                sk_cloud(cx, by + bw / 2.f - 16 * cs, cs, getting ? GOOD : e->state == SK_FAILED ? bad : sel ? TEXT : DIM, sel ? card2 : BG, !getting);
+                if (getting) { snprintf(b, sizeof b, "%d%%", e->pct); text_c(F_BOLD, H >= 1000 ? 15 : 13, cx + 21 * cs, by + bw / 2.f - 7 * cs, BG, b); }
+            }
+        }
+        if (g_sk.n > rows) {                                  /* scrollbar */
+            int th = bottom - top, bh = th * rows / g_sk.n; if (bh < 20) bh = 20;
+            int by = top + (th - bh) * g_sk.scroll / (g_sk.n - rows);
+            col(card); fill(W - SK_U(8), top, SK_U(4), th);
+            col(DIM); fill(W - SK_U(8), by, SK_U(4), bh);
+        }
+    }
+    if (!g_sk.kb && !g_sk.login) text_c(F_SEMI, H >= 1000 ? 15 : 13, W / 2.f, bottom + SK_U(6), FAINT, sk_xbox()
+           ? "Y  search   \xC2\xB7   X  deck A or download   \xC2\xB7   A  deck B   \xC2\xB7   LEFT / RIGHT  filter   \xC2\xB7   LT / B  play A / B   \xC2\xB7   MENU  decks"
+           : "X  search   \xC2\xB7   Y  deck A or download   \xC2\xB7   B  deck B   \xC2\xB7   LEFT / RIGHT  filter   \xC2\xB7   L2 / A  play A / B   \xC2\xB7   START  decks");
+
+    /* now playing: both decks */
+    int y0 = H - SK_BAR;
+    col(mixc(BG, BLACK_, 0.35f)); fill(0, y0, W, SK_BAR);
+    col(card); fill(0, y0, W, 1);
+    for (int k = 0; k < 2; k++) {
+        const Deck *d = &g_eng.deck[k];
+        int x0 = k ? W / 2 + u24 : u32, cw = W / 2 - u32 - u24, cs = SK_BAR - SK_U(30);
+        sk_deck_title(d, nm, sizeof nm);
+        if (d->track) sk_cover(x0, y0 + SK_U(15), cs, nm);
+        else { col(card); fill(x0, y0 + SK_U(15), cs, cs); }
+        col(DECKC[k]); fill(x0, y0 + SK_U(15), SK_U(6), cs);
+        int ttx = x0 + cs + SK_U(18);
+        snprintf(b, sizeof b, "DECK %c  \xC2\xB7  %s", 'A' + k, !d->track ? "load a track" : d->playing ? "PLAYING" : "PAUSED");
+        text(F_BOLD, 13, ttx, y0 + SK_U(16), d->playing ? DECKC[k] : DIM, b);
+        text_fit(F_SEMI, H >= 1000 ? 20 : 15, ttx, y0 + SK_U(36), cw - cs - SK_U(30), TEXT, nm);
+        if (d->track) {
+            double len = deck_length(d), at = deck_seconds(d);
+            int pw = cw - cs - SK_U(30) - SK_U(120);
+            col(card2); fill(ttx, y0 + SK_BAR - SK_U(22), pw, SK_U(4));
+            col(DECKC[k]); fill(ttx, y0 + SK_BAR - SK_U(22), len > 0 ? (int)(pw * fmin(1, fmax(0, at / len))) : 0, SK_U(4));
+            int a = (int)fmax(0, at), l = (int)fmax(0, len);
+            snprintf(b, sizeof b, "%d:%02d / %d:%02d", a / 60, a % 60, l / 60, l % 60);
+            text(F_SEMI, 13, ttx + pw + SK_U(12), y0 + SK_BAR - SK_U(30), DIM, b);
+        }
+    }
+    if (g_sk.login) {                                     /* SK_LOGIN_V1 the account card */
+        cola(BLACK_, 170); fill(0, SK_HDR, W, H - SK_HDR);
+        int x0 = SK_LX0, y0l = SK_LY0, fsz = H >= 1000 ? 22 : 15, ssz = H >= 1000 ? 16 : 12;
+        col(mixc(BG, WHITE_, 0.10f)); fill(x0, y0l, SK_LCARD_W, SK_LCARD_H);
+        text(F_BOLD, H >= 1000 ? 28 : 19, x0 + SK_U(32), y0l + SK_U(22), TEXT, "Soulseek account");
+        int on = !strcmp(g_sk.astate, "online"), bad = !strcmp(g_sk.astate, "error");
+        text_fit(F_SEMI, ssz, x0 + SK_U(32), y0l + SK_U(66), SK_LCARD_W - SK_U(64), on ? GOOD : bad ? rgba(235, 87, 87, 255) : DIM,
+                 g_sk.amsg[0] ? g_sk.amsg : "Type your user name and password, then Connect.");
+        static const char *LAB[2] = { "User name", "Password" };
+        for (int i = 0; i < 2; i++) {
+            int fy = SK_LFY(i), fx = x0 + SK_U(200), fw = SK_LCARD_W - SK_U(232), foc = g_sk.lf == i;
+            text(F_SEMI, ssz, x0 + SK_U(32), fy + SK_LFH / 2 - ssz * 0.7f, DIM, LAB[i]);
+            if (foc) sk_pill((float)fx - 3, (float)fy - 3, (float)(fx + fw + 3), (float)(fy + SK_LFH + 3), DECKC[0]);
+            sk_pill((float)fx, (float)fy, (float)(fx + fw), (float)(fy + SK_LFH), card2);
+            const char *v = i ? g_sk.lpass : g_sk.luser;
+            if (i == 0) {
+                snprintf(b, sizeof b, "%s%s", v, foc && (SDL_GetTicks() / 500) & 1 ? "|" : "");
+                text_fit(F_SEMI, fsz, fx + SK_U(24), fy + SK_LFH / 2 - fsz * 0.66f, fw - SK_U(48), TEXT, b);
+            } else {                                      /* hidden: one dot per character */
+                int nch = 0; for (const char *q = v; *q; q++) if (((unsigned char)*q & 0xC0) != 0x80) nch++;
+                float dx = x0 + SK_U(200) + SK_U(30);
+                for (int k = 0; k < nch && dx < fx + fw - SK_U(30); k++, dx += SK_U(22)) { col(TEXT); disc(dx, fy + SK_LFH / 2.f, SK_U(6)); }
+                if (!nch) text_fit(F_SEMI, ssz, fx + SK_U(24), fy + SK_LFH / 2 - ssz * 0.66f, fw - SK_U(48), FAINT,
+                                   on ? "Saved on this computer" : "Hidden while you type");
+                else if (foc && (SDL_GetTicks() / 500) & 1) { col(TEXT); fill((int)dx - SK_U(8), fy + SK_U(14), 2, SK_LFH - SK_U(28)); }
+            }
+        }
+        static const char *BL[3] = { "Connect", "Log out", "Close" };
+        for (int i = 0; i < 3; i++) {
+            int bx = SK_LBX(i), foc = g_sk.lf == 2 + i;
+            Col bc = foc ? TEXT : i == 0 ? mixc(GOOD, BG, 0.25f) : mixc(BG, WHITE_, 0.18f);
+            sk_pill((float)bx, (float)SK_LBY, (float)(bx + SK_LBW), (float)(SK_LBY + SK_LBH), bc);
+            text_c(F_BOLD, fsz - 2, bx + SK_LBW / 2.f, SK_LBY + SK_LBH / 2.f - fsz * 0.62f, foc ? BG : TEXT, BL[i]);
+        }
+        if (!g_sk.kb) text_c(F_SEMI, ssz, W / 2.f, y0l + SK_LCARD_H + SK_U(14), FAINT, sk_xbox()
+               ? "A  type / press   \xC2\xB7   MENU  connect   \xC2\xB7   Y  close"
+               : "Tab  next   \xC2\xB7   Enter  connect   \xC2\xB7   Esc  close");
+        text_c(F_SEMI, ssz, W / 2.f, y0l + SK_LCARD_H - SK_U(30), FAINT,
+#if defined(_WIN32)
+               "Saved in Windows Credential Manager, never in a file"
+#else
+               "Saved in your data folder, readable only by you"
+#endif
+               );
+    }
+    if (g_sk.kb) {                                        /* SK_OSK_V4 the on-screen keyboard */
+        cola(BLACK_, 150); fill(0, SK_HDR, W, H - SK_HDR);
+        int x0 = SK_KX0, y0k = SK_KY0;
+        col(mixc(BG, WHITE_, 0.10f)); fill(x0, y0k, SK_KPW, SK_KPH);
+        text_c(F_SEMI, H >= 1000 ? 17 : 13, x0 + SK_KPW / 2.f, y0k + SK_KPAD - 2, DIM, sk_xbox()
+               ? "A  type    \xC2\xB7    B  delete    \xC2\xB7    X  space    \xC2\xB7    Y  close    \xC2\xB7    MENU  search"
+               : "B  type    \xC2\xB7    A  delete    \xC2\xB7    Y  space    \xC2\xB7    X  close    \xC2\xB7    START  search");
+        int kfs = H >= 1000 ? 28 : H >= 700 ? 20 : 15;
+        for (int r = 0; r < SK_KROWS; r++) {
+            int ky = y0k + SK_KPAD + SK_KTOP + r * (SK_KH + SK_KG);
+            int n = r < SK_KROWS - 1 ? SK_KCOLS : 3;
+            for (int k = 0; k < n; k++) {
+                int c0 = r < SK_KROWS - 1 ? k : k == 0 ? 0 : k == 1 ? 4 : 7, span = r < SK_KROWS - 1 ? 1 : k == 0 ? 4 : 3;
+                int kx = x0 + SK_KPAD + c0 * (SK_KW + SK_KG), kw = span * SK_KW + (span - 1) * SK_KG;
+                int on = g_sk.kr == r && (r < SK_KROWS - 1 ? g_sk.kc == k : g_sk.kc >= c0 && g_sk.kc < c0 + span);
+                int search = r == SK_KROWS - 1 && k == 2;
+                Col kc = on ? TEXT : search ? mixc(GOOD, BG, 0.25f) : mixc(BG, WHITE_, 0.18f);
+                sk_pill((float)kx, (float)ky, (float)(kx + kw), (float)(ky + SK_KH), kc);
+                const char *lab = r < SK_KROWS - 1 ? (g_sk.login && g_sk_shift ? SK_KEYS_UP[r][k] : SK_KEYS[r][k])
+                                : k == 0 ? (g_sk.login ? (g_sk_shift ? "abc" : "SHIFT") : "space") : k == 1 ? "delete" : g_sk.login ? "Next" : "Search";
+                text_c(F_BOLD, r < SK_KROWS - 1 ? kfs : kfs - 6, kx + kw / 2.f, ky + SK_KH / 2.f - kfs * 0.66f, on ? BG : TEXT, lab);
+            }
+        }
+    }
 }
 
 /* ---- grid editor ------------------------------------------------------- */
@@ -2940,8 +3398,9 @@ void player_click(int x, int y, int down) {
         pointer_action = 0;
         return;
     }
-    if ((!layout_single_deck() && g_set.dual!=1) || (!screen_index && (g_ui.settings || g_ui.browser || g_ed.open))) return;
     SDL_Point pt = {x,y};
+    if (g_am_btn.w && !g_ui.settings && !g_ui.browser && !g_ed.open && SDL_PointInRect(&pt, &g_am_btn)) { automix_toggle(); return; }
+    if ((!layout_single_deck() && g_set.dual!=1) || (!screen_index && (g_ui.settings || g_ui.browser || g_ed.open))) return;
     for (int i=0; i<player_count; i++) {
         SDL_Rect r = player_keys[i].rect;
         if (!SDL_PointInRect(&pt,&r)) continue;
@@ -3318,6 +3777,7 @@ static void draw_double_deck(void) {
 void ui_draw(SDL_Renderer *r) {
     if (R != r) { R = r; }
     if (draw_splash()) return;
+    g_am_btn.w = 0;
     double now = now_seconds();
     for (int k = 0; k < 2; k++) {
         const Deck *d = &g_eng.deck[k];
@@ -3344,10 +3804,39 @@ void ui_draw(SDL_Renderer *r) {
         }
     }
     else if (!screen_index && g_set.dual!=2 && g_ed.open) { draw_editor(); }
-    else if (!screen_index && g_set.dual!=2 && g_ui.browser) { draw_browser(); }
+    else if (!screen_index && g_set.dual!=2 && g_ui.sets_open) draw_sets();   /* SETS_V1 */
+    else if (!screen_index && g_set.dual!=2 && g_ui.browser) { if (g_sk.open) draw_soulseek(); else draw_browser(); }
     else if (player) draw_player();
     else draw_double_deck();
     text_flush();                                   /* everything above lies over text */
+    if (g_ui.sel_mode && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* SELMODE_V1 indicator */
+        Col mc = mode_col(g_ui.sel_mode);
+        col(mc);
+        for (int k = 0; k < 4; k++) frame(k, k, SCREEN_W - 2 * k, SCREEN_H - 2 * k);   /* a coloured edge round the screen */
+        const char *mn = mapping_mode_name(g_ui.sel_mode);
+        int mfs = SCREEN_H >= 1000 ? 20 : 15;
+        float mw = text_w(F_BOLD, mfs, mn) + 36, mh = mfs + 14;
+        int mx = (int)((SCREEN_W - mw) / 2);
+        fill(mx, 4, (int)mw, (int)mh);
+        text_c(F_BOLD, mfs, SCREEN_W / 2.f, 4 + 6, BLACK_, mn);
+        text_flush();
+    }
+    if (g_ui.quit_ask && SDL_GetTicks() - g_ui.quit_ask <= 6000) {   /* QUITASK_V1: the quit card */
+        int big = SCREEN_H >= 1000;
+        int fs1 = big ? 34 : 26, fs2 = big ? 22 : 17;
+        const char *l1 = "Quit decks4all?";
+        const char *l2 = g_ui.kb_hints ? "K or Shift+Enter = quit      any other key = keep playing"
+                                       : "A (bottom) = quit      B (right) = keep playing";
+        float w = text_w(F_SEMI, fs2, l2) + 60, w1 = text_w(F_BOLD, fs1, l1) + 60;
+        if (w1 > w) w = w1;
+        int h = fs1 + fs2 + 56, x = (int)((SCREEN_W - w) / 2), y = (SCREEN_H - h) / 2;
+        cola(BG, 170); fill(0, 0, SCREEN_W, SCREEN_H);
+        cola(PANEL, 250); fill(x, y, (int)w, h);
+        col(LINE); frame(x, y, (int)w, h);
+        text_c(F_BOLD, fs1, SCREEN_W / 2.f, y + 18, TEXT, l1);
+        text_c(F_SEMI, fs2, SCREEN_W / 2.f, y + 30 + fs1, TEXT, l2);
+        text_flush();
+    }
     if (g_ui.toast[0] && SDL_GetTicks() < g_ui.toast_until) {
         float w = text_w(F_SEMI, 20, g_ui.toast) + 40;
         int x = (int)((SCREEN_W - w) / 2), y = player ? SCREEN_H/2-25 : HDR_H + 38 + WAVE_H - 10;   /* over the phase row (252 at 720) */

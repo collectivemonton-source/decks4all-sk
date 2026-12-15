@@ -233,6 +233,21 @@ static const struct { const char *key, *name; int deck, cont; } ACT[NACT] = {
     [ACT_B_STEM_DRM_VOL] = { "B_STEM_DRM_VOL", "Deck B  stem DRUMS level (MIDI fader)", 1, 1 },
     [ACT_B_STEM_BAS_VOL] = { "B_STEM_BAS_VOL", "Deck B  stem BASS level (MIDI fader)", 1, 1 },
     [ACT_B_STEM_INS_VOL] = { "B_STEM_INS_VOL", "Deck B  stem OTHER level (MIDI fader)", 1, 1 },
+    /* HOTCUE_V1 */
+    [ACT_A_HOT1] = { "A_HOT1", "Deck A  hot cue 1 (set / jump)", 0, 0 },
+    [ACT_A_HOT2] = { "A_HOT2", "Deck A  hot cue 2 (set / jump)", 0, 0 },
+    [ACT_A_HOT3] = { "A_HOT3", "Deck A  hot cue 3 (set / jump)", 0, 0 },
+    [ACT_A_HOT4] = { "A_HOT4", "Deck A  hot cue 4 (set / jump)", 0, 0 },
+    [ACT_B_HOT1] = { "B_HOT1", "Deck B  hot cue 1 (set / jump)", 1, 0 },
+    [ACT_B_HOT2] = { "B_HOT2", "Deck B  hot cue 2 (set / jump)", 1, 0 },
+    [ACT_B_HOT3] = { "B_HOT3", "Deck B  hot cue 3 (set / jump)", 1, 0 },
+    [ACT_B_HOT4] = { "B_HOT4", "Deck B  hot cue 4 (set / jump)", 1, 0 },
+    [ACT_A_HOT_CLEAR] = { "A_HOT_CLEAR", "Deck A  clear hot cues", 0, 0 },
+    [ACT_B_HOT_CLEAR] = { "B_HOT_CLEAR", "Deck B  clear hot cues", 1, 0 },
+    [ACT_A_LOOP_BAR] = { "A_LOOP_BAR", "Deck A  loop from the next bar (on / off)", 0, 0 },
+    [ACT_B_LOOP_BAR] = { "B_LOOP_BAR", "Deck B  loop from the next bar (on / off)", 1, 0 },
+    [ACT_AUTOMIX] = { "AUTOMIX", "AUTOMIX on / off", -1, 0 },
+    [ACT_SETS] = { "SETS", "SETS screen (named sets for AUTOMIX)", -1, 0 },
 };
 
 const char *action_name(int a) { return a > 0 && a < NACT ? ACT[a].name : "--"; }
@@ -275,6 +290,8 @@ void mapping_defaults(void) {
         h[B_L2] = ACT_LOOP_IN; h[B_R2] = ACT_LOOP_OUT;
         h[B_L3] = ACT_SLIP; h[B_R3] = ACT_VINYL;
         memset(g_midi_map, 0, sizeof g_midi_map);
+        g_midi_map[ACT_AUTOMIX].type = 1; g_midi_map[ACT_AUTOMIX].ch = 0; g_midi_map[ACT_AUTOMIX].num = 96;
+        g_midi_map[ACT_SETS].type = 1; g_midi_map[ACT_SETS].ch = 0; g_midi_map[ACT_SETS].num = 97;
         return;
     }
     start_layer_defaults();
@@ -285,6 +302,12 @@ void mapping_defaults(void) {
     s[B_L1] = ACT_A_LOOP_X2; s[B_L2] = ACT_A_LOOP_HALF; s[B_R1] = ACT_B_LOOP_X2; s[B_R2] = ACT_B_LOOP_HALF;
     s[B_L3] = ACT_A_TEMPO0; s[B_R3] = ACT_B_TEMPO0;
     memset(g_midi_map, 0, sizeof g_midi_map);
+    for (int a = ACT_A_HOT1; a <= ACT_B_LOOP_BAR; a++) {   /* HOTCUE_V1: notes 84-95 on channel 1 unless mapping.conf says otherwise */
+        g_midi_map[a].type = 1; g_midi_map[a].ch = 0; g_midi_map[a].num = (uint8_t)(84 + a - ACT_A_HOT1);
+    }
+    /* AUTOMIX on / off: note 96 on channel 1, the next note after the hot cue block */
+    g_midi_map[ACT_AUTOMIX].type = 1; g_midi_map[ACT_AUTOMIX].ch = 0; g_midi_map[ACT_AUTOMIX].num = 96;
+    g_midi_map[ACT_SETS].type = 1; g_midi_map[ACT_SETS].ch = 0; g_midi_map[ACT_SETS].num = 97;   /* SETS_V1 */
 }
 
 /* ---- doing things -------------------------------------------------------- */
@@ -401,12 +424,18 @@ static void action_down(int a) {
     case ACT_XF_CENTRE: g_eng.xfade = .5f; ui_toast("CROSSFADER: centre"); break;
     case ACT_A_STEM_VOC: case ACT_A_STEM_DRM: case ACT_A_STEM_BAS: case ACT_A_STEM_INS: stem_toggle(0, a - ACT_A_STEM_VOC); break;
     case ACT_B_STEM_VOC: case ACT_B_STEM_DRM: case ACT_B_STEM_BAS: case ACT_B_STEM_INS: stem_toggle(1, a - ACT_B_STEM_VOC); break;
+    case ACT_A_HOT1: case ACT_A_HOT2: case ACT_A_HOT3: case ACT_A_HOT4: deck_hot_press(A, a - ACT_A_HOT1 + 1); break;   /* HOTCUE_V1 */
+    case ACT_B_HOT1: case ACT_B_HOT2: case ACT_B_HOT3: case ACT_B_HOT4: deck_hot_press(B, a - ACT_B_HOT1 + 1); break;
+    case ACT_A_HOT_CLEAR: deck_hot_clear_all(A); break; case ACT_B_HOT_CLEAR: deck_hot_clear_all(B); break;
+    case ACT_A_LOOP_BAR: deck_loop_bar(A, A->loop_beats); break; case ACT_B_LOOP_BAR: deck_loop_bar(B, B->loop_beats); break;
     case ACT_A_STEMS_ALL: stems_all(0); break;
     case ACT_B_STEMS_ALL: stems_all(1); break;
     case ACT_ZOOM_IN: zoom_step(-1); break;
     case ACT_ZOOM_OUT: zoom_step(+1); break;
     case ACT_QUANTIZE: g_eng.quantize = !g_eng.quantize; g_set.quantize = g_eng.quantize; ui_toast("QUANTIZE %s", g_eng.quantize ? "ON" : "OFF"); break;
     case ACT_BROWSER: g_ui.browser = 1; break;
+    case ACT_AUTOMIX: automix_toggle(); break;
+    case ACT_SETS: g_ui.sets_open = 1; g_ui.browser = 0; break;
     case ACT_MASTER_UP: case ACT_MASTER_DOWN: case ACT_MASTER_RESET:
         master_manual(a == ACT_MASTER_RESET ? 0 : roundf(g_eng.master_db) + (a == ACT_MASTER_UP ? 1 : -1));
         g_set.headroom_db = (int)lroundf(g_eng.master_db);
@@ -506,6 +535,46 @@ void mapping_pad_release(int btn) {
     if (a) action_up(a);
 }
 int mapping_held_action(int btn) { return g_held_act[btn]; }
+
+/* SELMODE_V1: a SELECT tap steps the plain layer NORMAL -> LOOP -> HOT CUES ->
+ * EFFECTS -> NORMAL; holding SELECT half a second goes back to NORMAL.  A button
+ * with no entry here keeps its plain action (PLAY, CUE, START, the sticks...).
+ * SELECT held keeps Kim's own SELECT layer, untouched. */
+static const int g_mode_map[4][B_COUNT] = {
+    [1] = {   /* LOOP */
+        [B_Y] = ACT_A_LOOP_BAR, [B_X] = ACT_A_LOOP, [B_B] = ACT_B_LOOP_BAR, [B_A] = ACT_B_LOOP,
+        [B_L1] = ACT_A_LOOP_HALF, [B_R1] = ACT_B_LOOP_HALF, [B_L2] = ACT_A_LOOP_X2, [B_R2] = ACT_B_LOOP_X2,
+        [B_LEFT] = ACT_A_JUMP_BACK, [B_RIGHT] = ACT_A_JUMP_FWD, [B_DOWN] = ACT_B_JUMP_BACK, [B_UP] = ACT_B_JUMP_FWD,
+    },
+    [2] = {   /* HOT CUES */
+        [B_Y] = ACT_A_HOT1, [B_X] = ACT_A_HOT2, [B_L1] = ACT_A_HOT3, [B_L2] = ACT_A_HOT4,
+        [B_B] = ACT_B_HOT1, [B_A] = ACT_B_HOT2, [B_R1] = ACT_B_HOT3, [B_R2] = ACT_B_HOT4,
+    },
+    [3] = {   /* EFFECTS */
+        [B_Y] = ACT_A_KILL_LOW, [B_X] = ACT_A_KILL_MID, [B_L1] = ACT_A_KILL_HI, [B_L2] = ACT_A_HPF, [B_L3] = ACT_A_EQ_RESET,
+        [B_B] = ACT_B_KILL_LOW, [B_A] = ACT_B_KILL_MID, [B_R1] = ACT_B_KILL_HI, [B_R2] = ACT_B_HPF, [B_R3] = ACT_B_EQ_RESET,
+    },
+};
+const char *mapping_mode_name(int mode) {
+    static const char *N[] = { "NORMAL", "LOOP", "HOT CUES", "EFFECTS" };
+    return N[mode >= 0 && mode < 4 ? mode : 0];
+}
+int mapping_mode_action(int btn, int mode) {
+    if (mode <= 0 || mode > 3 || btn < 0 || btn >= B_COUNT) return 0;
+    int a = g_mode_map[mode][btn];
+    if (a && layout_single_deck() && action_deck(a) == 1) {   /* one deck on screen: the B side drives deck A too */
+        char n[40]; snprintf(n, sizeof n, "A%s", ACT[a].key + 1);
+        for (int k = 1; k < NACT; k++) if (ACT[k].key && !strcmp(ACT[k].key, n)) return k;
+        return 0;
+    }
+    return a;
+}
+void mapping_mode_press(int btn, int mode) {
+    int a = mapping_mode_action(btn, mode);
+    if (!a) { mapping_pad_press(btn, LAYER_PLAIN); return; }
+    g_held_act[btn] = a;
+    action_down(a);
+}
 int mapping_action_held(int act) {
     if (act <= 0 || act >= NACT) return 0;
     if (g_midi_held[act]) return 1;
@@ -607,7 +676,7 @@ void mapping_load(const char *data_dir) {
     int defaults[B_COUNT];
     memcpy(defaults,g_pad_map[LAYER_START],sizeof defaults);
     memset(g_pad_map,0,sizeof g_pad_map);
-    char line[256]; int start_saved = 0, perf_saved = 0, updated = 0;
+    char line[256]; int start_saved = 0, perf_saved = 0, updated = 0, am_saved = 0;
     while (fgets(line, sizeof line, f)) {
         char w1[16], w2[16], w3[16], w4[32]; int ch, num;
         if (!strncmp(line,"single_controls 2",17)) { updated=1; continue; }
@@ -619,12 +688,18 @@ void mapping_load(const char *data_dir) {
         } else if (sscanf(line, "midi %15s %d %d %31s", w1, &ch, &num, w4) == 4) {
             int a = act_by_key(w4);
             if (a && ch >= 1 && ch <= 16 && num >= 0 && num <= 127) {
+                if (a == ACT_AUTOMIX) am_saved = 1;
                 g_midi_map[a].type = !strcmp(w1, "note") ? 1 : 2;
                 g_midi_map[a].ch = (uint8_t)(ch - 1); g_midi_map[a].num = (uint8_t)num;
             }
         }
     }
     fclose(f);
+    if (!am_saved)                                   /* an older mapping: the AUTOMIX note only where nothing uses it */
+        for (int a = 1; a < NACT; a++)
+            if (a != ACT_AUTOMIX && g_midi_map[a].type == 1 && g_midi_map[a].ch == 0 && g_midi_map[a].num == 96) {
+                memset(&g_midi_map[ACT_AUTOMIX], 0, sizeof g_midi_map[ACT_AUTOMIX]); break;
+            }
     /* Upgrade untouched 1.3 defaults only. Keep custom pads and MIDI learns. */
     if (map_single && !updated) {
         int *p=g_pad_map[LAYER_PLAIN], *s=g_pad_map[LAYER_SELECT];
@@ -675,6 +750,7 @@ void mapping_midi_learn(int act) { g_learn = act; }
 int  mapping_midi_learning(void) { return g_learn; }
 
 static void midi_open(void) {
+    if (getenv("OD2_NO_MIDI")) return;               /* FXHOST_V1: a test instance never takes the MIDI port */
     if (plat_midi_open(g_mname, sizeof g_mname)) {
         g_mfd = 1;
         g_st = 0; g_have = 0; g_sysex = 0;

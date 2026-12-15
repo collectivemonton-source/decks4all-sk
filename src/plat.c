@@ -390,3 +390,131 @@ int  plat_midi_out_open(char *name, size_t n) { (void)name; (void)n; return 0; }
 int  plat_midi_out_write(const uint8_t *buf, int len) { (void)buf; (void)len; return -1; }
 void plat_midi_out_close(void) {}
 #endif
+
+/* ---- saved Soulseek login (SK_LOGIN_V1) ------------------------------------------- */
+#if defined(_WIN32)
+/* advapi32 is loaded at run time, so the build needs no extra library */
+typedef struct { DWORD Flags, Type; LPWSTR TargetName, Comment; FILETIME LastWritten; DWORD CredentialBlobSize;
+                 LPBYTE CredentialBlob; DWORD Persist, AttributeCount; void *Attributes; LPWSTR TargetAlias, UserName; } SkCredW;
+typedef BOOL (WINAPI *SkCredWrite)(SkCredW *, DWORD);
+typedef BOOL (WINAPI *SkCredRead)(LPCWSTR, DWORD, DWORD, SkCredW **);
+typedef BOOL (WINAPI *SkCredDelete)(LPCWSTR, DWORD, DWORD);
+typedef void (WINAPI *SkCredFree)(void *);
+static HMODULE sk_adv(void) { static HMODULE h; if (!h) h = LoadLibraryA("advapi32.dll"); return h; }
+static void sk_wide(const char *s, wchar_t *w, int n) { if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n)) w[0] = 0; }
+int plat_cred_save(const char *target, const char *file, const char *user, const char *pass) {
+    (void)file;
+    SkCredWrite wr = sk_adv() ? (SkCredWrite)(void (*)(void))GetProcAddress(sk_adv(), "CredWriteW") : NULL;
+    if (!wr) return 0;
+    wchar_t t[128], u[128]; sk_wide(target, t, 128); sk_wide(user, u, 128);
+    SkCredW c; memset(&c, 0, sizeof c);
+    c.Type = 1 /* CRED_TYPE_GENERIC */; c.TargetName = t; c.UserName = u; c.Persist = 2 /* LOCAL_MACHINE: this user, this PC */;
+    c.CredentialBlob = (LPBYTE)pass; c.CredentialBlobSize = (DWORD)strlen(pass);   /* UTF-8 bytes */
+    return wr(&c, 0) ? 1 : 0;
+}
+int plat_cred_load(const char *target, const char *file, char *user, size_t un, char *pass, size_t pn) {
+    (void)file;
+    SkCredRead rd = sk_adv() ? (SkCredRead)(void (*)(void))GetProcAddress(sk_adv(), "CredReadW") : NULL;
+    SkCredFree fr = sk_adv() ? (SkCredFree)(void (*)(void))GetProcAddress(sk_adv(), "CredFree") : NULL;
+    if (!rd || !fr) return 0;
+    wchar_t t[128]; sk_wide(target, t, 128);
+    SkCredW *c = NULL;
+    if (!rd(t, 1, 0, &c) || !c) return 0;
+    if (user && un) { if (!c->UserName || !WideCharToMultiByte(CP_UTF8, 0, c->UserName, -1, user, (int)un, NULL, NULL)) user[0] = 0; }
+    if (pass && pn) {
+        size_t k = c->CredentialBlobSize < pn - 1 ? c->CredentialBlobSize : pn - 1;
+        memcpy(pass, c->CredentialBlob, k); pass[k] = 0;
+    }
+    if (c->CredentialBlob && c->CredentialBlobSize) SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize);
+    fr(c);
+    return 1;
+}
+int plat_cred_del(const char *target, const char *file) {
+    (void)file;
+    SkCredDelete del = sk_adv() ? (SkCredDelete)(void (*)(void))GetProcAddress(sk_adv(), "CredDeleteW") : NULL;
+    if (!del) return 0;
+    wchar_t t[128]; sk_wide(target, t, 128);
+    return del(t, 1, 0) || GetLastError() == 1168 /* ERROR_NOT_FOUND: nothing saved */;
+}
+#else
+#include <fcntl.h>
+#include <unistd.h>
+/* a two-line file (user, password), mode 0600, in the per-user data folder */
+int plat_cred_save(const char *target, const char *file, const char *user, const char *pass) {
+    (void)target;
+    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", file);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return 0;
+    FILE *fp = fdopen(fd, "w"); if (!fp) { close(fd); return 0; }
+    int ok = fprintf(fp, "%s\n%s\n", user, pass) > 0;
+    ok = fclose(fp) == 0 && ok;
+    return ok && rename(tmp, file) == 0;
+}
+int plat_cred_load(const char *target, const char *file, char *user, size_t un, char *pass, size_t pn) {
+    (void)target;
+    FILE *fp = fopen(file, "r"); if (!fp) return 0;
+    char u[256] = "", p[256] = "";
+    int ok = fgets(u, sizeof u, fp) != NULL; if (ok && !fgets(p, sizeof p, fp)) p[0] = 0;
+    fclose(fp);
+    u[strcspn(u, "\r\n")] = 0; p[strcspn(p, "\r\n")] = 0;
+    if (ok && user && un) snprintf(user, un, "%s", u);
+    if (ok && pass && pn) snprintf(pass, pn, "%s", p);
+    memset(p, 0, sizeof p);
+    return ok && u[0];
+}
+int plat_cred_del(const char *target, const char *file) { (void)target; return remove(file) == 0 || errno == ENOENT; }
+#endif
+
+/* ---- SK_SELFSTART_V1 background helper ------------------------------------------- */
+#if defined(_WIN32)
+static void sk_quote(wchar_t *cl, size_t n, const char *a) {      /* one argument, CommandLineToArgvW rules */
+    wchar_t w[1100]; if (!MultiByteToWideChar(CP_UTF8, 0, a, -1, w, 1100)) w[0] = 0;
+    size_t k = wcslen(cl);
+    if (k && k + 1 < n) cl[k++] = L' ';
+    if (k + 1 < n) cl[k++] = L'"';
+    for (const wchar_t *p = w; *p && k + 3 < n; p++) {
+        int bs = 0; while (p[bs] == L'\\') bs++;
+        if (bs) {
+            int dbl = !p[bs] || p[bs] == L'"';                       /* backslashes before a quote or the end: double them */
+            for (int i = 0; i < bs * (dbl ? 2 : 1) && k + 3 < n; i++) cl[k++] = L'\\';
+            p += bs - 1; continue;
+        }
+        if (*p == L'"') { cl[k++] = L'\\'; }
+        cl[k++] = *p;
+    }
+    if (k + 1 < n) cl[k++] = L'"';
+    cl[k] = 0;
+}
+int plat_spawn(const char *const *argv) {
+    wchar_t cl[8192]; cl[0] = 0;
+    for (int i = 0; argv[i]; i++) sk_quote(cl, 8192, argv[i]);
+    STARTUPINFOW si; PROCESS_INFORMATION pi; memset(&si, 0, sizeof si); memset(&pi, 0, sizeof pi); si.cb = sizeof si;
+    if (!CreateProcessW(NULL, cl, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, NULL, NULL, &si, &pi)) return 0;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return 1;
+}
+#else
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int plat_spawn(const char *const *argv) {
+    int fd[2]; if (pipe(fd)) return 0;
+    pid_t pid = fork();
+    if (pid < 0) { close(fd[0]); close(fd[1]); return 0; }
+    if (pid == 0) {                                   /* child: a grandchild runs the helper, so no zombie */
+        close(fd[0]); setsid();
+        pid_t g = fork();
+        if (g == 0) {
+            fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+            int nul = open("/dev/null", O_RDWR); if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+            execvp(argv[0], (char *const *)argv);
+            char bad = 1; (void)!write(fd[1], &bad, 1); _exit(127);
+        }
+        _exit(g < 0);
+    }
+    close(fd[1]);
+    int st = 0; waitpid(pid, &st, 0);
+    char bad = 0; ssize_t r = read(fd[0], &bad, 1); close(fd[0]);
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0 && r <= 0;
+}
+#endif
