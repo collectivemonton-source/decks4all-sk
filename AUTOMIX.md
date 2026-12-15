@@ -78,3 +78,58 @@ synthetic house tracks (122 to 125 BPM):
 - `single_deck = 2`: both modes stay idle.
 
 On real music it was also tested at 1080p with speakers on Windows.
+
+## Expressive style, glitch, and live tempo
+
+`settings.conf` (saved; missing keys keep the defaults, so an old file
+behaves exactly as the classic mix above):
+
+```
+automix_style = classic
+automix_intensity = 70
+glitch_amount = 0
+automix_target_bpm = 0
+```
+
+`automix_style` is `classic` or `expressive`. Intensity is 0..100 and only
+changes expressive moves (0 is always the classic blend). `glitch_amount`
+0..100 is the glitch layer and defaults to off. `automix_target_bpm` 0 is
+off; otherwise, between mixes, the leader's pitch drifts toward that BPM at
+about 0.04 % per second so a set stuck near 115 can climb back toward 130.
+The ±8 % track picker follows the leader's effective BPM, so the window
+moves with the drift.
+
+Expressive transitions, chosen per mix from phrase position, bass energy,
+BPM delta and Camelot distance, with a penalty on the style just used:
+blend (the classic curve), bass swap on the LOW EQ, a 4-then-2-then-1 beat
+loop roll, echo out, a filter sweep (HPF on the way out, or an LPF opening
+on the way in), and glitch. Hot cues 1/2/3 are filled only when empty:
+mix-in, first drop, main break. The incoming deck is cued at the mix-in
+point. Loops, FX, reverse, scratch and the tape-stop that automix starts
+are owned: they do not count as hands off, and they are always returned to
+dry (type restored, amount 0, loop off, brake off), including on skip,
+track end, error and hands off.
+
+Glitch accents (stutter 1/4→1/8→1/16, gate, crush, tape-stop, reverse
+slice, buffer scratch) are beat-quantized, at most 2 bars, and at least 16
+bars apart. A glitch transition is at most 4 bars. `glitch_amount` 0
+disables both.
+
+Live tempo commands are lines in `<data>/remote_set.txt` (on Windows,
+`%APPDATA%\decks4all\remote_set.txt`). The app polls about 10 times a
+second, applies the lines it knows, and writes any other line back:
+
+```
+tempo A 4
+tempo_nudge B -0.5
+```
+
+`tempo` is an absolute pitch percent. `tempo_nudge` adds percentage points.
+Both are clamped to that deck's pitch range (default ±16 %). A command for
+a deck that is inside a mix, or inside an automix glitch, is held and
+applied when that deck is free. It does not count as hands off. The same
+folder's `remote_state.json` gains `automix_transition`, `automix_glitch`,
+`automix_state`, `automix_hot_cues`, `automix_bpm` and `automix_target_bpm`
+without removing existing keys. `remote_fx.txt` is not read or written.
+
+Headless checks: `sh test/automix_expressive.sh` after `make host`.
