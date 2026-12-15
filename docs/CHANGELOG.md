@@ -11,6 +11,10 @@
   ("back") on one button and SDL then reports only guide, which was ignored.
   Guide is read as SELECT when both share a button, so the SELECT layer and
   SELECT + START work there. Other pads are unchanged.
+- Fixed the PortMaster launcher on older PortMaster releases (stock EmuELEC
+  on the R36 Ultra X): it defaults `DEVICE_ARCH` to aarch64 and no longer
+  fails when `pm_platform_helper`, `pm_finish` or gptokeyb2 are missing.
+  Documented the `roms/ports_scripts/` launcher folder of EmuELEC-based firmware.
 
 ## 1.43
 
