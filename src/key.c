@@ -114,8 +114,8 @@ static void frame(KeyDet *k) {
     double binhz = k->fs / KN;
     int k0 = (int)(P_FMIN / binhz), k1 = (int)(P_FMAX / binhz);
     if (k1 > KN / 2 - 2) k1 = KN / 2 - 2;
-    float mx = 0; double tot = 0;
-    for (int i = k0; i <= k1; i++) { if (k->mag[i] > mx) mx = k->mag[i]; tot += k->mag[i]; }
+    float mx = 0;
+    for (int i = k0; i <= k1; i++) { if (k->mag[i] > mx) mx = k->mag[i]; }
     if (mx < 1e-4f) return;                                  /* silence */
     /* local mean over +-24 bins (~ +-32 Hz), running sum */
     float pk_f[256], pk_w[256]; int np = 0;

@@ -9,3 +9,7 @@ cross/lib/libSDL2.so
 .DS_Store
 ._*
 *.swp
+
+# runtime data
+data/
+output/

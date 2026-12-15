@@ -66,6 +66,13 @@ Playback starts as soon as the first chunk is decoded; the rest streams in.
 
 ## Data flow of one audio block
 
+### WiFi control and beat sync
+
+The network worker owns UDP receive for control, beat timing, artwork fragments
+and library metadata. Audio is never transported over WiFi: every instance
+renders locally to its selected output. This keeps the audio callback
+independent of network timing and removes the former 250 ms PCM jitter path.
+
 ```
 engine_render (64-frame sub-blocks)
   for each deck:

@@ -44,6 +44,20 @@ void library_parent(const char *dir, char *out, size_t n) {
     else { *s = 0; snprintf(out, n, "%s", p); }
 }
 
+/* Use the same tags as the browser, including any edits from an XML
+ * export. Loads, reference selection and navigation run on the UI thread. */
+void library_tags(const char *path,char *title,size_t tn,char *artist,size_t an,char *key,size_t kn) {
+    for (int i=0;i<g_lib.n;i++) {
+        const LibEntry *e=&g_lib.e[i];
+        if (e->kind!=LIB_TRACK || strcmp(e->path,path)) continue;
+        snprintf(title,tn,"%s",e->title);
+        snprintf(artist,an,"%s",e->artist);
+        snprintf(key,kn,"%s",e->key);
+        return;
+    }
+    read_tags(path,title,tn,artist,an,key,kn);
+}
+
 static void scan(const char *dir) {
     char up[1024]; library_parent(dir, up, sizeof up);
     char dl[26][8];
@@ -59,6 +73,7 @@ static void scan(const char *dir) {
         for (int i = 0; i < nd; i++) { LibEntry *e = add(dl[i], dl[i], LIB_DIR); snprintf(e->title, sizeof e->title, "%s", dl[i]); snprintf(e->artist, sizeof e->artist, "drive"); }
         return;
     }
+    if (rekordbox_open(dir,add)) return;
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *de;
@@ -73,6 +88,10 @@ static void scan(const char *dir) {
             if (stems_is_folder(de->d_name)) { LibEntry *e = add(p, de->d_name, LIB_DIR); e->state = -9; continue; }   /* stems: sorted out below */
             LibEntry *e = add(p, de->d_name, LIB_DIR);
             snprintf(e->title, sizeof e->title, "%s", de->d_name); snprintf(e->artist, sizeof e->artist, "folder");
+        } else if (S_ISREG(st.st_mode) && strlen(p)>4 && !strcasecmp(p+strlen(p)-4,".xml")) {
+            LibEntry *e=add(p,de->d_name,LIB_DIR);
+            snprintf(e->title,sizeof e->title,"%s",de->d_name);
+            snprintf(e->artist,sizeof e->artist,"Open rekordbox XML");
         } else if (S_ISREG(st.st_mode) && st.st_size > 1024 && is_audio_file(de->d_name)) add(p, de->d_name, LIB_TRACK);
     }
     closedir(d);
@@ -214,7 +233,9 @@ static int cmp_sorted(const void *a, const void *b) {
     return strcasecmp(x->rel, y->rel);
 }
 
+unsigned library_revision=1;
 void library_sort(int mode) {
+    library_revision++;
     if (!g_lib.mu || g_lib.n < 2) return;
     SDL_LockMutex(g_lib.mu);
     g_sort_mode = mode < 0 || mode >= NSORT ? 0 : mode;
@@ -347,13 +368,14 @@ void library_open(const char *root, const char *cache, int rate) {
     int k = folder_range(root, NULL, 0);
     g_set.bpm_range = k;
     atomic_store(&g_bpm_lo, k ? 50 + 10 * k : 0);
+    library_revision++;
     scan(root);
-    if (g_lib.n) qsort(g_lib.e, g_lib.n, sizeof(LibEntry), cmp_entry);
+    if (g_lib.n && !strstr(root,"/@playlist-")) qsort(g_lib.e, g_lib.n, sizeof(LibEntry), cmp_entry);
     int cached = 0;
     for (int i = 0; i < g_lib.n; i++) {
         LibEntry *e = &g_lib.e[i];
         if (e->kind != LIB_TRACK) continue;
-        read_tags(e->path, e->title, sizeof e->title, e->artist, sizeof e->artist, e->key, sizeof e->key);
+        if (!e->title[0]) read_tags(e->path, e->title, sizeof e->title, e->artist, sizeof e->artist, e->key, sizeof e->key);
         AnalysisResult r;
         e->key_det = -1;
         if (cache_load(cache, e->path, &r) == 0) {
