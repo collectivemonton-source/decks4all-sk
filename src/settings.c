@@ -30,7 +30,8 @@ static const int SETTINGS_ORDER[] = {
     SET_LINK, SET_LAYOUT, SET_MAPPING, SET_AUDIO, SET_GAIN, SET_STEMS, SET_DVS, SET_CREDITS,
     SET_FPS, SET_HPF, SET_MASTER_GAIN, SET_KEYLOCK, SET_RANGE, SET_QUANTIZE,
     SET_QUANT_DIV, SET_STATS, SET_ZOOM, SET_XCURVE, SET_FX_AU, SET_FX_AD, SET_FX_BU, SET_FX_BD,
-    SET_PLAY_QUANT, SET_AUTOMIX, SET_AUTOMIX_PICK, SET_PLAYED, SET_KEYSRC, SET_BPM_RANGE
+    SET_PLAY_QUANT, SET_AUTOMIX, SET_AUTOMIX_PICK, SET_AUTOMIX_STYLE, SET_AUTOMIX_INTENSITY, SET_GLITCH, SET_AUTOMIX_BPM,
+    SET_PLAYED, SET_KEYSRC, SET_BPM_RANGE
 };
 static int fx_row_hidden(int setting) {
     if (!layout_single_deck()) return 0;
@@ -73,7 +74,10 @@ static const char *NAMES[NSETTINGS] = {       /* the list's labels, by row (od2.
     [SET_KEYLOCK] = "Key lock on new decks", [SET_RANGE] = "Pitch range", [SET_QUANTIZE] = "Quantize", [SET_QUANT_DIV] = "Cue and loop grid",
     [SET_STATS] = "Show DSP / FPS", [SET_ZOOM] = "Default waveform zoom", [SET_XCURVE] = "Crossfader curve",
     [SET_FX_AU] = "Deck A stick UP", [SET_FX_AD] = "Deck A stick DOWN", [SET_FX_BU] = "Deck B stick UP", [SET_FX_BD] = "Deck B stick DOWN",
-    [SET_PLAY_QUANT] = "Play button quantization", [SET_AUTOMIX] = "Automix", [SET_AUTOMIX_PICK] = "Automix: next track", [SET_GAIN] = "Gain & loudness (auto-gain, master, limiter)",
+    [SET_PLAY_QUANT] = "Play button quantization", [SET_AUTOMIX] = "Automix", [SET_AUTOMIX_PICK] = "Automix: next track",
+    [SET_AUTOMIX_STYLE] = "Automix style", [SET_AUTOMIX_INTENSITY] = "Automix intensity",
+    [SET_GLITCH] = "Automix glitch", [SET_AUTOMIX_BPM] = "Automix target BPM",
+    [SET_GAIN] = "Gain & loudness (auto-gain, master, limiter)",
     [SET_PLAYED] = "Played-track marks (this set)", [SET_KEYSRC] = "Key shown", [SET_BPM_RANGE] = "BPM range for this folder",
     [SET_STEMS] = "Stems", [SET_DVS] = "DVS decoder", [SET_LINK] = "Sync over WiFi", [SET_LAYOUT] = "Layout", [SET_MAPPING] = "Button & MIDI mapping",
     [SET_AUDIO] = "Audio routing & headphone cue", [SET_CREDITS] = "Credits",
@@ -104,6 +108,10 @@ void settings_value(int i, char *b, size_t n) {
     }
     case SET_PLAY_QUANT: snprintf(b, n, "%s", g_set.play_quant ? "QUANTIZED (with SYNC)" : "NOT QUANTIZED"); break;
     case SET_AUTOMIX_PICK: snprintf(b, n, "%s", g_set.automix_pick ? "GENIUS (closest tempo, key, energy)" : "IN ORDER (set, else the folder)"); break;
+    case SET_AUTOMIX_STYLE: snprintf(b, n, "%s", g_set.automix_style ? "EXPRESSIVE" : "CLASSIC"); break;
+    case SET_AUTOMIX_INTENSITY: snprintf(b, n, "%d", g_set.automix_intensity); break;
+    case SET_GLITCH: snprintf(b, n, g_set.glitch_amount ? "%d" : "OFF", g_set.glitch_amount); break;
+    case SET_AUTOMIX_BPM: snprintf(b, n, g_set.automix_target_bpm ? "%d BPM" : "OFF", g_set.automix_target_bpm); break;
     case SET_AUTOMIX: snprintf(b, n, "%s%s", AUTOMIX_NAMES[g_set.automix & 3], g_set.automix == 1 && automix_multiplayer() ? "  (off in multiplayer)" : ""); break;
     case SET_PLAYED: {
         int c = library_played_count();
@@ -187,6 +195,18 @@ void settings_change(int i, int dir) {
     }
     case SET_PLAY_QUANT: g_set.play_quant = !g_set.play_quant; break;
     case SET_AUTOMIX_PICK: g_set.automix_pick = !g_set.automix_pick; break;
+    case SET_AUTOMIX_STYLE: g_set.automix_style = !g_set.automix_style; break;
+    case SET_AUTOMIX_INTENSITY: g_set.automix_intensity = clampi(g_set.automix_intensity + dir * 10, 0, 100); break;
+    case SET_GLITCH: g_set.glitch_amount = clampi(g_set.glitch_amount + dir * 10, 0, 100); break;
+    case SET_AUTOMIX_BPM: {
+        int v = g_set.automix_target_bpm;
+        if (!v) v = dir > 0 ? 120 : 0;
+        else v += dir > 0 ? 1 : -1;
+        if (v < 70) v = 0;
+        if (v > 180) v = 180;
+        g_set.automix_target_bpm = v;
+        break;
+    }
     case SET_AUTOMIX: g_set.automix = (g_set.automix + dir + 4) % 4; break;
     case SET_PLAYED: if (dir > 0 && library_played_count()) { library_clear_played(); ui_toast("Played marks cleared -- a new set"); } return;
     case SET_KEYSRC: g_set.key_src = !g_set.key_src; break;
@@ -205,6 +225,10 @@ void settings_change(int i, int dir) {
 void settings_load(const char *data_dir) {
     snprintf(g_path, sizeof g_path, "%s/settings.conf", data_dir);
     g_set.automix_pick = 1;            /* GENIUS_V1: Monton build default (Kim's PR: 0) */
+    g_set.automix_style = 0;
+    g_set.automix_intensity = 70;
+    g_set.glitch_amount = 0;
+    g_set.automix_target_bpm = 0;
     const char *e = getenv("OD2_FPS");
     if (e && *e) g_set.fps = atoi(e) >= 45 ? 60 : 30;
     FILE *f = fopen(g_path, "r");
@@ -215,6 +239,14 @@ void settings_load(const char *data_dir) {
             line[strcspn(line, "\r\n")] = 0;
             if (!strncmp(line, "out_dev = ", 10)) { snprintf(g_set.out_dev, sizeof g_set.out_dev, "%s", line + 10); continue; }
             if (!strncmp(line, "cue_dev = ", 10)) { snprintf(g_set.cue_dev, sizeof g_set.cue_dev, "%s", line + 10); continue; }
+            if (!strncmp(line, "automix_style", 13)) {
+                const char *eqs = strchr(line, '=');
+                if (eqs) {
+                    eqs++; while (*eqs == ' ') eqs++;
+                    g_set.automix_style = (!strncmp(eqs, "expressive", 10) || atoi(eqs) == 1) ? 1 : 0;
+                }
+                continue;
+            }
             if (sscanf(line, " %63[a-z_] = %d", k, &v) != 2) continue;
             if (!strcmp(k, "skin")) ui_legacy_skin(v, &g_set.skin, &g_set.palette);       /* 1.1: one list of 9 */
             else if (!strcmp(k, "look_skin")) g_set.skin = v;
@@ -237,6 +269,9 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "bpm_range")) g_set.bpm_range = v >= 0 && v < NBPMRANGES ? v : 0;   /* 1.0: migrated */
             else if (!strcmp(k, "key_shown_detected")) g_set.key_src = v != 0;
             else if (!strcmp(k, "automix_genius")) g_set.automix_pick = v != 0;
+            else if (!strcmp(k, "automix_intensity")) g_set.automix_intensity = clampi(v, 0, 100);
+            else if (!strcmp(k, "glitch_amount")) g_set.glitch_amount = clampi(v, 0, 100);
+            else if (!strcmp(k, "automix_target_bpm")) g_set.automix_target_bpm = (v >= 60 && v <= 220) ? v : 0;
             else if (!strcmp(k, "browser_sort")) g_set.sort = v >= 0 && v < NSORT ? v : 0;
             else if (!strcmp(k, "out_mode")) g_set.out_mode = v < 0 || v >= NOUTMODES ? 0 : v;
             else if (!strcmp(k, "master_mono")) g_set.master_mono = !!v;
@@ -307,6 +342,8 @@ void settings_save(void) {
     fprintf(f, "play_quant = %d\n", g_set.play_quant);
     fprintf(f, "browser_sort = %d\nkey_shown_detected = %d\n", g_set.sort, g_set.key_src);
     fprintf(f, "automix_genius = %d\n", g_set.automix_pick);
+    fprintf(f, "automix_style = %s\nautomix_intensity = %d\nglitch_amount = %d\nautomix_target_bpm = %d\n",
+            g_set.automix_style ? "expressive" : "classic", g_set.automix_intensity, g_set.glitch_amount, g_set.automix_target_bpm);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);
     fprintf(f, "autogain = %d\nautogain_target = %d\nautogain_measure = %d\nautogain_max_boost = %d\n"
                "autogain_max_cut = %d\nautogain_wait_for_stop = %d\nmanual_gain_mode = %d\n",

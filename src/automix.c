@@ -42,6 +42,7 @@
  * Contributed by Monton (Monton Collective). GPL-3.0-or-later, like decks4all. */
 #include "od2.h"
 #include "plat.h"
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +69,19 @@ static struct {
     char wanted[1024];            /* path being loaded */
     int told;                     /* a toast was shown for this situation */
     int killed[2];                /* LOW EQ the computer pulled down and still has to give back */
+    int tr, last_tr, prev_tr, energy_drop, gk, did_glitch, echo_wait;
+    int loop_want[2], loop_strict, have_loop_save[2];
+    float loop_beats_want[2], saved_loop_beats[2];
+    int fx_own[2], fx_saved[2], fx_type_save[2][2];
+    double fx_dry_at[2][2], echo_until;
+    int rev_want[2], brake_on[2], saved_keylock[2], scratch_on[2], saved_vinyl[2];
+    double saved_tempo[2], brake_tempo[2];
 } M;
+static struct { int abs_on[2], nudge_on[2]; double abs_pct[2], nudge_pct[2], touch[2], hold_until[2]; } Tq;
+static int expressive(void) { return g_set.automix_style == 1; }
+static int force_tr = -1;
+void automix_force_style(int tr) { force_tr = tr; }
+static void release_performance(int immediate);
 
 static float side(int deck) { return deck ? 1.f : 0.f; }
 static int playing(const Deck *d) { return d->playing || d->play_wait; }
@@ -76,7 +89,10 @@ static int analysed_ok(const Track *t) {
     return t && atomic_load(&t->analysed) == 1 && t->bpm > 0 && atomic_load(&t->decode_state) == 1 && t->wave;
 }
 static void toast_once(const char *s) { if (!M.told) { ui_toast("%s", s); M.told = 1; } }
-static void go(int st) { M.st = st; M.told = 0; }
+static void go(int st) {
+    if (st == ST_HOLD || st == ST_IDLE) release_performance(1);
+    M.st = st; M.told = 0;
+}
 
 /* ---- phrase shape from the LOW band ------------------------------------- */
 static int cmpf(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
@@ -220,7 +236,8 @@ static void genius_queue(const char *cache, char (*miss)[1024], int nm) {
 #define GMAX 600
 static int genius_pick(const char *cache, const Deck *c, const char *not2, char *out, size_t n) {
     const Track *t = c->track;
-    double target = deck_bpm(c);
+        /* A target BPM lets faster tracks into the ±8 % window while the leader is still climbing. */
+        double target = g_set.automix_target_bpm >= 60 ? (double)g_set.automix_target_bpm : deck_bpm(c);
     int ck = key_resolve(t->key, t->key_det);
     float ce = atomic_load(&t->loud_ok) && t->lufs_loud > LOUD_UNKNOWN + 1 ? t->lufs_loud : LOUD_UNKNOWN;
     static char path[GMAX][1024], miss[GQ][1024];
@@ -330,6 +347,8 @@ static void loop_bar_here(Deck *d) {
     g_eng.quantize = 1; d->loop_beats = 4;
     deck_loop_toggle(d);
     g_eng.quantize = q; d->loop_beats = lb;
+    M.loop_want[d->id] = d->loop_on ? 1 : 0;
+    M.loop_beats_want[d->id] = d->loop_beats;
 }
 
 static void set_x(float x) { g_eng.xfade = x; M.x_set = x; M.x_owned = 1; }
@@ -339,6 +358,590 @@ static int load_wanted(Deck *d, const char *cache) {
     if (d->track && !strcmp(d->track->path, M.wanted)) return 1;
     deck_load(d, track_load(M.wanted, g_eng.rate, cache, 1));
     return 1;
+}
+
+/* ---- expressive automix ----------------------------------------------------
+ * Owned loops / FX / reverse / scratch / tape-stop do not count as hands off
+ * and are released back to dry on hold, idle, skip, track end and mode switch.
+ * Classic (automix_style absent or classic) never starts them, so the mix
+ * above is unchanged. */
+
+static int loop_user(const Deck *d) {
+    int k = d->id, on = d->loop_on ? 1 : 0, want = M.loop_want[k] ? 1 : 0;
+    if (on != want) return 1;
+    if (M.loop_strict && want && fabsf(d->loop_beats - M.loop_beats_want[k]) > 0.03f) return 1;
+    return 0;
+}
+static void loop_release(Deck *d) {
+    int k = d->id;
+    if (M.loop_want[k] && d->loop_on) deck_loop_toggle(d);
+    M.loop_want[k] = 0;
+    if (M.have_loop_save[k]) { d->loop_beats = M.saved_loop_beats[k]; M.have_loop_save[k] = 0; }
+    M.loop_strict = 0;
+}
+static void loop_engage(Deck *d, float beats) {
+    int k = d->id;
+    if (beats < 1.f/32.f) beats = 1.f/32.f;
+    if (beats > 64.f) beats = 64.f;
+    if (!M.have_loop_save[k]) { M.saved_loop_beats[k] = d->loop_beats; M.have_loop_save[k] = 1; }
+    if (!d->loop_on) {
+        int q = g_eng.quantize; g_eng.quantize = 1; d->loop_beats = beats;
+        deck_loop_toggle(d); g_eng.quantize = q;
+    } else if (d->loop_beats > 0.001f && fabsf(d->loop_beats - beats) / d->loop_beats > 0.08f)
+        deck_loop_scale(d, beats / d->loop_beats);
+    M.loop_want[k] = d->loop_on ? 1 : 0;
+    M.loop_beats_want[k] = d->loop_beats;
+    M.loop_strict = 1;
+}
+static int fx_slot_for(int deck, int prefer) {
+    if (!g_ui.fx_lock[deck][prefer]) return prefer;
+    if (!g_ui.fx_lock[deck][!prefer]) return !prefer;
+    return -1;
+}
+static void fx_release_slot(Deck *d, int slot, int immediate) {
+    int k = d->id;
+    if (slot < 0 || slot > 1) return;
+    if (!(M.fx_own[k] & (1 << slot)) && !(M.fx_saved[k] & (1 << slot))) return;
+    d->fx_amt[slot] = 0; g_ui.am_fx_amt[k][slot] = 0;
+    if (g_eng.fx_type[k][slot] == FX_ECHO && !immediate) {
+        M.fx_dry_at[k][slot] = now_seconds() + 2.2;
+        g_ui.am_fx[k][slot] = 1;
+        return;
+    }
+    if (M.fx_saved[k] & (1 << slot)) g_eng.fx_type[k][slot] = M.fx_type_save[k][slot];
+    g_ui.am_fx[k][slot] = 0;
+    M.fx_own[k] &= ~(1 << slot); M.fx_saved[k] &= ~(1 << slot); M.fx_dry_at[k][slot] = 0;
+}
+static void fx_set(Deck *d, int slot, int type, float amt) {
+    int k = d->id;
+    if (slot < 0) return;
+    if (amt < 0) amt = 0; if (amt > 1) amt = 1;
+    if (!(M.fx_saved[k] & (1 << slot))) { M.fx_type_save[k][slot] = g_eng.fx_type[k][slot]; M.fx_saved[k] |= 1 << slot; }
+    g_eng.fx_type[k][slot] = type; d->fx_amt[slot] = amt;
+    g_ui.am_fx[k][slot] = 1; g_ui.am_fx_amt[k][slot] = amt;
+    M.fx_own[k] |= 1 << slot; M.fx_dry_at[k][slot] = 0;
+}
+static void fx_dry_pending(void) {
+    double n = now_seconds();
+    for (int k = 0; k < 2; k++) for (int s = 0; s < 2; s++)
+        if (M.fx_dry_at[k][s] > 0 && n >= M.fx_dry_at[k][s]) fx_release_slot(&g_eng.deck[k], s, 1);
+}
+static void set_rev(Deck *d, int on) {
+    engine_lock(); d->reverse = on ? 1 : 0; if (on) d->ws_active = 0; engine_unlock();
+    M.rev_want[d->id] = on ? 1 : 0;
+}
+static void brake_begin(Deck *d) {
+    int k = d->id; if (M.brake_on[k]) return;
+    M.saved_tempo[k] = d->tempo; M.saved_keylock[k] = d->keylock; M.brake_on[k] = 1; M.brake_tempo[k] = d->tempo;
+    engine_lock(); d->keylock = 0; d->ws_active = 0; d->brake = 1.f; engine_unlock();
+}
+static void brake_set(Deck *d, float ratio) {
+    if (ratio < 0.12f) ratio = 0.12f; if (ratio > 1.f) ratio = 1.f;
+    d->brake = ratio; M.brake_tempo[d->id] = d->tempo;
+}
+static void brake_end(Deck *d) {
+    int k = d->id; if (!M.brake_on[k]) return;
+    engine_lock(); d->brake = 0; d->keylock = M.saved_keylock[k]; d->ws_active = 0; engine_unlock();
+    M.brake_on[k] = 0;
+}
+static void scratch_begin(Deck *d) {
+    int k = d->id; if (M.scratch_on[k]) return;
+    M.saved_vinyl[k] = d->vinyl; M.scratch_on[k] = 1;
+    engine_lock(); d->vinyl = 1; engine_unlock();
+}
+static void scratch_end(Deck *d) {
+    int k = d->id; if (!M.scratch_on[k]) return;
+    engine_lock(); d->vinyl = M.saved_vinyl[k]; engine_unlock();
+    d->jog = g_ui.jog_user[k]; M.scratch_on[k] = 0;
+}
+enum { TR_BLEND, TR_BASS, TR_ROLL, TR_ECHO, TR_FILTER, TR_GLITCH, NTR };
+enum { GL_STUTTER, GL_GATE, GL_CRUSH, GL_BRAKE, GL_REVERSE, GL_SCRATCH, NGL };
+static const char *TR_NAME[NTR] = { "blend", "bass", "roll", "echo", "filter", "glitch" };
+static const char *GL_NAME[NGL] = { "stutter", "gate", "crush", "brake", "reverse", "scratch" };
+static struct { int on, accent, kind, deck, used_loop, used_fx, used_rev, used_brake, used_scratch, fx_slot; double t0, beats; } Gl;
+static int gclk_on, rclk_on;
+static double gclk_acc, gclk_prev, rclk_acc, rclk_prev;
+
+static void glitch_stop(int immediate) {
+    if (!Gl.on) return;
+    Deck *d = &g_eng.deck[Gl.deck];
+    if (Gl.used_loop) loop_release(d);
+    if (Gl.used_fx && Gl.fx_slot >= 0) fx_release_slot(d, Gl.fx_slot, immediate);
+    if (Gl.used_rev) set_rev(d, 0);
+    if (Gl.used_brake) brake_end(d);
+    if (Gl.used_scratch) scratch_end(d);
+    Gl.on = 0; gclk_on = 0;
+}
+static void release_performance(int immediate) {
+    M.echo_wait = 0; gclk_on = rclk_on = 0;
+    if (Gl.on) glitch_stop(immediate);
+    for (int k = 0; k < 2; k++) {
+        Deck *d = &g_eng.deck[k];
+        loop_release(d);
+        for (int s = 0; s < 2; s++) fx_release_slot(d, s, immediate);
+        if (M.rev_want[k]) set_rev(d, 0);
+        brake_end(d); scratch_end(d);
+    }
+}
+static int perf_user(const Deck *d) {
+    int k = d->id;
+    if (d->reverse != M.rev_want[k]) return 1;
+    if (M.scratch_on[k] && fabsf(g_ui.jog_user[k]) > 0.15f) return 1;
+    if (M.fx_own[k] && fabsf(g_ui.fx_stick[k]) > 0.12f) return 1;
+    if (M.brake_on[k] && fabs(d->tempo - M.brake_tempo[k]) > 0.04 && now_seconds() - Tq.touch[k] > 0.3) return 1;
+    return 0;
+}
+static float depth_now(void) {
+    float t = g_set.automix_intensity / 100.f; if (t < 0) t = 0; if (t > 1) t = 1;
+    return 0.35f + 0.65f * t;
+}
+static float gdepth_now(void) {
+    float g = g_set.glitch_amount / 100.f; if (g < 0) g = 0; if (g > 1) g = 1;
+    return depth_now() * (0.35f + 0.65f * g);
+}
+typedef struct { double rel; int fit, energy, last, prev, intensity, glitch; unsigned salt; } PickIn;
+static int pick_style(const PickIn *in) {
+    if (!in || in->intensity <= 0) return TR_BLEND;
+    int sc[NTR];
+    sc[TR_BLEND] = 46;
+    sc[TR_BASS] = 20 + (in->fit >= 1 ? 28 : 0) + (in->rel < 0.03 ? 16 : 0) + (in->energy ? 0 : 10);
+    sc[TR_ROLL] = 8 + (in->rel < 0.012 ? 40 : in->rel < 0.03 ? 14 : -24) + (in->energy ? 0 : 8);
+    sc[TR_ECHO] = 16 + (in->energy ? 24 : 4) + (in->fit == 0 ? 14 : 0) + (in->rel > 0.03 ? 8 : 0);
+    sc[TR_FILTER] = 14 + (in->rel > 0.025 ? 16 : 8) + (in->energy ? 6 : 12);
+    sc[TR_GLITCH] = in->glitch <= 0 ? -1000 : 6 + in->glitch / 5 + (in->energy ? 8 : 0);
+    if (in->glitch >= 80 && in->energy) sc[TR_GLITCH] += 42;
+    if (in->intensity < 30) sc[TR_BLEND] += 36;
+    if (in->last >= 0 && in->last < NTR) sc[in->last] -= 50;
+    if (in->prev >= 0 && in->prev < NTR && in->prev != in->last) sc[in->prev] -= 12;
+    sc[in->salt % NTR] += (int)(in->salt % 5);
+    int best = 0; for (int i = 1; i < NTR; i++) if (sc[i] > sc[best]) best = i;
+    if (best == TR_GLITCH && in->glitch <= 0) best = TR_BLEND;
+    return best;
+}
+static int key_fit_tracks(const Track *a, const Track *b) {
+    if (!a || !b) return 1;
+    int ka = key_resolve(a->key, a->key_det), kb = key_resolve(b->key, b->key_det);
+    if (ka < 0 || kb < 0) return 1;
+    int ca = key_camelot(ka), cb = key_camelot(kb), dc = abs(ca - cb); if (dc > 6) dc = 12 - dc;
+    if (dc == 0) return 2; if (dc == 1) return 1; return 0;
+}
+static double bpm_rel(double a, double b) {
+    if (a <= 0 || b <= 0) return 0;
+    double r = a / b; if (r > 1.5) r *= 0.5; if (r < 0.67) r *= 2;
+    return fabs(r - 1);
+}
+typedef struct { double mix, drop, brk; int ok; } CuesEst;
+static double snap_grid(const Shape *s, double t, double step) {
+    if (!s || step <= 0) return t;
+    return s->t0 + floor((t - s->t0) / step + 0.5) * step;
+}
+static CuesEst estimate_cues(const Shape *s, double audio_start) {
+    CuesEst e = {0, 0, 0, 0};
+    if (!s || s->bar <= 0) return e;
+    double beat = s->bar / 4.0, grid = 16 * beat;
+    double drop = snap_grid(s, s->intro_end > 0 ? s->intro_end : s->t0 + 8 * s->bar, grid);
+    if (drop < s->t0) drop = s->t0;
+    double k = ceil((audio_start - s->t0) / s->bar - 0.01); if (k < 0) k = 0;
+    double first = s->t0 + k * s->bar, mix = drop - 32 * beat;
+    if (mix < first) mix = first;
+    mix = snap_grid(s, mix, grid);
+    if (mix < s->t0) mix = s->t0;
+    if (mix > drop - 16 * beat) mix = drop - 16 * beat;
+    if (mix < s->t0) mix = s->t0;
+    double brk = s->outro_start - 32 * beat;
+    if (s->nbrk > 0) { double mid = s->dur * 0.5; brk = s->brk[0];
+        for (int i = 1; i < s->nbrk; i++) if (fabs(s->brk[i] - mid) < fabs(brk - mid)) brk = s->brk[i]; }
+    brk = snap_grid(s, brk, grid);
+    if (brk < drop + 8 * beat) brk = drop + 32 * beat;
+    if (brk > s->dur - 8 * beat) brk = s->dur - 16 * beat;
+    if (brk < 0) brk = 0;
+    e.mix = mix; e.drop = drop; e.brk = brk; e.ok = mix < drop && drop < s->dur;
+    return e;
+}
+static void place_hotcues(Deck *d, const Shape *s) {
+    if (!d || !d->track || !s) return;
+    CuesEst e = estimate_cues(s, d->track->audio_start);
+    if (!e.ok) return;
+    double v[3] = { e.mix, e.drop, e.brk }; int wrote = 0;
+    for (int i = 0; i < 3; i++) {
+        if (deck_hot_seconds(d, i + 1) >= 0) continue;
+        if (!(v[i] >= 0 && v[i] < s->dur)) continue;
+        deck_hot_set(d, i + 1, v[i]); wrote = 1;
+    }
+    if (wrote) od2_log("automix cues: deck %c mix %.2f drop %.2f break %.2f", 'A' + d->id,
+        deck_hot_seconds(d, 1), deck_hot_seconds(d, 2), deck_hot_seconds(d, 3));
+}
+static void cue_incoming_ex(Deck *d, const Shape *s) {
+    double at = d->track->audio_start;
+    CuesEst e = estimate_cues(s, at);
+    double h = deck_hot_seconds(d, 1);
+    if (h >= 0 && h < s->dur - 4) at = h;
+    else if (e.ok) at = e.mix;
+    if (at < 0) at = 0;
+    deck_seek_seconds(d, at);
+}
+static void align_plan(const Shape *c, double now) {
+    if (!c || c->bar <= 0) return;
+    double beat = c->bar / 4.0, step = (g_set.automix_intensity >= 35 ? 32.0 : 16.0) * beat;
+    double e = snap_grid(c, M.exit_at, step);
+    if (fabs(e - M.exit_at) > 2 * c->bar) e = snap_grid(c, M.exit_at, 16 * beat);
+    if (e < now + 24 * beat) return;
+    double overlap = (e - now > 48 * beat && g_set.automix_intensity >= 35) ? 32 * beat : 16 * beat;
+    double start = snap_grid(c, e - overlap, 16 * beat);
+    if (start < now + beat) start += 16 * beat;
+    if (start > e - 12 * beat) return;
+    M.exit_at = e; M.start = start;
+}
+static int exit_is_soft(const Shape *c) {
+    if (!c) return 0;
+    if (fabs(M.exit_at - c->outro_start) < c->bar * 2) return 1;
+    for (int i = 0; i < c->nbrk; i++) if (fabs(M.exit_at - c->brk[i]) < c->bar * 2) return 1;
+    return 0;
+}
+static void choose_style(const Deck *cur, const Deck *inc) {
+    double rel = (cur->track && inc->track) ? bpm_rel(deck_bpm(cur), inc->track->bpm) : 0;
+    PickIn in = { rel, key_fit_tracks(cur->track, inc->track), M.energy_drop, M.last_tr, M.prev_tr,
+        g_set.automix_intensity, g_set.glitch_amount,
+        (unsigned)(M.exit_at * 10) ^ (unsigned)(rel * 1000) ^ (unsigned)(M.cur * 17) };
+    int tr = pick_style(&in);
+    if (force_tr >= 0 && force_tr < NTR) tr = force_tr;
+    M.prev_tr = M.last_tr; M.last_tr = tr; M.tr = tr; M.did_glitch = 0;
+    M.gk = (int)((in.salt + 3) % NGL);
+    if (force_tr == TR_GLITCH) M.gk = GL_STUTTER;
+    od2_log("automix style: %s", TR_NAME[tr]);
+}
+static int on_beat(const Deck *d) {
+    if (!deck_has_grid(d)) return 1;
+    double f = deck_beat_phase(d); f -= floor(f);
+    return f < 0.12 || f > 0.88;
+}
+static double clamp_glitch_beats(int accent, double beats) {
+    double cap = accent ? 8 : 16;
+    if (beats < 1) beats = 1; if (beats > cap) beats = cap;
+    return beats;
+}
+static double beat_clock(int *on, double *acc, double *prev, Deck *d) {
+    double ph = deck_has_grid(d) ? deck_beat_phase(d) : *prev;
+    if (!*on) { *on = 1; *acc = 0; *prev = ph; return 0; }
+    double span = 16;
+    if (d->loop_on && d->track && deck_bpm(d) > 0) {
+        span = (d->loop_end - d->loop_start) / d->track->rate * deck_bpm(d) / 60.0;
+        if (span < 0.05) span = 0.05; if (span > 64) span = 64;
+    }
+    double dph = ph - *prev;
+    if (dph < -0.15) dph += span;
+    if (dph > 0 && dph < 64) *acc += dph;
+    *prev = ph;
+    return *acc;
+}
+static void glitch_start(Deck *d, int kind, int accent, double beats) {
+    if (Gl.on) glitch_stop(1);
+    beats = clamp_glitch_beats(accent, beats); gclk_on = 0;
+    memset(&Gl, 0, sizeof Gl);
+    Gl.on = 1; Gl.accent = accent; Gl.kind = kind; Gl.deck = d->id; Gl.t0 = deck_seconds(d); Gl.beats = beats; Gl.fx_slot = -1;
+    od2_log("automix glitch: %s deck %c %.2fs", GL_NAME[kind], 'A' + d->id, Gl.t0);
+}
+static void glitch_tick(Deck *d) {
+    if (!Gl.on || !d || d->id != Gl.deck || !d->track) return;
+    double eb = beat_clock(&gclk_on, &gclk_acc, &gclk_prev, d);
+    double cap = Gl.accent ? 8 : 16;
+    if (eb < 0) eb = 0;
+    if (eb >= Gl.beats || eb >= cap) { glitch_stop(1); return; }
+    float gd = gdepth_now();
+    int slot = fx_slot_for(d->id, 0);
+    switch (Gl.kind) {
+    case GL_STUTTER:
+        Gl.used_loop = 1;
+        if (eb < 1) loop_engage(d, 0.25f);
+        else if (eb < 2) loop_engage(d, 0.125f);
+        else if (eb < 3) loop_engage(d, 0.0625f);
+        else glitch_stop(1);
+        break;
+    case GL_GATE:
+        if (slot < 0) { glitch_stop(1); break; }
+        Gl.used_fx = 1; Gl.fx_slot = slot;
+        fx_set(d, slot, FX_GATE, 0.42f + 0.52f * (float)(eb / (Gl.beats > 0 ? Gl.beats : 1)));
+        break;
+    case GL_CRUSH: {
+        if (slot < 0) { glitch_stop(1); break; }
+        float u = (float)(eb / (Gl.beats > 0 ? Gl.beats : 1));
+        float tri = u < 0.5f ? u * 2 : (1 - u) * 2;
+        Gl.used_fx = 1; Gl.fx_slot = slot;
+        fx_set(d, slot, FX_CRUSH, tri * (0.28f + 0.42f * (g_set.glitch_amount / 100.f)));
+        break;
+    }
+    case GL_BRAKE: {
+        if (!Gl.used_brake) { brake_begin(d); Gl.used_brake = 1; }
+        float u = (float)(eb / (Gl.beats > 0 ? Gl.beats : 1));
+        float dip = u < 0.55f ? u / 0.55f : (1.f - u) / 0.45f;
+        if (dip < 0) dip = 0; if (dip > 1) dip = 1;
+        brake_set(d, 1.f - dip * (0.55f + 0.30f * gd));
+        break;
+    }
+    case GL_REVERSE: Gl.used_rev = 1; set_rev(d, eb < Gl.beats * 0.5); break;
+    case GL_SCRATCH:
+        if (!Gl.used_scratch) { scratch_begin(d); Gl.used_scratch = 1; }
+        d->jog = sinf((float)(eb * 6.2831853)) * (0.34f + 0.40f * gd);
+        break;
+    default: glitch_stop(1); break;
+    }
+}
+static int accent_bar[2];
+static int accent_blocked(const Deck *d) {
+    if (M.st != ST_LOADING && M.st != ST_ARMED && M.st != ST_ON) return 1;
+    if (M.st == ST_ARMED && M.bar > 0 && deck_seconds(d) > M.start - 2 * M.bar) return 1;
+    return 0;
+}
+static void accent_service(Deck *d) {
+    if (!expressive() || g_set.glitch_amount <= 0 || !d || !d->track) return;
+    if (Gl.on && !Gl.accent) return;
+    if (Gl.on && Gl.accent) { if (accent_blocked(d) || d->id != Gl.deck) glitch_stop(1); else glitch_tick(d); return; }
+    if (accent_blocked(d) || !deck_has_grid(d) || !on_beat(d)) return;
+    double ph = deck_beat_phase(d); if (ph < 32) return;
+    int bar = (int)floor(ph / 4.0);
+    if (accent_bar[d->id] == bar) return;
+    int gap = 48 - g_set.glitch_amount / 3; if (gap < 16) gap = 16;
+    unsigned salt = (unsigned)(d->track->bpm * 10) + (unsigned)d->id * 17u;
+    if ((bar % gap) != (int)(salt % (unsigned)gap)) return;
+    accent_bar[d->id] = bar;
+    int kind = (int)((salt + (unsigned)bar) % NGL); if (kind == M.gk) kind = (kind + 1) % NGL;
+    double beats = g_set.glitch_amount >= 60 ? 6 : 4;
+    if (kind == GL_STUTTER) beats = 3;
+    if (kind == GL_REVERSE) beats = g_set.glitch_amount >= 50 ? 2 : 1;
+    if (kind == GL_SCRATCH) beats = 1;
+    glitch_start(d, kind, 1, beats); glitch_tick(d);
+}
+static void finish_mix(Deck *c, Deck *i) {
+    release_performance(1);
+    set_x(side(M.inc));
+    if (i->playing && !i->play_wait) {
+        if (c->playing) deck_play(c);
+        c->eq[2] = 0.5f; M.killed[M.cur] = 0;
+        if (i->sync) deck_sync_toggle(i);
+    }
+    go(ST_IDLE);
+}
+static void ride_styled(Deck *c, Deck *i) {
+    double p = deck_seconds(c), e = M.exit_at, beat = M.bar > 0 ? M.bar / 4.0 : 0.5;
+    float dep = depth_now();
+    if (M.tr == TR_BASS) {
+        double sw = (1.0 + 3.0 * dep) * M.bar;
+        if (p < e - sw) {
+            double f = (p - M.start) / (e - sw - M.start); if (f < 0) f = 0; if (f > 1) f = 1;
+            set_x(side(M.cur) + (0.5f - side(M.cur)) * (float)f * 0.55f);
+            c->eq[2] = 0.5f; i->eq[2] = 0;
+        } else if (p < e) {
+            float f = (float)((p - (e - sw)) / sw); if (f < 0) f = 0; if (f > 1) f = 1;
+            c->eq[2] = 0.5f * (1 - f); i->eq[2] = 0.5f * f; set_x(0.5f);
+            M.killed[M.cur] = 1; M.killed[M.inc] = 0;
+        } else if (p < e + 4 * M.bar) {
+            c->eq[2] = 0; i->eq[2] = 0.5f;
+            set_x(0.5f + (side(M.inc) - 0.5f) * (float)((p - e) / (4 * M.bar)));
+        } else finish_mix(c, i);
+        return;
+    }
+    if (M.tr == TR_ROLL) {
+        double r0 = e - 8 * beat;
+        if (!rclk_on && p < r0) {
+            double f = (p - M.start) / (r0 - M.start); if (f < 0) f = 0; if (f > 1) f = 1;
+            set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * (float)f * 0.45f);
+        } else {
+            double eb = beat_clock(&rclk_on, &rclk_acc, &rclk_prev, c);
+            if (eb < 8) {
+                i->eq[2] = 0.5f; c->eq[2] = 0; M.killed[M.cur] = 1; M.killed[M.inc] = 0;
+                if (eb < 4) loop_engage(c, 4); else if (eb < 6) loop_engage(c, 2); else loop_engage(c, 1);
+                float f = (float)(eb / 8.0); if (f > 1) f = 1;
+                set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * (0.45f + 0.55f * f));
+            } else if (eb < 24) {
+                loop_release(c); c->eq[2] = 0.5f; i->eq[2] = 0.5f;
+                set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * (float)(0.7 + 0.3 * (eb - 8) / 16.0));
+            } else { rclk_on = 0; finish_mix(c, i); }
+        }
+        return;
+    }
+    if (M.tr == TR_ECHO) {
+        int slot = fx_slot_for(c->id, 0);
+        if (!M.echo_wait && p < e - 4 * beat) {
+            double f = (p - M.start) / (e - 4 * beat - M.start); if (f < 0) f = 0; if (f > 1) f = 1;
+            set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * (float)f * 0.72f);
+        } else if (!M.echo_wait && p < e) {
+            if (slot >= 0) fx_set(c, slot, FX_ECHO, 0.45f + 0.35f * dep);
+            set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * 0.82f);
+        } else if (!M.echo_wait) {
+            if (slot >= 0) fx_set(c, slot, FX_ECHO, 0);
+            M.echo_wait = 1; M.echo_until = deck_seconds(c) + 1.6 + dep;
+            set_x(side(M.inc) * 0.82f + 0.5f * 0.18f);
+        } else if (deck_seconds(c) < M.echo_until) set_x(side(M.inc) * 0.82f + 0.5f * 0.18f);
+        else finish_mix(c, i);
+        return;
+    }
+    if (M.tr == TR_FILTER) {
+        double span = e - M.start; if (span < beat) span = beat;
+        float f = (float)((p - M.start) / span); if (f < 0) f = 0; if (f > 1) f = 1;
+        if (p < e + 4 * M.bar) {
+            if (M.energy_drop) {
+                int slot = fx_slot_for(c->id, 0);
+                if (slot >= 0 && p < e) fx_set(c, slot, FX_HPF, f * 0.72f * dep);
+                else if (slot >= 0) fx_release_slot(c, slot, 1);
+            } else {
+                int slot = fx_slot_for(i->id, 1);
+                if (slot >= 0 && p < e) fx_set(i, slot, FX_LPF, (1.f - f) * 0.78f * dep);
+                else if (slot >= 0) fx_release_slot(i, slot, 1);
+            }
+            if (p < e) set_x(side(M.cur) + (0.5f - side(M.cur)) * f);
+            else set_x(0.5f + (side(M.inc) - 0.5f) * (float)((p - e) / (4 * M.bar)));
+            if (p >= e - M.bar) { c->eq[2] = 0; i->eq[2] = 0.5f; M.killed[M.cur] = 1; M.killed[M.inc] = 0; }
+        } else finish_mix(c, i);
+        return;
+    }
+    if (M.tr == TR_GLITCH) {
+        double g0 = e - 4 * beat;
+        if (p < g0) {
+            double f = (p - M.start) / (g0 - M.start); if (f < 0) f = 0; if (f > 1) f = 1;
+            set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * (float)f * 0.7f);
+        } else if (p < e + 2 * M.bar) {
+            if (!M.did_glitch && !Gl.on && g_set.glitch_amount > 0 && (on_beat(c) || p > g0 + beat)) {
+                glitch_start(c, M.gk, 0, 4); M.did_glitch = 1;
+            }
+            if (Gl.on) glitch_tick(c);
+            float f = (float)((p - g0) / (4 * beat + 2 * M.bar)); if (f < 0) f = 0; if (f > 1) f = 1;
+            set_x(side(M.cur) + (side(M.inc) - side(M.cur)) * (0.7f + 0.3f * f));
+        } else { glitch_stop(1); finish_mix(c, i); }
+        return;
+    }
+    finish_mix(c, i);
+}
+
+static int deck_mid_mix(int k) {
+    if (g_set.automix == AM_OFF) return 0;
+    if (g_set.automix == AM_SOLO) return M.st == ST_RIDING;
+    int cpu = g_set.automix == AM_VS_A ? 0 : 1;
+    if (k != cpu) return 0;
+    return M.st == ST_RIDING || M.st == ST_OUT || M.st == ST_WAITING;
+}
+static int deck_tempo_busy(int k) {
+    if (k < 0 || k > 1) return 1;
+    if (deck_mid_mix(k)) return 1;
+    if (Gl.on && Gl.deck == k) return 1;
+    return 0;
+}
+static void apply_tempo_percent(Deck *d, double percent, int absolute) {
+    double t = absolute ? percent / 100.0 : d->tempo + percent / 100.0;
+    if (t > d->range) t = d->range; if (t < -d->range) t = -d->range;
+    if (d->sync) { engine_lock(); d->sync = 0; d->pll = 1; engine_unlock(); }
+    d->tempo = t;
+    Tq.touch[d->id] = now_seconds(); Tq.hold_until[d->id] = Tq.touch[d->id] + 8;
+    od2_log("remote tempo: deck %c %+.2f%%", 'A' + d->id, t * 100);
+    ui_toast("TEMPO %c %+0.1f%%", 'A' + d->id, t * 100);
+}
+void automix_tempo_command(int deck, double percent, int absolute) {
+    if (deck < 0 || deck > 1) return;
+    if (deck_tempo_busy(deck)) {
+        if (absolute) { Tq.abs_on[deck] = 1; Tq.abs_pct[deck] = percent; Tq.nudge_on[deck] = 0; }
+        else { Tq.nudge_on[deck] = 1; Tq.nudge_pct[deck] = percent; }
+        od2_log("remote tempo: deck %c deferred (mid-mix)", 'A' + deck);
+        return;
+    }
+    apply_tempo_percent(&g_eng.deck[deck], percent, absolute);
+}
+static void flush_tempo(void) {
+    for (int k = 0; k < 2; k++) {
+        if (deck_tempo_busy(k)) continue;
+        if (Tq.abs_on[k]) { Tq.abs_on[k] = 0; apply_tempo_percent(&g_eng.deck[k], Tq.abs_pct[k], 1); }
+        else if (Tq.nudge_on[k]) { Tq.nudge_on[k] = 0; apply_tempo_percent(&g_eng.deck[k], Tq.nudge_pct[k], 0); }
+    }
+}
+int automix_parse_tempo(const char *line, int *deck, int *absolute, double *pct) {
+    char b[200]; snprintf(b, sizeof b, "%s", line ? line : "");
+    for (char *p = b; *p; p++) if (*p == '\t') *p = ' ';
+    char cmd[32], side[8], num[32];
+    if (sscanf(b, " %31s %7s %31s", cmd, side, num) != 3) return 0;
+    for (char *p = cmd; *p; p++) *p = (char)tolower((unsigned char)*p);
+    int abs = 0;
+    if (!strcmp(cmd, "tempo")) abs = 1;
+    else if (!strcmp(cmd, "tempo_nudge")) abs = 0;
+    else return 0;
+    char sd = (char)toupper((unsigned char)side[0]);
+    if (sd != 'A' && sd != 'B') return 0;
+    *deck = sd == 'B'; *absolute = abs; *pct = atof(num);
+    return 1;
+}
+static double drift_tempo(double eff, double track_bpm, double target, double range, double tempo, double dt) {
+    if (target < 60 || track_bpm <= 0 || eff <= 0 || dt <= 0) return tempo;
+    double goal = target;
+    while (goal > eff * 1.414 && goal > 40) goal *= 0.5;
+    while (goal * 1.414 < eff) goal *= 2;
+    double err = goal - eff;
+    if (fabs(err) < 0.05) return tempo;
+    double step = eff * 0.0004 * dt;
+    if (step > fabs(err)) step = fabs(err);
+    if (err < 0) step = -step;
+    double t = (eff + step) / track_bpm - 1.0;
+    if (t > range) t = range; if (t < -range) t = -range;
+    return t;
+}
+static int tempo_leader(void) {
+    if (g_set.automix == AM_OFF || g_set.automix_target_bpm < 60) return -1;
+    if (M.st == ST_RIDING || M.st == ST_OUT || M.st == ST_WAITING || M.st == ST_HOLD) return -1;
+    if (g_set.automix == AM_SOLO) {
+        if (M.st == ST_LOADING || M.st == ST_ARMED) return M.cur;
+        int a = playing(&g_eng.deck[0]), b = playing(&g_eng.deck[1]);
+        if (a && !b) return 0; if (b && !a) return 1;
+        return -1;
+    }
+    int cpu = g_set.automix == AM_VS_A ? 0 : 1;
+    if (M.st == ST_ON && playing(&g_eng.deck[cpu]) && !g_eng.deck[cpu].sync) return cpu;
+    return -1;
+}
+static void drift_leader(double dt) {
+    int k = tempo_leader(); if (k < 0) return;
+    Deck *d = &g_eng.deck[k];
+    if (!d->track || d->sync || M.brake_on[k] || d->track->bpm <= 0) return;
+    if (now_seconds() < Tq.hold_until[k]) return;
+    double t = drift_tempo(deck_bpm(d), d->track->bpm, g_set.automix_target_bpm, d->range, d->tempo, dt);
+    if (t == d->tempo) return;
+    d->tempo = t;
+    static double logged;
+    if (now_seconds() - logged > 5) { logged = now_seconds();
+        od2_log("automix tempo: deck %c drifting toward %d (now %.1f)", 'A' + k, g_set.automix_target_bpm, deck_bpm(d)); }
+}
+const char *automix_transition_name(void) {
+    if (!expressive()) return "classic";
+    if (M.st == ST_ARMED || M.st == ST_RIDING || M.st == ST_OUT) return TR_NAME[M.tr < NTR ? M.tr : 0];
+    return "none";
+}
+const char *automix_glitch_name(void) { return Gl.on && Gl.kind >= 0 && Gl.kind < NGL ? GL_NAME[Gl.kind] : "off"; }
+
+static int self_fail;
+static void self_check(int cond, const char *msg) { if (!cond) { od2_log("amselftest: FAIL %s", msg); self_fail = 1; } }
+void automix_selftest(void) {
+    self_fail = 0;
+    PickIn z = { 0.02, 1, 1, -1, -1, 0, 100, 1 };
+    self_check(pick_style(&z) == TR_BLEND, "intensity 0");
+    z.intensity = 80; z.glitch = 0;
+    self_check(pick_style(&z) != TR_GLITCH, "glitch 0");
+    z.glitch = 100; z.energy = 1; z.fit = 0; z.rel = 0.05;
+    self_check(pick_style(&z) == TR_GLITCH, "glitch on a break");
+    self_check(clamp_glitch_beats(1, 40) == 8 && clamp_glitch_beats(0, 40) == 16, "glitch length cap");
+    int deck = 0, abs = 0; double pct = 0;
+    self_check(automix_parse_tempo("tempo A 4.5", &deck, &abs, &pct) == 1 && deck == 0 && abs && fabs(pct - 4.5) < 1e-6, "tempo A");
+    self_check(automix_parse_tempo("tempo_nudge B -0.5", &deck, &abs, &pct) == 1 && deck == 1 && !abs && fabs(pct + 0.5) < 1e-6, "tempo_nudge");
+    self_check(automix_parse_tempo("genius\ton", &deck, &abs, &pct) == 0, "genius line stayed a set command");
+    self_check(automix_parse_tempo("add\tNight\t/music/a.wav\tNight", &deck, &abs, &pct) == 0, "add line stayed a set command");
+    g_eng.deck[0].range = 0.16; g_eng.deck[0].tempo = 0; g_eng.deck[0].sync = 0;
+    g_set.automix = AM_OFF; M.st = ST_IDLE; Gl.on = 0;
+    automix_tempo_command(0, 40, 1);
+    self_check(fabs(g_eng.deck[0].tempo - 0.16) < 1e-6, "clamp");
+    g_set.automix = AM_SOLO; M.mode = AM_SOLO; M.st = ST_RIDING;
+    automix_tempo_command(0, 5, 1);
+    self_check(Tq.abs_on[0] == 1 && fabs(g_eng.deck[0].tempo - 0.16) < 1e-6, "deferred during mix");
+    M.st = ST_IDLE; flush_tempo();
+    self_check(Tq.abs_on[0] == 0 && fabs(g_eng.deck[0].tempo - 0.05) < 1e-6, "applied after mix");
+    double moved = (drift_tempo(114.7, 120, 130, 0.16, 114.7 / 120.0 - 1, 1) + 1) * 120 - 114.7;
+    self_check(moved > 0.02 && moved < 0.12, "drift rate");
+    self_check(fabs(drift_tempo(100, 100, 128, 0.16, 0, 0)) < 1e-9, "no drift at dt 0");
+    g_set.automix = AM_OFF; M.st = ST_IDLE; M.mode = AM_OFF;
+    od2_log("amselftest: %s", self_fail ? "FAIL" : "PASS");
 }
 
 /* ---- AUTOMIX (both decks) ------------------------------------------------ */
@@ -391,14 +994,24 @@ static void solo(const char *cache) {
         Shape sc, si;
         if (!shape_of(c->track, &sc) || !shape_of(i->track, &si)) return;
         if (!plan(c, &sc, &si)) { toast_once("AUTOMIX: too late to mix this one in"); return; }
-        cue_incoming(i, &si);
+        if (expressive()) {
+            place_hotcues(c, &sc); place_hotcues(i, &si);
+            M.energy_drop = exit_is_soft(&sc);
+            align_plan(&sc, deck_seconds(c));
+            choose_style(c, i);
+            cue_incoming_ex(i, &si);
+            ui_toast("AUTOMIX: %s  %s in at %d:%02d", TR_NAME[M.tr], i->track->title, (int)M.start / 60, (int)M.start % 60);
+        } else {
+            cue_incoming(i, &si);
+            ui_toast("AUTOMIX: %s in at %d:%02d", i->track->title, (int)M.start / 60, (int)M.start % 60);
+        }
         i->volume = 1; i->eq[0] = i->eq[1] = 0.5f; i->eq[2] = 0; M.killed[M.inc] = 1;
         set_x(side(M.cur));
-        ui_toast("AUTOMIX: %s in at %d:%02d", i->track->title, (int)M.start / 60, (int)M.start % 60);
         go(ST_ARMED);
         return;
     }
-    if (x_touched() || c->loop_on) { go(ST_HOLD); ui_toast("AUTOMIX: you have it"); return; }
+    if (expressive()) accent_service(c);
+    if (x_touched() || loop_user(c) || (expressive() && perf_user(c))) { go(ST_HOLD); ui_toast("AUTOMIX: you have it"); return; }
     double p = deck_seconds(c), beat = M.bar / 4;
     if (M.st == ST_ARMED) {
         if (playing(i)) { go(ST_HOLD); return; }       /* you started it yourself */
@@ -410,7 +1023,8 @@ static void solo(const char *cache) {
         return;
     }
     if (M.st == ST_RIDING) {
-        if (!playing(i) || i->loop_on) { go(ST_HOLD); return; }
+        if (!playing(i) || loop_user(i) || (expressive() && perf_user(i))) { go(ST_HOLD); return; }
+        if (expressive() && M.tr != TR_BLEND) { ride_styled(c, i); return; }
         double e = M.exit_at;
         if (p < e - M.bar) {
             double f = (p - M.start) / (e - M.bar - M.start); if (f < 0) f = 0;
@@ -460,7 +1074,13 @@ static void vs(int cpu, const char *cache) {
             Shape sh, sm;
             if (!shape_of(h->track, &sh) || !shape_of(me->track, &sm)) return;
             if (!plan(h, &sh, &sm)) return;
-            cue_incoming(me, &sm);
+            if (expressive()) {
+                place_hotcues(me, &sm);
+                M.energy_drop = exit_is_soft(&sh);
+                align_plan(&sh, deck_seconds(h));
+                choose_style(h, me);
+                cue_incoming_ex(me, &sm);
+            } else cue_incoming(me, &sm);
             set_v(me, 0); me->eq[0] = me->eq[1] = 0.5f; me->eq[2] = 0;
             ui_toast("VS COMPUTER: deck %c comes in at %d:%02d of your track", 'A' + cpu, (int)M.start / 60, (int)M.start % 60);
             go(ST_ARMED);
@@ -471,7 +1091,8 @@ static void vs(int cpu, const char *cache) {
         else if (p >= M.start) go(ST_LOADING);          /* you jumped: plan again */
         return;
     }
-    if (!playing(me) || v_touched(me) || me->loop_on != (M.st == ST_WAITING)) { go(ST_HOLD); return; }
+    if (expressive() && M.st == ST_ON) accent_service(me);
+    if (!playing(me) || v_touched(me) || loop_user(me) || (expressive() && perf_user(me))) { go(ST_HOLD); return; }
     if (M.st == ST_RIDING) {                           /* my fader up to the exit, then my bass */
         double p = deck_seconds(h), e = M.exit_at;
         if (!playing(h)) p = e;                        /* you left: I am in */
@@ -494,6 +1115,7 @@ static void vs(int cpu, const char *cache) {
     }
     if (M.st == ST_WAITING && playing(h) && h->sync) {  /* you are in and synced: I leave from the loop */
         if (me->loop_on) deck_loop_toggle(me);
+        M.loop_want[me->id] = 0;
         M.out_at = deck_seconds(me); go(ST_OUT);
         return;
     }
@@ -511,12 +1133,22 @@ static void vs(int cpu, const char *cache) {
 int automix_multiplayer(void) { return layout_single_multiplayer() || g_set.sharing == 3; }
 
 void automix_tick(const char *cache_dir) {
+    static int booted; if (!booted) { M.last_tr = M.prev_tr = -1; booted = 1; }
+    static double last_tick;
+    double now = now_seconds(), dt = now - last_tick;
+    if (!(dt > 0 && dt < 0.5)) dt = 0.016;
+    last_tick = now;
+    fx_dry_pending();
+    flush_tempo();
     int mode = g_set.automix;
-    if (mode != M.mode) {                              /* switching modes: give back any bass it pulled */
+    if (mode != M.mode) {                              /* switching modes: dry what automix owns; bass only when staying on */
+        int last_tr = M.last_tr, prev_tr = M.prev_tr;
+        release_performance(1);
         if (mode != AM_OFF)                            /* switching off leaves the mix exactly as it is */
             for (int k = 0; k < 2; k++) if (M.killed[k] && g_eng.deck[k].eq[2] < 0.5f) g_eng.deck[k].eq[2] = 0.5f;
-        memset(&M, 0, sizeof M); M.mode = mode;
+        memset(&M, 0, sizeof M); M.mode = mode; M.last_tr = last_tr; M.prev_tr = prev_tr;
     }
+    if (mode != AM_OFF) drift_leader(dt);
     if (mode == AM_OFF) return;
     if (mode == AM_SOLO) {
         if (automix_multiplayer()) { toast_once("AUTOMIX is off in multiplayer -- use VS COMPUTER"); return; }

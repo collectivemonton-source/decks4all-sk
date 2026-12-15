@@ -295,6 +295,7 @@ typedef struct Deck {
     double  pos;                  /* frames */
     int     playing;
     double  tempo;                /* pitch fraction, e.g. 0.025 = +2.5 % */
+    float   brake;                /* 0 off. automix tape-stop multiplies rate only; sync still follows tempo */
     double  range;                /* 0.08, 0.16, 0.50 */
     int     keylock;
 
@@ -519,6 +520,12 @@ int         sets_next(const char *after, const char *not2, char *out, size_t n);
 void    automix_toggle(void);                       /* mixer button, START+SELECT, F5, MIDI note 96: AUTOMIX on / off */
 int     automix_on(void);                           /* the AUTOMIX mode is on (VS COMPUTER is not) */
 const char *automix_pick_why(void);                /* GENIUS_V1: why the last GENIUS pick ("" none) */
+const char *automix_transition_name(void);
+const char *automix_glitch_name(void);
+void        automix_tempo_command(int deck, double percent, int absolute);
+int         automix_parse_tempo(const char *line, int *deck, int *absolute, double *percent);
+void        automix_selftest(void);
+void        automix_force_style(int tr);           /* test hook, -1 = picker */
 
 /* ---- library (library.c) ----------------------------------------------- */
 typedef struct {
@@ -713,6 +720,10 @@ typedef struct {
     int   reanalyse;              /* the BPM range changed: re-analyse when Settings closes */
     int   fx_lock[2][2];          /* [deck][0 up, 1 down] stick FX locked (stick + SELECT) */
     float fx_lock_val[2][2];      /* the locked amounts, 0..1 */
+    float fx_stick[2];            /* stick / MIDI FX target this frame, -1..1 */
+    float jog_user[2];            /* jog from the stick, before an automix scratch */
+    int   am_fx[2][2];            /* automix owns this FX slot */
+    float am_fx_amt[2][2];
     float zoom;                   /* seconds visible in the deck waveforms */
     char  toast[160];
     Uint32 toast_until;
@@ -799,6 +810,10 @@ typedef struct {
     int dual_view;         /* reserved for the detailed dual-display submenu */
     int automix;           /* automix.c: 0 off, 1 automix, 2 VS computer on deck A, 3 on deck B (not saved: starts off) */
     int automix_pick;      /* GENIUS_V1: AUTOMIX picks the next track 0 in order (set / folder), 1 GENIUS (tempo, key, energy) */
+    int automix_style;     /* 0 classic (default), 1 expressive. Absent in settings.conf stays classic */
+    int automix_intensity; /* 0..100, expressive move depth. Classic ignores it */
+    int glitch_amount;     /* 0..100, expressive glitch layer. 0 = none (default) */
+    int automix_target_bpm;/* 0 off. Between mixes, drift the leader toward this BPM; GENIUS picks against it */
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
@@ -910,6 +925,10 @@ enum {
     SET_BPM_RANGE,                     /* the folder on screen (folder_range) */
     SET_AUTOMIX,                       /* automix.c: OFF, AUTOMIX, VS COMPUTER A / B (not saved) */
     SET_AUTOMIX_PICK,                  /* GENIUS_V1: IN ORDER / GENIUS */
+    SET_AUTOMIX_STYLE,
+    SET_AUTOMIX_INTENSITY,
+    SET_GLITCH,
+    SET_AUTOMIX_BPM,
     NSETTINGS
 };
 /* stems and layout submenu rows (settings.c) */
