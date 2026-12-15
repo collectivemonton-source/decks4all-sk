@@ -17,6 +17,7 @@
  * command is one more IS("name") line there. See docs/ARCHITECTURE.md. */
 #define _GNU_SOURCE
 #include "od2.h"
+#include "fxhost.h"   /* FXHOST_V1 */
 #ifdef OD2_DRAWCOUNT
 #include "../test/drawcount.h"
 DrawCount g_drawcount;                          /* make drawcount: see test/drawcount.h */
@@ -73,7 +74,9 @@ static const char *envs(const char *k, const char *d) { const char *v = getenv(k
 
 static char g_music[1024], g_data[1024], g_cache[1024];
 static int  g_pending_cue[2];
-static int  g_quit;
+static int  g_quit;                 /* SK_ESC_FIX_V3 */
+static double g_esc_t = -10;
+#define QUIT(why) do { od2_log("quit: %s", why); g_quit = 1; } while (0)
 static int  g_editor_hot_pending[B_COUNT], g_editor_hot_deleted[B_COUNT], g_editor_hot_slot[B_COUNT];
 
 /* ---- pad ----------------------------------------------------------------- */
@@ -85,6 +88,7 @@ const char *BNAME[B_COUNT] = { "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELE
 static int    g_map[64];
 static int    g_held[B_COUNT];
 static Uint32 g_down_at[B_COUNT], g_repeat_at[B_COUNT];
+static int    g_swallow[B_COUNT];                     /* QUITASK_V1: a press the quit card ate; its release does nothing */
 static int    g_axis[4];
 static double g_last_input;              /* idle throttling: last button / stick activity */
 static double g_start;
@@ -180,6 +184,533 @@ void remote_grid_open(int row) {
     editor_open(g_lib.e[row].path,g_cache);
 }
 
+/* ---- remote control (MCP DJ) ---------------------------------------------------
+ * Every 0.5 s: if $DATA/remote_load_A.txt or _B.txt exists, its first line is a
+ * file path to load on that deck (only while the deck is paused); the file is
+ * removed. Every 1 s the deck state is written to $DATA/remote_state.json so
+ * a controller can read what is loaded, playing and its BPM. */
+static void remote_load_one(int k) {
+    char f[1100]; snprintf(f, sizeof f, "%s/remote_load_%c.txt", g_data, 'A' + k);
+    FILE *fp = fopen(f, "r");
+    if (!fp) return;
+    char path[1024] = ""; if (!fgets(path, sizeof path, fp)) path[0] = 0;
+    fclose(fp); remove(f);
+    size_t n = strlen(path); while (n && (path[n-1] == '\n' || path[n-1] == '\r' || path[n-1] == ' ')) path[--n] = 0;
+    if (!path[0]) return;
+    Deck *d = &g_eng.deck[k];
+    if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
+    FILE *chk = fopen(path, "rb");
+    if (!chk) { ui_toast("remote: file not found"); return; }
+    fclose(chk);
+    deck_load(d, track_load(path, g_eng.rate, g_cache, 1));
+    g_pending_cue[k] = 1;
+    ui_toast("DECK %c: remote load", 'A' + k);
+}
+/* SK_REMOTE_SEARCH_V5: $DATA/remote_search.txt = a search text from the MCP */
+static void sk_send_query(void);
+static void remote_search(void) {
+    char f[1100]; snprintf(f, sizeof f, "%s/remote_search.txt", g_data);
+    FILE *fp = fopen(f, "r");
+    if (!fp) return;
+    char q[sizeof g_sk.q]; if (!fgets(q, sizeof q, fp)) q[0] = 0;
+    fclose(fp); remove(f);
+    size_t n = strlen(q); while (n && (q[n-1] == '\n' || q[n-1] == '\r')) q[--n] = 0;
+    for (char *c = q; *c; c++) if (*c == '\t') *c = ' ';
+    snprintf(g_sk.q, sizeof g_sk.q, "%s", q);
+    g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1;
+    sk_send_query();
+    ui_toast("Claude: %s", q[0] ? q : "your music");
+    od2_log("sk: remote search seq %d: %s", g_sk.sent_seq, q);
+}
+/* HOTCUE_V1: $DATA/remote_hot_A.txt / _B.txt, one command a line:
+ *   set N SECONDS | clear N | press N | clearall | loopbar BEATS | loopoff */
+static void remote_hot_one(int k) {
+    char f[1100]; snprintf(f, sizeof f, "%s/remote_hot_%c.txt", g_data, 'A' + k);
+    FILE *fp = fopen(f, "r");
+    if (!fp) return;
+    Deck *d = &g_eng.deck[k];
+    char line[160];
+    while (fgets(line, sizeof line, fp)) {
+        int n; double s; float b;
+        if (sscanf(line, " set %d %lf", &n, &s) == 2) deck_hot_set(d, n, s);
+        else if (sscanf(line, " clear %d", &n) == 1) deck_hot_set(d, n, -1);
+        else if (sscanf(line, " press %d", &n) == 1) deck_hot_press(d, n);
+        else if (!strncmp(line, "clearall", 8)) deck_hot_clear_all(d);
+        else if (sscanf(line, " loopbar %f", &b) == 1) { if (d->loop_on || d->loop_arm) deck_loop_bar(d, b); deck_loop_bar(d, b); }
+        else if (!strncmp(line, "loopoff", 7)) { if (d->loop_on || d->loop_arm) deck_loop_bar(d, 0); }
+    }
+    fclose(fp); remove(f);
+}
+/* FXHOST_V1: $DATA/remote_fx.txt, one command a line, slot A, B or M (master):
+ *   freeze A 4      arm the freeze: fires on the next downbeat, loops the last 4 beats (1 2 4 8)
+ *   unfreeze A      release (6 ms glide)
+ *   mix A 0.7       freeze wet level 0..1
+ *   bypass M 1      bypass the slot's CLAP plugin (0 = on)                          */
+static void remote_fx(void) {
+    char f[1100]; snprintf(f, sizeof f, "%s/remote_fx.txt", g_data);
+    FILE *fp = fopen(f, "r");
+    if (!fp) return;
+    char line[160], c; int b; float m;
+    while (fgets(line, sizeof line, fp)) {
+        if (sscanf(line, " freeze %c %d", &c, &b) == 2) fxhost_freeze(fxhost_slot(c), 1, b);
+        else if (sscanf(line, " freeze %c", &c) == 1) fxhost_freeze(fxhost_slot(c), 1, 4);
+        else if (sscanf(line, " unfreeze %c", &c) == 1) fxhost_freeze(fxhost_slot(c), 0, 4);
+        else if (sscanf(line, " mix %c %f", &c, &m) == 2) fxhost_freeze_mix(fxhost_slot(c), m);
+        else if (sscanf(line, " bypass %c %d", &c, &b) == 2) fxhost_clap_bypass(fxhost_slot(c), b);
+    }
+    fclose(fp); remove(f);
+}
+static void json_str(FILE *f, const char *s) {
+    fputc('"', f);
+    for (; s && *s; s++) { if (*s == '"' || *s == '\\') fputc('\\', f); if ((unsigned char)*s >= 0x20) fputc(*s, f); }
+    fputc('"', f);
+}
+/* SETS_V1: $DATA/remote_set.txt from the MCP, one command a line:
+ *   add<TAB>set name<TAB>path[<TAB>title]   (makes the set when it is new)
+ *   active<TAB>set name    rename<TAB>old<TAB>new    new<TAB>set name
+ *   genius<TAB>on|off   (GENIUS_V1: how AUTOMIX picks the next track) */
+static void remote_set(void) {
+    char f[1100]; snprintf(f, sizeof f, "%s/remote_set.txt", g_data);
+    FILE *fp = fopen(f, "r");
+    if (!fp) return;
+    char line[2400]; int n = 0;
+    while (fgets(line, sizeof line, fp)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *a = line, *b = strchr(a, '\t'); if (!b) continue; *b++ = 0;
+        char *c = strchr(b, '\t'); if (c) *c++ = 0;
+        char *d = c ? strchr(c, '\t') : NULL; if (d) *d++ = 0;
+        int i = sets_find(b);
+        if (!strcmp(a, "add") && c && *c) {
+            FILE *chk = fopen(c, "rb"); if (!chk) continue; fclose(chk);
+            if (i < 0) i = sets_create(b);
+            if (i >= 0 && sets_add(i, c, d && *d ? d : (strrchr(c, '/') ? strrchr(c, '/') + 1 : strrchr(c, '\\') ? strrchr(c, '\\') + 1 : c))) n++;
+        } else if (!strcmp(a, "active")) { if (i < 0) i = sets_create(b); if (i >= 0) { sets_set_active(i); ui_toast("SET ACTIVE: %s", sets_name(i)); } }
+        else if (!strcmp(a, "new")) { if (i < 0 && sets_create(b) >= 0) ui_toast("NEW SET: %s", b); }
+        else if (!strcmp(a, "rename") && c && i >= 0) sets_rename(i, c);
+        else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
+    }
+    fclose(fp); remove(f);
+    if (n) ui_toast("SET: %d track%s added", n, n == 1 ? "" : "s");
+}
+static void remote_poll(void) {
+    static double last_load, last_state;
+    double now = now_seconds();
+    if (now - last_load >= 0.5) { last_load = now; remote_load_one(0); remote_load_one(1); remote_search(); remote_hot_one(0); remote_hot_one(1); remote_fx(); remote_set(); }
+    if (now - last_state < 1.0) return;
+    last_state = now;
+    char f[1100], tmp[1110]; snprintf(f, sizeof f, "%s/remote_state.json", g_data); snprintf(tmp, sizeof tmp, "%s.tmp", f);
+    FILE *fp = fopen(tmp, "w"); if (!fp) return;
+    fprintf(fp, "{\"xfade\":%.3f,\"automix\":%d,\"automix_state\":\"%s\",\"genius\":%d,\"genius_why\":", g_eng.xfade, g_set.automix, automix_state(), g_set.automix_pick);
+    json_str(fp, automix_pick_why()); fputs(",\"decks\":[", fp);   /* GENIUS_V1 */
+    for (int k = 0; k < 2; k++) {
+        Deck *d = &g_eng.deck[k]; Track *t = d->track;
+        double rate = t && t->rate ? t->rate : (g_eng.rate ? g_eng.rate : 48000);
+        int an = t ? atomic_load(&t->analysed) : 0;
+        fprintf(fp, "%s{\"deck\":\"%c\",\"loaded\":%d,\"playing\":%d,\"title\":", k ? "," : "", 'A' + k, t != NULL, d->playing);
+        json_str(fp, t ? t->title : ""); fputs(",\"path\":", fp); json_str(fp, t ? t->path : "");
+        fprintf(fp, ",\"pos_s\":%.2f,\"len_s\":%.2f,\"bpm\":%.2f,\"tempo\":%.4f,\"volume\":%.3f",
+                d->pos / rate, t && t->total_frames ? t->total_frames / rate : 0.0,
+                an && t ? t->bpm * (1.0 + d->tempo) : 0.0, d->tempo, d->volume);
+        fprintf(fp, ",\"hot\":[%.3f,%.3f,%.3f,%.3f],\"loop\":%d,\"loop_start_s\":%.3f,\"loop_end_s\":%.3f,\"first_beat\":%.4f,\"bpm0\":%.3f}",   /* HOTCUE_V1 */
+                deck_hot_seconds(d, 1), deck_hot_seconds(d, 2), deck_hot_seconds(d, 3), deck_hot_seconds(d, 4),
+                d->loop_on, d->loop_on ? d->loop_start / rate : -1.0, d->loop_on ? d->loop_end / rate : -1.0,
+                an && t ? t->first_beat : 0.0, an && t ? t->bpm : 0.0);
+    }
+    fprintf(fp, "],\"fx\":{\"freeze\":[%d,%d,%d],\"freeze_beats\":[%d,%d,%d],\"clap\":[",     /* FXHOST_V1 */
+            fxhost_freeze_state(FXS_A), fxhost_freeze_state(FXS_B), fxhost_freeze_state(FXS_M),
+            fxhost_freeze_beats(FXS_A), fxhost_freeze_beats(FXS_B), fxhost_freeze_beats(FXS_M));
+    for (int sl = 0; sl < FXS_N; sl++) { if (sl) fputc(',', fp); json_str(fp, fxhost_clap_name(sl)); }
+    fputs("]},\"set\":", fp);                                 /* SETS_V1 */
+    json_str(fp, sets_active() >= 0 ? sets_name(sets_active()) : "");
+    fprintf(fp, ",\"set_tracks\":%d,\"sets\":[", sets_active() >= 0 ? sets_tracks(sets_active()) : 0);
+    for (int i = 0; i < sets_count(); i++) { if (i) fputc(',', fp); json_str(fp, sets_name(i)); }
+    fprintf(fp, "],\"select_mode\":\"%s\"}\n", mapping_mode_name(g_ui.sel_mode));
+    if (fclose(fp) == 0) plat_replace_file(tmp, f); else remove(tmp);
+}
+
+
+/* ---- Soulseek panel (decks4all-1080, SOULSEEK_PANEL_1080) -------------------
+ * The app never talks to the network. It writes $DATA/sk_query.txt
+ * ("seq<TAB>text"; empty text = your music) and appends "user<TAB>file<TAB>size"
+ * lines to $DATA/sk_get.txt. tools/sk_bridge.py runs the slskd search and
+ * downloads and keeps $DATA/sk_results.tsv up to date:
+ *   #<TAB>seq<TAB>status text
+ *   kind<TAB>state<TAB>pct<TAB>size<TAB>kbps<TAB>user<TAB>file<TAB>local<TAB>name<TAB>folder */
+SkState g_sk = { .open = 1 };
+static void sk_send_query(void) {
+    char f[1100], tmp[1110]; snprintf(f, sizeof f, "%s/sk_query.txt", g_data); snprintf(tmp, sizeof tmp, "%s.tmp", f);
+    FILE *fp = fopen(tmp, "w"); if (!fp) return;
+    if (!g_sk.seq) g_sk.seq = (int)(time(NULL) % 1000000) * 100;   /* new run, new numbers */
+    g_sk.sent_seq = ++g_sk.seq; fprintf(fp, "%d\t%s\n", g_sk.seq, g_sk.q);
+    if (fclose(fp) == 0) plat_replace_file(tmp, f); else remove(tmp);
+    g_sk.typed = 0; g_sk.sel = 0; g_sk.scroll = 0; g_sk.n = 0; g_sk.got = 0; g_sk.force = 1;
+    snprintf(g_sk.status, sizeof g_sk.status, "%s", g_sk.q[0] ? "Searching..." : "Your music");
+}
+static char *sk_field(char **p) {
+    char *s = *p, *t = strchr(s, '\t');
+    if (t) { *t = 0; *p = t + 1; } else { size_t n = strcspn(s, "\r\n"); s[n] = 0; *p = s + n; }
+    return s;
+}
+static Uint32 g_sk_lreq_at;                         /* SK_SELFSTART_V1: when the last login request went out */
+static void sk_read(void) {
+    static double last; double now = now_seconds();
+    if (now - last < 0.4 && !g_sk.force) return;   /* SK_LAUNCHER_V2 */
+    last = now; g_sk.force = 0;
+    char f[1100];
+    snprintf(f, sizeof f, "%s/sk_account.txt", g_data);      /* SK_LOGIN_V1 state<TAB>user<TAB>message */
+    { FILE *fa = fopen(f, "r"); char ln[512];
+      if (fa && fgets(ln, sizeof ln, fa)) { char *p = ln, st[16], us[64], ms[160];
+          snprintf(st, sizeof st, "%s", sk_field(&p)); snprintf(us, sizeof us, "%s", sk_field(&p));
+          snprintf(ms, sizeof ms, "%s", sk_field(&p));
+          if (!g_sk.lseq || atoi(sk_field(&p)) == g_sk.lseq) {   /* not the answer to an older request */
+              snprintf(g_sk.astate, sizeof g_sk.astate, "%s", st); snprintf(g_sk.auser, sizeof g_sk.auser, "%s", us);
+              snprintf(g_sk.amsg, sizeof g_sk.amsg, "%s", ms); } }
+      else if (!fa) { g_sk.astate[0] = 0; g_sk.auser[0] = 0; snprintf(g_sk.amsg, sizeof g_sk.amsg, "The Soulseek helper is not running"); }
+      if (fa) fclose(fa); }
+    if (g_sk_lreq_at && SDL_GetTicks() - g_sk_lreq_at > 15000
+        && (!strcmp(g_sk.astate, "starting") || !strcmp(g_sk.astate, "connecting"))) {   /* SK_SELFSTART_V1: no answer */
+        struct stat sa; snprintf(f, sizeof f, "%s/sk_bridge.alive", g_data);
+        if (stat(f, &sa) != 0 || difftime(time(NULL), sa.st_mtime) > 10) {
+            snprintf(g_sk.astate, sizeof g_sk.astate, "error");
+            snprintf(g_sk.amsg, sizeof g_sk.amsg, "The Soulseek helper did not answer: press Connect to start it again");
+            g_sk_lreq_at = 0;
+        }
+    }
+    snprintf(f, sizeof f, "%s/sk_results.tsv", g_data);
+    FILE *fp = fopen(f, "r"); if (!fp) return;
+    static char line[4096]; int n = 0, ok = 0, nl = 0, nc = 0;
+    while (fgets(line, sizeof line, fp)) {
+        char *p = line;
+        if (line[0] == '#') {
+            sk_field(&p); int seq = atoi(sk_field(&p));
+            if (seq != g_sk.sent_seq) break;           /* results of an older search */
+            ok = 1; snprintf(g_sk.status, sizeof g_sk.status, "%s", sk_field(&p)); continue;
+        }
+        if (!ok) break;
+        if (n >= SK_MAX) continue;
+        SkItem *e = &g_sk.e[n], o = *e;
+        e->kind = *sk_field(&p); e->state = atoi(sk_field(&p)); e->pct = atoi(sk_field(&p));
+        e->size = atoll(sk_field(&p)); e->kbps = atoi(sk_field(&p));
+        snprintf(e->user, sizeof e->user, "%s", sk_field(&p)); snprintf(e->file, sizeof e->file, "%s", sk_field(&p));
+        snprintf(e->local, sizeof e->local, "%s", sk_field(&p)); snprintf(e->name, sizeof e->name, "%s", sk_field(&p));
+        snprintf(e->folder, sizeof e->folder, "%s", sk_field(&p));
+        /* a get pressed since the bridge last wrote: keep showing it as queued */
+        if (o.state == SK_QUEUED && e->state == SK_CLOUD && !strcmp(o.user, e->user) && !strcmp(o.file, e->file)) e->state = SK_QUEUED;
+        int here = e->state == SK_LOCAL; here ? nl++ : nc++;
+        if ((g_sk.filter == 1 && !here) || (g_sk.filter == 2 && here)) continue;
+        n++;
+    }
+    fclose(fp);
+    if (!ok) return;
+    g_sk.n = n; g_sk.nl = nl; g_sk.nc = nc; g_sk.got = 1;
+    if (g_sk.sel >= n) g_sk.sel = n - 1;
+    if (g_sk.sel < 0) g_sk.sel = 0;
+}
+static void sk_act(int k) {
+    if (g_sk.n == 0) return;
+    SkItem *e = &g_sk.e[g_sk.sel];
+    if (e->state == SK_LOCAL && e->local[0]) {
+        Deck *d = &g_eng.deck[k];
+        if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
+        FILE *chk = fopen(e->local, "rb");
+        if (!chk) { ui_toast("File not found"); return; }
+        fclose(chk);
+        deck_load(d, track_load(e->local, g_eng.rate, g_cache, 1));
+        g_pending_cue[k] = 1;
+        g_ui.browser = 0;
+        ui_toast("DECK %c: %s", 'A' + k, e->name);
+        return;
+    }
+    if (e->kind != 'C') return;
+    if (e->state == SK_QUEUED || e->state == SK_GETTING) { ui_toast("Downloading: %d %%", e->pct); return; }
+    char f[1100]; snprintf(f, sizeof f, "%s/sk_get.txt", g_data);
+    FILE *fp = fopen(f, "a"); if (!fp) { ui_toast("Cannot write %s", f); return; }
+    fprintf(fp, "%s\t%s\t%lld\n", e->user, e->file, e->size); fclose(fp);
+    e->state = SK_QUEUED; e->pct = 0;
+    ui_toast("Downloading: %s", e->name);
+}
+static void sk_filter(int f) { g_sk.filter = f % 3; g_sk.sel = 0; g_sk.scroll = 0; g_sk.force = 1; sk_read(); }
+/* SK_OSK_V4 on-screen keyboard */
+const char *const SK_KEYS[SK_KROWS - 1][SK_KCOLS] = {
+    { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+    { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" },
+    { "a", "s", "d", "f", "g", "h", "j", "k", "l", "\xC3\xB1" },
+    { "z", "x", "c", "v", "b", "n", "m", "-", "'", "." } };
+int sk_xbox(void) { return g_gc != NULL; }
+/* SK_LOGIN_V1 shifted keys for the account screen (names and passwords need capitals and symbols) */
+const char *const SK_KEYS_UP[SK_KROWS - 1][SK_KCOLS] = {
+    { "!", "@", "#", "$", "%", "&", "*", "(", ")", "_" },
+    { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" },
+    { "A", "S", "D", "F", "G", "H", "J", "K", "L", "\xC3\x91" },
+    { "Z", "X", "C", "V", "B", "N", "M", "+", "?", "," } };
+int g_sk_shift;
+static char *sk_kb_buf(size_t *cap) {                /* the text the keys type into */
+    if (g_sk.login && g_sk.lf == 0) { *cap = sizeof g_sk.luser; return g_sk.luser; }
+    if (g_sk.login && g_sk.lf == 1) { *cap = sizeof g_sk.lpass; return g_sk.lpass; }
+    *cap = sizeof g_sk.q; return g_sk.q;
+}
+static void sk_kb_add(const char *t) {
+    size_t cap; char *q = sk_kb_buf(&cap);
+    if (g_sk.login && g_sk.lf > 1) return;
+    size_t n = strlen(q), a = strlen(t);
+    if (n + a < cap) { memcpy(q + n, t, a + 1); if (!g_sk.login) g_sk.typed = 1; }
+}
+static void sk_kb_del(void) {
+    size_t cap; char *q = sk_kb_buf(&cap); size_t n = strlen(q);
+    if (g_sk.login && g_sk.lf > 1) return;
+    if (n) { n--; while (n && ((unsigned char)q[n] & 0xC0) == 0x80) n--; q[n] = 0; if (!g_sk.login) g_sk.typed = 1; }
+}
+static void sk_kb_open(void) { g_sk.kb = 1; if (g_sk.kr < 0 || g_sk.kr >= SK_KROWS) g_sk.kr = 1; }
+
+/* ---- SK_LOGIN_V1 Soulseek account -----------------------------------------
+ * Connect saves the user name and password with plat_cred_save (Windows:
+ * Credential Manager, target SK_CRED_TARGET; elsewhere DATA/sk_login.cred,
+ * mode 0600), wipes the typed password and writes "seq<TAB>connect" to
+ * DATA/sk_login.txt. Log out deletes the saved login and writes "seq<TAB>logout".
+ * tools/sk_bridge.py reads the saved login itself, starts slskd with it and
+ * reports back in DATA/sk_account.txt: state<TAB>user<TAB>message<TAB>request seq, state one of
+ * none, starting, connecting, online, error, external. No password ever goes
+ * into a file the app writes, a log or the command line. */
+static void sk_cred_file(char *f, size_t n) { snprintf(f, n, "%s/sk_login.cred", g_data); }
+static void sk_wipe(char *p, size_t n) { volatile char *v = p; while (n--) *v++ = 0; }
+static void sk_login_req(const char *what) {
+    char f[1100], tmp[1110]; snprintf(f, sizeof f, "%s/sk_login.txt", g_data); snprintf(tmp, sizeof tmp, "%s.tmp", f);
+    FILE *fp = fopen(tmp, "w"); if (!fp) return;
+    if (!g_sk.lseq) g_sk.lseq = (int)(time(NULL) % 1000000) * 100;
+    fprintf(fp, "%d\t%s\n", ++g_sk.lseq, what);
+    g_sk_lreq_at = SDL_GetTicks();                    /* SK_SELFSTART_V1 */
+    if (fclose(fp) == 0) plat_replace_file(tmp, f); else remove(tmp);
+    g_sk.force = 1;
+}
+static void sk_login_open(void) {
+    g_sk.login = 1; g_sk.kb = 0; g_sk_shift = 0;
+    if (!g_sk.luser[0]) {
+        char cf[1100]; sk_cred_file(cf, sizeof cf);
+        if (!plat_cred_load(SK_CRED_TARGET, cf, g_sk.luser, sizeof g_sk.luser, NULL, 0))
+            snprintf(g_sk.luser, sizeof g_sk.luser, "%s", g_sk.auser);
+    }
+    g_sk.lf = g_sk.luser[0] ? 1 : 0;
+}
+static void sk_login_close(void) { g_sk.login = 0; g_sk.kb = 0; sk_wipe(g_sk.lpass, sizeof g_sk.lpass); }
+/* ---- SK_SELFSTART_V1 the app starts its Soulseek helper itself --------------------
+ * So decks4all works on anyone's computer with nothing to start by hand. The helper is
+ * tools/sk_bridge.py with its own slskd, shipped in a "soulseek" folder next to the app:
+ *   soulseek/sk_bridge.py, soulseek/slskd/slskd(.exe), soulseek/python/pythonw.exe (Windows)
+ * (from a source tree, tools/sk_bridge.py two folders up is used too). With no bundled
+ * Python it uses pythonw / python3 from PATH. Two optional one-line files in DATA:
+ *   sk_slskd_exe.txt  another slskd program to run with the app's login
+ *   sk_keyfile.txt    the API key file of an slskd the user already runs: the helper then
+ *                     uses that slskd and the app's account screen shows "external".
+ * Nothing is started while a helper wrote DATA/sk_bridge.alive in the last 5 s. */
+static int sk_exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
+static int sk_line(const char *name, char *out, size_t n) {
+    char f[1100]; snprintf(f, sizeof f, "%s/%s", g_data, name); out[0] = 0;
+    FILE *fp = fopen(f, "r"); if (!fp) return 0;
+    if (!fgets(out, (int)n, fp)) out[0] = 0;
+    fclose(fp); out[strcspn(out, "\r\n")] = 0;
+    return out[0] && sk_exists(out);
+}
+static void sk_helper_err(const char *msg) {
+    snprintf(g_sk.astate, sizeof g_sk.astate, "error"); snprintf(g_sk.amsg, sizeof g_sk.amsg, "%s", msg);
+    od2_log("sk: %s", msg);
+}
+static void sk_bridge_ensure(void) {
+    static Uint32 last; Uint32 now = SDL_GetTicks();
+    if (getenv("OD2_TEST") && !getenv("OD2_SK_SPAWN")) return;
+    if (last && now - last < 20000) return;
+    char f[1100]; struct stat st; snprintf(f, sizeof f, "%s/sk_bridge.alive", g_data);
+    if (stat(f, &st) == 0 && difftime(time(NULL), st.st_mtime) < 5) return;   /* one is running */
+    last = now;
+    char *b = SDL_GetBasePath(); char base[1024]; snprintf(base, sizeof base, "%s", b ? b : "./"); if (b) SDL_free(b);
+#if defined(_WIN32)
+    const char *EXE = ".exe";
+    static const char *PYS[] = { "pythonw", "pyw", "python" };
+#else
+    const char *EXE = "";
+    static const char *PYS[] = { "python3", "python", "python3" };
+#endif
+    static const char *DIRS[] = { "soulseek", "../../soulseek", "../soulseek" };
+    static const char *TOOLS[] = { "tools/sk_bridge.py", "../../tools/sk_bridge.py", "../tools/sk_bridge.py" };
+    char hd[1100] = "", script[1200] = "", py[1200] = "", sl[1200] = "", key[1100] = "", t[1200];
+    for (int i = 0; i < 3 && !script[0]; i++) {
+        snprintf(t, sizeof t, "%s%s/sk_bridge.py", base, DIRS[i]);
+        if (sk_exists(t)) { snprintf(script, sizeof script, "%s", t); snprintf(hd, sizeof hd, "%s%s", base, DIRS[i]); }
+    }
+    for (int i = 0; i < 3 && !script[0]; i++) { snprintf(t, sizeof t, "%s%s", base, TOOLS[i]); if (sk_exists(t)) snprintf(script, sizeof script, "%s", t); }
+    for (int i = 0; i < 3 && !hd[0]; i++) { snprintf(t, sizeof t, "%s%s/slskd/slskd%s", base, DIRS[i], EXE); if (sk_exists(t)) snprintf(hd, sizeof hd, "%s%s", base, DIRS[i]); }
+    if (!script[0]) { sk_helper_err("Soulseek helper missing: put the soulseek folder next to decks4all"); return; }
+    if (!sk_line("sk_keyfile.txt", key, sizeof key)) {
+        key[0] = 0;
+        if (!sk_line("sk_slskd_exe.txt", sl, sizeof sl)) {
+            sl[0] = 0;
+            if (hd[0]) { snprintf(t, sizeof t, "%s/slskd/slskd%s", hd, EXE); if (sk_exists(t)) snprintf(sl, sizeof sl, "%s", t); }
+        }
+        if (!sl[0]) { sk_helper_err("Soulseek helper missing: soulseek/slskd was not found"); return; }
+    }
+    char dl[1100]; snprintf(dl, sizeof dl, "%s/Soulseek", g_music); plat_mkdir(dl);
+#if defined(_WIN32)
+    if (hd[0]) { snprintf(t, sizeof t, "%s/python/pythonw.exe", hd); if (sk_exists(t)) snprintf(py, sizeof py, "%s", t); }
+#else
+    if (hd[0]) { snprintf(t, sizeof t, "%s/python/bin/python3", hd); if (sk_exists(t)) snprintf(py, sizeof py, "%s", t); }
+#endif
+    const char *argv[16];
+    for (int k = py[0] ? -1 : 0; k < 3; k++) {
+        int a = 0; argv[a++] = k < 0 ? py : PYS[k];
+        argv[a++] = script; argv[a++] = "--data"; argv[a++] = g_data; argv[a++] = "--music"; argv[a++] = g_music;
+        argv[a++] = "--downloads"; argv[a++] = dl;
+        if (key[0]) { argv[a++] = "--keyfile"; argv[a++] = key; } else { argv[a++] = "--slskd"; argv[a++] = sl; }
+        argv[a] = NULL;
+        if (plat_spawn(argv)) { od2_log("sk: started the Soulseek helper with %s (%s)", argv[0], key[0] ? "the user's own slskd" : "its own slskd"); return; }
+    }
+    sk_helper_err("Could not start the Soulseek helper (Python not found)");
+}
+static void sk_login_connect(void) {
+    char cf[1100]; sk_cred_file(cf, sizeof cf);
+    if (!g_sk.luser[0]) { snprintf(g_sk.amsg, sizeof g_sk.amsg, "Type your Soulseek user name"); g_sk.lf = 0; return; }
+    if (!g_sk.lpass[0]) {                              /* nothing typed: reconnect with the saved login, if it is this user */
+        char su[64] = "";
+        if (!plat_cred_load(SK_CRED_TARGET, cf, su, sizeof su, NULL, 0) || strcmp(su, g_sk.luser)) {
+            snprintf(g_sk.amsg, sizeof g_sk.amsg, "Type your password"); g_sk.lf = 1; return; }
+    } else {
+        int ok = plat_cred_save(SK_CRED_TARGET, cf, g_sk.luser, g_sk.lpass);
+        sk_wipe(g_sk.lpass, sizeof g_sk.lpass);
+        if (!ok) { snprintf(g_sk.amsg, sizeof g_sk.amsg, "Could not save the login on this computer"); return; }
+    }
+    sk_login_req("connect");
+    sk_bridge_ensure();                                /* SK_SELFSTART_V1 */
+    if (!strcmp(g_sk.astate, "error")) return;         /* the helper could not start: say why */
+    snprintf(g_sk.astate, sizeof g_sk.astate, "starting"); snprintf(g_sk.amsg, sizeof g_sk.amsg, "Connecting to Soulseek...");
+    od2_log("sk: login requested for the saved account");
+}
+static void sk_login_logout(void) {
+    char cf[1100]; sk_cred_file(cf, sizeof cf);
+    sk_wipe(g_sk.lpass, sizeof g_sk.lpass);
+    int ok = plat_cred_del(SK_CRED_TARGET, cf);
+    sk_login_req("logout");
+    snprintf(g_sk.astate, sizeof g_sk.astate, "none");
+    snprintf(g_sk.amsg, sizeof g_sk.amsg, ok ? "Logged out. The saved login was removed." : "Logged out, but the saved login could not be removed");
+    od2_log("sk: logout");
+}
+static void sk_login_do(int f) {                       /* act on focus f */
+    if (f <= 1) { g_sk.lf = f; sk_kb_open(); }
+    else if (f == 2) sk_login_connect();
+    else if (f == 3) sk_login_logout();
+    else sk_login_close();
+}
+static void sk_kb_key(int r, int c) {                /* what the key at r, c does */
+    if (r < SK_KROWS - 1) sk_kb_add(g_sk.login && g_sk_shift ? SK_KEYS_UP[r][c] : SK_KEYS[r][c]);
+    else if (c <= 3) { if (g_sk.login) g_sk_shift = !g_sk_shift; else sk_kb_add(" "); }   /* account screen: SHIFT */
+    else if (c <= 6) sk_kb_del();
+    else if (g_sk.login) { g_sk.kb = 0; g_sk.lf = g_sk.lf == 0 ? 1 : 2; }                  /* NEXT */
+    else { sk_send_query(); g_sk.kb = 0; }
+}
+static void sk_kb_press(int b) {
+    int last = g_sk.kr == SK_KROWS - 1;
+    switch (b) {
+    case B_UP:    g_sk.kr = (g_sk.kr + SK_KROWS - 1) % SK_KROWS; break;
+    case B_DOWN:  g_sk.kr = (g_sk.kr + 1) % SK_KROWS; break;
+    case B_LEFT: case B_RIGHT: {
+        int d = b == B_RIGHT ? 1 : -1;
+        if (last) { static const int G[3] = { 1, 5, 8 }; int g = g_sk.kc <= 3 ? 0 : g_sk.kc <= 6 ? 1 : 2; g_sk.kc = G[(g + d + 3) % 3]; }
+        else g_sk.kc = (g_sk.kc + d + SK_KCOLS) % SK_KCOLS;
+        break; }
+    case B_B:     sk_kb_key(g_sk.kr, g_sk.kc); break;      /* bottom button: type */
+    case B_A:     sk_kb_del(); break;                      /* right: delete */
+    case B_Y:     sk_kb_add(" "); break;                   /* left: space */
+    case B_X:     g_sk.kb = 0; break;                      /* top: close, keep the text */
+    case B_START: if (g_sk.login) { g_sk.kb = 0; sk_login_connect(); } else { sk_send_query(); g_sk.kb = 0; } break;     /* search */
+    case B_L1:    sk_kb_del(); break;
+    case B_R1:    sk_kb_add(" "); break;
+    }
+}
+static void sk_login_press(int b) {
+    switch (b) {
+    case B_UP:    g_sk.lf = g_sk.lf >= 2 ? 1 : 0; break;
+    case B_DOWN:  g_sk.lf = g_sk.lf < 2 ? g_sk.lf + 1 : g_sk.lf; break;
+    case B_LEFT:  if (g_sk.lf > 2) g_sk.lf--; break;
+    case B_RIGHT: if (g_sk.lf >= 2 && g_sk.lf < 4) g_sk.lf++; break;
+    case B_B:     sk_login_do(g_sk.lf); break;         /* bottom button: type / press */
+    case B_START: sk_login_connect(); break;
+    case B_X: case B_L3: sk_login_close(); break;
+    }
+}
+static void sets_open_screen(void);                 /* SETS_V1 */
+static void sets_add_path(const char *path, const char *title);
+static void sets_cycle(int dir);
+static void sk_press(int b) {
+    if (g_sk.kb) { sk_kb_press(b); return; }
+    if (g_sk.login) { sk_login_press(b); return; }
+    if (g_held[B_SELECT]) {                            /* SETS_V1: SELECT combos in the launcher */
+        if (b == B_Y) {
+            if (g_sk.n && g_sk.e[g_sk.sel].state == SK_LOCAL && g_sk.e[g_sk.sel].local[0]) {
+                char nm[256]; const char *sn = g_sk.e[g_sk.sel].name; snprintf(nm, sizeof nm, "%s", sn); char *dot = strrchr(nm, '.'); if (dot && dot > nm) *dot = 0;
+                sets_add_path(g_sk.e[g_sk.sel].local, nm);
+            } else ui_toast("Only songs on this device go in a set -- download it first (Y)");
+        } else if (b == B_A || b == B_B) automix_toggle();   /* GENIUS_V1: B too -- the bottom button is "A" on Xbox-style pads (ROG Ally) */
+        else if (b == B_LEFT || b == B_RIGHT) sets_cycle(b == B_RIGHT ? 1 : -1);
+        return;
+    }
+    if (b == B_R3) { sets_open_screen(); return; }
+    switch (b) {
+    case B_LEFT:  sk_filter(g_sk.filter + 2); break;
+    case B_RIGHT: sk_filter(g_sk.filter + 1); break;
+    case B_UP:    g_sk.sel--; break;
+    case B_DOWN:  g_sk.sel++; break;
+    case B_L1:    g_sk.sel -= 8; break;
+    case B_R1:    g_sk.sel += 8; break;
+    case B_Y:     sk_act(0); break;
+    case B_B:     sk_act(1); break;
+    case B_X:     sk_kb_open(); break;                     /* top button: search keyboard */
+    case B_L2:    deck_play(&g_eng.deck[0]); break;
+    case B_A:     deck_play(&g_eng.deck[1]); break;
+    case B_L3:    g_sk.open = 0; break;
+    case B_START: g_ui.browser = 0; break;
+    case B_R2:    g_ui.settings = 1; break;
+    }
+    if (g_sk.sel >= g_sk.n) g_sk.sel = g_sk.n - 1;
+    if (g_sk.sel < 0) g_sk.sel = 0;
+}
+/* a tap or click: a row selects it; the selected row, or its A / B / cloud button, acts */
+static void sk_click(int x, int y) {
+    if (g_sk.kb) {                                   /* keyboard open: a key types, anywhere else closes it */
+        int kx = x - SK_KX0 - SK_KPAD, ky = y - SK_KY0 - SK_KPAD - SK_KTOP;
+        if (y >= SK_KY0 && y < SK_KY0 + SK_KPH && x >= SK_KX0 && x < SK_KX0 + SK_KPW) {
+            int c = kx / (SK_KW + SK_KG), r = ky / (SK_KH + SK_KG);
+            if (kx >= 0 && ky >= 0 && c < SK_KCOLS && r < SK_KROWS) { g_sk.kr = r; g_sk.kc = c; sk_kb_key(r, c); }
+            return;
+        }
+        if (y >= SK_HDR) { g_sk.kb = 0; return; }
+    }
+    if (g_sk.login) {                                /* SK_LOGIN_V1 account card */
+        int in = x >= SK_LX0 && x < SK_LX0 + SK_LCARD_W && y >= SK_LY0 && y < SK_LY0 + SK_LCARD_H;
+        if (!in) { sk_login_close(); return; }
+        for (int i = 0; i < 2; i++)
+            if (y >= SK_LFY(i) && y < SK_LFY(i) + SK_LFH) { sk_login_do(i); return; }
+        for (int i = 0; i < 3; i++)
+            if (y >= SK_LBY && y < SK_LBY + SK_LBH && x >= SK_LBX(i) && x < SK_LBX(i) + SK_LBW) { g_sk.lf = 2 + i; sk_login_do(2 + i); return; }
+        return;
+    }
+    if (y < SK_HDR && x >= SCREEN_W - SK_U(32) - SK_ACCT_W) { sk_login_open(); return; }
+    if (y < SK_HDR) { if (x > SCREEN_W * 0.27f && x < SCREEN_W - SK_U(32) - SK_ACCT_W) sk_kb_open(); else if (g_sk.typed) sk_send_query(); return; }
+    if (y >= SK_CHIPY && y < SK_CHIPY + SK_CHIPH) {
+        for (int c = 0; c < 3; c++) if (x >= g_chip_x0[c] && x < g_chip_x1[c]) { sk_filter(c); return; }
+        if (x >= g_sets_chip_x0 && x < g_sets_chip_x1) sets_open_screen();   /* SETS_V2 chip (its width follows its text) */
+        return;
+    }
+    if (y >= SCREEN_H - SK_BAR) return;
+    if (y < SK_TOP) return;
+    int i = g_sk.scroll + (y - SK_TOP) / SK_ROW;
+    if (i < 0 || i >= g_sk.n) return;
+    int rx = SCREEN_W - SK_U(28), was = g_sk.sel == i, bw = SK_BTN;
+    g_sk.sel = i;
+    SkItem *e = &g_sk.e[i];
+    if (e->state == SK_LOCAL) {
+        if (x >= rx - 2 * bw - SK_U(10) && x < rx - bw - SK_U(4)) sk_act(0);
+        else if (x >= rx - bw - SK_U(4)) sk_act(1);
+        else if (was) sk_act(0);
+    } else if (was || x >= rx - SK_U(80)) sk_act(0);
+}
+
 /* re-sort the folder, keeping the highlighted entry under the cursor */
 static void browser_sort(int mode) {
     char keep[1024] = "";
@@ -197,7 +728,166 @@ static void browser_resort_when_analysed(void) {
     was_done = done;
 }
 
+/* ---- SETS screen (SETS_V1) -----------------------------------------------
+ * Left: the sets.  Right: the selected set's tracks, in AUTOMIX order.
+ * Anyone can add tracks while the music plays (library SELECT+Y, or the MCP). */
+static const char *SET_PRESETS[] = { "TECNO", "HOUSE", "CUMBIA", "AFTER", "WARM UP", "PEAK TIME", "CIERRE",
+                                     "REGGAETON", "DISCO", "AFTERLIFE", "MELODIC", "SET" };
+#define NPRESETS ((int)(sizeof SET_PRESETS / sizeof SET_PRESETS[0]))
+static void sets_clamp(void) {
+    int n = sets_count();
+    if (g_ui.sets_sel >= n) g_ui.sets_sel = n - 1;
+    if (g_ui.sets_sel < 0) g_ui.sets_sel = 0;
+    int t = sets_tracks(g_ui.sets_sel);
+    if (g_ui.sets_tsel >= t) g_ui.sets_tsel = t - 1;
+    if (g_ui.sets_tsel < 0) g_ui.sets_tsel = 0;
+    if (!t && g_ui.sets_col == 1) g_ui.sets_col = 0;
+}
+/* SETS_V2: the rename card has its own on-screen keyboard, so any name can be typed with the pad */
+const char *const SET_KEYS[SK_KROWS - 1][SK_KCOLS] = {
+    { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+    { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P" },
+    { "A", "S", "D", "F", "G", "H", "J", "K", "L", "\xC3\x91" },
+    { "Z", "X", "C", "V", "B", "N", "M", "-", "&", "." } };
+static void sets_rename_start(void) {
+    g_ui.sets_ren = 1; g_ui.sets_preset = -1; g_ui.sets_kr = 1; g_ui.sets_kc = 0;
+    snprintf(g_ui.sets_rbuf, sizeof g_ui.sets_rbuf, "%s", sets_name(g_ui.sets_sel));
+}
+static void sets_ren_add(const char *t) {
+    size_t n = strlen(g_ui.sets_rbuf), a = strlen(t);
+    if (n + a < SET_NAME && n + a < sizeof g_ui.sets_rbuf) memcpy(g_ui.sets_rbuf + n, t, a + 1);
+    g_ui.sets_preset = -1;
+}
+static void sets_ren_del(void) {
+    size_t n = strlen(g_ui.sets_rbuf);
+    if (n) { n--; while (n && ((unsigned char)g_ui.sets_rbuf[n] & 0xC0) == 0x80) n--; g_ui.sets_rbuf[n] = 0; }
+}
+static void sets_ren_ok(void) {
+    int i = g_ui.sets_sel; char t[48]; const char *p = g_ui.sets_rbuf;
+    while (*p == ' ') p++;
+    snprintf(t, sizeof t, "%s", p); size_t n = strlen(t); while (n && t[n - 1] == ' ') t[--n] = 0;
+    if (!t[0]) { ui_toast("Type a name first"); return; }
+    sets_rename(i, t); g_ui.sets_ren = 0;
+    ui_toast("SET: %s", sets_name(i));
+}
+static void sets_ren_key(void) {                     /* the key under the cursor */
+    int r = g_ui.sets_kr, c = g_ui.sets_kc;
+    if (r < SK_KROWS - 1) sets_ren_add(SET_KEYS[r][c]);
+    else if (c <= 3) sets_ren_add(" ");
+    else if (c <= 6) sets_ren_del();
+    else sets_ren_ok();
+}
+static void sets_open_screen(void) {
+    g_ui.sets_open = 1; g_ui.browser = 0; g_ui.sets_ren = 0; g_ui.sets_confirm_until = 0;
+    if (sets_active() >= 0) g_ui.sets_sel = sets_active();
+    sets_clamp();
+}
+static void sets_load(int k) {
+    if (layout_single_deck()) k = 0;
+    const char *path = sets_path(g_ui.sets_sel, g_ui.sets_tsel);
+    if (!path[0]) return;
+    Deck *d = &g_eng.deck[k];
+    if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
+    FILE *chk = fopen(path, "rb"); if (!chk) { ui_toast("File not found -- moved or deleted?"); return; } fclose(chk);
+    deck_load(d, track_load(path, g_eng.rate, g_cache, 1));
+    g_pending_cue[k] = 1;
+    ui_toast("DECK %c: %s", 'A' + k, sets_title(g_ui.sets_sel, g_ui.sets_tsel));
+}
+static void sets_press(int b) {
+    int i = g_ui.sets_sel, n = sets_count();
+    if (g_ui.sets_ren) {                               /* SETS_V2 renaming: same keys as the search keyboard */
+        int last = g_ui.sets_kr == SK_KROWS - 1;
+        switch (b) {
+        case B_UP:   g_ui.sets_kr = (g_ui.sets_kr + SK_KROWS - 1) % SK_KROWS; break;
+        case B_DOWN: g_ui.sets_kr = (g_ui.sets_kr + 1) % SK_KROWS; break;
+        case B_LEFT: case B_RIGHT: {
+            int d = b == B_RIGHT ? 1 : -1;
+            if (last) { static const int G[3] = { 1, 5, 8 }; int g = g_ui.sets_kc <= 3 ? 0 : g_ui.sets_kc <= 6 ? 1 : 2; g_ui.sets_kc = G[(g + d + 3) % 3]; }
+            else g_ui.sets_kc = (g_ui.sets_kc + d + SK_KCOLS) % SK_KCOLS;
+            break; }
+        case B_B:     sets_ren_key(); break;           /* bottom button: type */
+        case B_A: case B_L1: sets_ren_del(); break;    /* right: delete */
+        case B_Y: case B_R1: sets_ren_add(" "); break; /* left: space */
+        case B_X:     g_ui.sets_ren = 0; break;        /* top: cancel */
+        case B_START: sets_ren_ok(); break;
+        case B_L2: case B_R2: {                        /* ready-made names */
+            int d = b == B_R2 ? 1 : -1;
+            g_ui.sets_preset = ((g_ui.sets_preset < 0 ? (d > 0 ? -1 : 0) : g_ui.sets_preset) + d + NPRESETS) % NPRESETS;
+            snprintf(g_ui.sets_rbuf, sizeof g_ui.sets_rbuf, "%s", SET_PRESETS[g_ui.sets_preset]);
+            break; }
+        }
+        return;
+    }
+    if (b == B_START || b == B_R3 || b == B_L3) { g_ui.sets_open = 0; return; }
+    if (g_held[B_SELECT] && b == B_A) { automix_toggle(); return; }
+    if (g_held[B_SELECT] && b == B_B) {                /* delete: press twice */
+        Uint32 now = SDL_GetTicks();
+        int confirm = g_ui.sets_confirm_until && now < g_ui.sets_confirm_until;
+        if (g_ui.sets_col == 1 && sets_tracks(i)) {
+            if (!confirm) { g_ui.sets_confirm_until = now + 2500; ui_toast("SELECT+B again to take this track out of %s", sets_name(i)); return; }
+            sets_remove(i, g_ui.sets_tsel); ui_toast("TRACK TAKEN OUT OF %s", sets_name(i));
+        } else if (n) {
+            if (!confirm) { g_ui.sets_confirm_until = now + 2500; ui_toast("SELECT+B again to delete the set %s (the songs stay)", sets_name(i)); return; }
+            char nm[SET_NAME]; snprintf(nm, sizeof nm, "%s", sets_name(i));
+            sets_delete(i); ui_toast("SET %s DELETED -- the songs are still in your folders", nm);
+        }
+        g_ui.sets_confirm_until = 0; sets_clamp(); return;
+    }
+    g_ui.sets_confirm_until = 0;
+    switch (b) {
+    case B_UP:   if (g_ui.sets_col) g_ui.sets_tsel--; else g_ui.sets_sel--, g_ui.sets_tsel = 0; break;
+    case B_DOWN: if (g_ui.sets_col) g_ui.sets_tsel++; else g_ui.sets_sel++, g_ui.sets_tsel = 0; break;
+    case B_LEFT: g_ui.sets_col = 0; break;
+    case B_RIGHT: if (sets_tracks(i)) g_ui.sets_col = 1; break;
+    case B_X:                                          /* a new set, named at once */
+        if (n >= SET_MAX) { ui_toast("%d sets is the most", SET_MAX); break; }
+        { char nm[SET_NAME]; snprintf(nm, sizeof nm, "SET %d", n + 1);
+          int k = sets_create(nm); if (k >= 0) { g_ui.sets_sel = k; g_ui.sets_col = 0; sets_rename_start(); } }
+        break;
+    case B_Y:
+        if (g_ui.sets_col) sets_load(0);
+        else if (n) sets_rename_start();
+        break;
+    case B_A:
+        if (g_ui.sets_col) { sets_load(1); break; }
+        if (n) { sets_set_active(i); ui_toast("ACTIVE SET: %s -- AUTOMIX plays it in order", sets_name(i)); }
+        break;
+    case B_B: if (g_ui.sets_col) sets_load(1); else g_ui.sets_open = 0; break;
+    case B_L1: if (g_ui.sets_col) g_ui.sets_tsel = sets_move(i, g_ui.sets_tsel, -1); else g_ui.sets_sel -= 5; break;
+    case B_R1: if (g_ui.sets_col) g_ui.sets_tsel = sets_move(i, g_ui.sets_tsel, +1); else g_ui.sets_sel += 5; break;
+    case B_L2: g_ui.sets_tsel -= 10; break;
+    case B_R2: g_ui.sets_tsel += 10; break;
+    }
+    sets_clamp();
+}
+/* the library: SELECT+Y adds the selected track to the active set */
+static void sets_add_path(const char *path, const char *title) {
+    int i = sets_active();
+    if (i < 0) { i = sets_count() ? 0 : sets_create("SET 1"); if (i >= 0) sets_set_active(i); }
+    if (i < 0) return;
+    if (sets_add(i, path, title)) ui_toast("ADDED TO %s  (%d)", sets_name(i), sets_tracks(i));
+    else ui_toast("ALREADY IN %s", sets_name(i));
+}
+static void sets_cycle(int dir) {
+    int n = sets_count(), a = sets_active();
+    if (!n) { ui_toast("No sets yet -- R3 opens SETS"); return; }
+    a = a < 0 ? 0 : (a + (dir > 0 ? 1 : n - 1)) % n;
+    sets_set_active(a); ui_toast("ACTIVE SET: %s  (%d tracks)", sets_name(a), sets_tracks(a));
+}
+static void sets_add_selected(void) {
+    if (g_lib.n <= 0 || g_lib.e[g_ui.sel].kind != LIB_TRACK) { ui_toast("Pick a track to add it to a set"); return; }
+    sets_add_path(g_lib.e[g_ui.sel].path, g_lib.e[g_ui.sel].title);
+}
+
 static void browser_press(int b) {
+    if (g_sk.open) { sk_press(b); return; }
+    if (b == B_R3) { sets_open_screen(); return; }   /* SETS_V1: library R3 -> SETS */
+    if (g_held[B_SELECT] && !remote_library_client()) {
+        if (b == B_Y) { sets_add_selected(); return; }
+        if (b == B_A || b == B_B) { automix_toggle(); return; }   /* GENIUS_V1: bottom button too (Xbox-style "A") */
+        if (b == B_LEFT || b == B_RIGHT) { sets_cycle(b == B_RIGHT ? 1 : -1); return; }
+    }
+    if (b == B_L3) { g_sk.open = 1; return; }     /* folders -> Soulseek panel */
     if (remote_library_client()) {
         int n=link_remote_library_count();
         if (b == B_START) g_ui.browser = 0;
@@ -576,14 +1266,47 @@ static void press(int b) {
     Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
     g_last_input = now_seconds();
     g_held[b] = 1; g_ui.pad_held[b] = 1; g_down_at[b] = g_repeat_at[b] = SDL_GetTicks();
+    if (g_ui.quit_ask && SDL_GetTicks() - g_ui.quit_ask > 6000) g_ui.quit_ask = 0;   /* QUITASK_V1: the card times out */
+    if (g_ui.quit_ask) {
+        /* the quit card is up: the bottom button (B_B, printed A on the Ally) or
+         * SELECT+START again quits; anything else closes the card and does nothing else */
+        if (b == B_SELECT) { g_ui.sel_used = 1; return; }
+        if (b == B_B || (b == B_START && g_held[B_SELECT])) {
+            g_ui.quit_ask = 0;
+            if (g_ui.settings) settings_save();
+            QUIT("SELECT+START, confirmed");
+            return;
+        }
+        g_ui.quit_ask = 0;
+        if (g_held[B_SELECT]) g_ui.sel_used = 1;
+        g_swallow[b] = 1; g_held[b] = 0; g_ui.pad_held[b] = 0;
+        ui_toast("Still here: decks4all keeps running");
+        return;
+    }
     if (b == B_START && !g_held[B_SELECT] && g_ui.settings && g_ui.sub == 1 && g_ui.map_wait) { g_start_map = 1; return; }
     if (b != B_START && b != B_SELECT) g_start_map = 0;
     /* Any companion button makes this a START-layer gesture, never a tap.
      * Set this before routing to editor, browser, mixer or deck handlers so
      * releasing START cannot accidentally dispatch its plain BROWSE action. */
     if (b != B_START && b != B_SELECT && g_held[B_START] && g_start_armed) g_start_used = 1;
-    if (b == B_SELECT) { if (!g_ui.settings && !g_ed.open && !g_ui.browser) select_gestures(); return; }
-    if (g_held[B_SELECT] && b == B_START) { if (g_ui.settings) settings_save(); g_quit = 1; return; }
+    if (b == B_SELECT && g_held[B_START] && g_start_armed && !g_ui.settings && !g_ed.open && !g_ui.browser) {
+        g_start_used = 1; automix_toggle(); return;   /* START + SELECT: AUTOMIX on / off */
+    }
+    if (b != B_SELECT && g_held[B_SELECT]) g_ui.sel_used = 1;   /* SELMODE_V1: SELECT was a modifier, not a tap */
+    if (b == B_SELECT) {
+        g_ui.sel_used = 0; g_ui.sel_down_at = SDL_GetTicks();
+        if (!g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+            int u0 = g_stick_used[0], u1 = g_stick_used[1];
+            select_gestures();
+            if (g_stick_used[0] != u0 || g_stick_used[1] != u1) g_ui.sel_used = 1;
+        }
+        return;
+    }
+    if (g_held[B_SELECT] && b == B_START) {          /* QUITASK_V1: ask first, A quits, B stays */
+        g_ui.quit_ask = SDL_GetTicks(); if (!g_ui.quit_ask) g_ui.quit_ask = 1;
+        od2_log("quit: asked (SELECT+START)");
+        return;
+    }
     if (g_ui.settings) { settings_press(b); return; }
     if (g_ed.open) {
         /* Grid Editor uses the same tap/hold START gesture as the deck. Do not
@@ -594,6 +1317,7 @@ static void press(int b) {
         }
         editor_press(b); return;
     }
+    if (g_ui.sets_open) { sets_press(b); return; }
     if (g_ui.browser) { browser_press(b); return; }
     if (g_ui.mixer_open && layout_single_deck() && !g_set.hide_mixer && b>=B_UP && !g_held[B_SELECT] && !g_held[B_START]) {
         int count=mixer_count();
@@ -608,13 +1332,15 @@ static void press(int b) {
     /* the deck screen: whatever the mapping says (the default is the original layout) */
     if (b == B_START && !g_held[B_SELECT]) { g_start_armed = 1; g_start_used = 0; return; }
     int layer = g_held[B_SELECT] ? LAYER_SELECT : g_held[B_START] && g_start_armed ? LAYER_START : LAYER_PLAIN;
-    mapping_pad_press(b, layer);
+    if (layer == LAYER_PLAIN && g_ui.sel_mode) mapping_mode_press(b, g_ui.sel_mode);   /* SELMODE_V1 */
+    else mapping_pad_press(b, layer);
     (void)A; (void)B;
 }
 
 static void release(int b) {
     g_last_input = now_seconds();
     g_held[b] = 0; g_ui.pad_held[b] = 0;
+    if (g_swallow[b]) { g_swallow[b] = 0; return; }   /* QUITASK_V1 */
     if (g_ed.open && b != B_START && g_editor_hot_pending[b]) {
         if (remote_library_client()) link_remote_command(
             SDL_GetTicks()-g_down_at[b]>=650 ? LINK_CMD_GRID_HOT_DELETE:LINK_CMD_GRID_HOT_SET,
@@ -645,6 +1371,16 @@ static void release(int b) {
         }
         return;
     }
+    if (b == B_SELECT && !g_ui.sel_used && g_ui.browser && g_sk.open && !g_sk.kb && !g_sk.login && !g_ui.settings && !g_ed.open
+        && SDL_GetTicks() - g_ui.sel_down_at < 500) sk_login_open();   /* SK_LOGIN_V1: a SELECT tap in the launcher */
+    if (b == B_SELECT && !g_ui.sel_used && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+        /* SELMODE_V1: SELECT alone, with no other button or stick: a tap steps the
+         * mode, half a second or more goes back to NORMAL */
+        if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
+            g_ui.sel_mode = (g_ui.sel_mode + 1) % 4;
+            ui_toast("MODE: %s%s", mapping_mode_name(g_ui.sel_mode), g_ui.sel_mode ? "   (hold SELECT: back to NORMAL)" : "");
+        } else if (g_ui.sel_mode) { g_ui.sel_mode = 0; ui_toast("MODE: NORMAL"); }
+    }
     mapping_pad_release(b);
 }
 
@@ -663,6 +1399,9 @@ static float reach_scale(int a, float v) {
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
+    if (g_held[B_SELECT]) {                            /* SELMODE_V1 */
+        for (int a = 0; a < 4; a++) if (fabsf(st[a]) > 0.3f) g_ui.sel_used = 1;   /* SELECT + stick: tempo / volume */
+    }
     if (st[0] != 0 || st[1] != 0 || st[2] != 0 || st[3] != 0) g_last_input = now_seconds();
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
@@ -797,6 +1536,51 @@ static void apply_pending_cues(void) {
     }
 }
 
+
+/* Soulseek panel keys (desktop): letters type the search, Enter searches (or
+ * loads / downloads the selected row when nothing new was typed), F1 / F2 deck
+ * A / B, Esc clears the search, Tab goes to the folders. 1 = handled. */
+static int sk_key(const SDL_Event *e) {
+    SDL_Keycode k = e->key.keysym.sym; int down = e->type == SDL_KEYDOWN;
+    int b = k == SDLK_UP ? B_UP : k == SDLK_DOWN ? B_DOWN : k == SDLK_PAGEUP ? B_L1 : k == SDLK_PAGEDOWN ? B_R1 : -1;
+    if (b >= 0) { if (down) press(b); else release(b); return 1; }
+    if (k == SDLK_F11 || k == SDLK_LSHIFT) return 0;
+    if (!down) return 1;
+    if (g_sk.login) {                                 /* SK_LOGIN_V1 account screen */
+        switch (k) {
+        case SDLK_BACKSPACE: sk_kb_del(); break;
+        case SDLK_TAB: g_sk.lf = (g_sk.lf + ((e->key.keysym.mod & KMOD_SHIFT) ? 4 : 1)) % 5; break;
+        case SDLK_RETURN: case SDLK_KP_ENTER:
+            if (g_sk.lf == 0) g_sk.lf = 1; else if (g_sk.lf == 1) sk_login_connect(); else sk_login_do(g_sk.lf);
+            g_sk.kb = 0; break;
+        case SDLK_ESCAPE: if (g_sk.kb) g_sk.kb = 0; else sk_login_close(); break;
+        case SDLK_LEFT: if (g_sk.lf > 2) g_sk.lf--; break;
+        case SDLK_RIGHT: if (g_sk.lf >= 2 && g_sk.lf < 4) g_sk.lf++; break;
+        case SDLK_F3: sk_login_close(); break;
+        }
+        return 1;
+    }
+    switch (k) {
+    case SDLK_F3: sk_login_open(); return 1;
+    case SDLK_BACKSPACE: {
+        size_t n = strlen(g_sk.q);
+        if (n) { n--; while (n && ((unsigned char)g_sk.q[n] & 0xC0) == 0x80) n--; g_sk.q[n] = 0; g_sk.typed = 1; }
+        return 1; }
+    case SDLK_RETURN: case SDLK_KP_ENTER:
+        if (g_sk.typed || g_sk.n == 0) sk_send_query(); else sk_act(0);
+        return 1;
+    case SDLK_ESCAPE:
+        if (g_sk.q[0]) { g_sk.q[0] = 0; sk_send_query(); } else g_ui.browser = 0;
+        return 1;
+    case SDLK_TAB: g_sk.open = 0; return 1;
+    case SDLK_LEFT:  if (!g_sk.q[0] || !g_sk.typed) sk_filter(g_sk.filter + 2); return 1;
+    case SDLK_RIGHT: if (!g_sk.q[0] || !g_sk.typed) sk_filter(g_sk.filter + 1); return 1;
+    case SDLK_F1:  sk_act(0); return 1;
+    case SDLK_F2:  sk_act(1); return 1;
+    }
+    return 1;                                       /* the text itself comes as SDL_TEXTINPUT */
+}
+
 /* Handheld (PortMaster): the launcher sets OD2_MUSIC and OD2_DATA.
  * Desktop: settings in the per-user app folder; music from the command line,
  * else OD2_MUSIC, else the last folder dropped on the window, else ~/Music. */
@@ -875,6 +1659,9 @@ void screen_pick(int w, int h) {
     if (w < 64 || h < 64) { w = 720; h = 720; }
     /* Keep the shared layout bounded on desktop and handheld alike. */
     double lh = h < 400 ? 480 : h < 600 ? 600 : (h > 900 ? 720 : h), lw = w * lh / h;   /* 480x320 -> 720x480 (compact) */
+    { const char *e = getenv("OD2_LAYOUT_H");        /* decks4all-1080: OD2_LAYOUT_H=1080 draws 1920x1080 1:1 (0 = automatic) */
+      int fh = e ? atoi(e) : 0;
+      if (fh >= 320 && fh <= 1200) { lh = fh; lw = w * lh / h; } }
     if (lw < 640) { lh = lh * 640 / lw; lw = 640; }
     if (lw > 1920) { lh = lh * 1920 / lw; lw = 1920; }
     if (lh > 1200) lh = 1200;
@@ -939,6 +1726,15 @@ static void run_cmd(const char *c) {
         else if (IS("filter")) { d->filter = (float)v; d->fx_amt[0] = v > 0 ? (float)v : 0; d->fx_amt[1] = v < 0 ? (float)-v : 0; }
         else if (IS("vol")) d->volume = (float)v;
         else if (IS("seek")) deck_seek_seconds(d, v);
+        else if (IS("hotv1")) deck_hot_press(d, (int)v);                  /* HOTCUE_V1 test */
+        else if (IS("hot1set")) deck_hot_set(d, 1, v);
+        else if (IS("hot2set")) deck_hot_set(d, 2, v);
+        else if (IS("hotclear")) deck_hot_clear_all(d);
+        else if (IS("loopbar")) deck_loop_bar(d, (float)v);
+        else if (IS("hotlog")) od2_log("hot %c: %.3f %.3f %.3f %.3f pos %.3f loop %d %.3f-%.3f", 'A' + d->id,
+                                       deck_hot_seconds(d, 1), deck_hot_seconds(d, 2), deck_hot_seconds(d, 3), deck_hot_seconds(d, 4),
+                                       d->track ? d->pos / d->track->rate : 0, d->loop_on,
+                                       d->track ? d->loop_start / d->track->rate : 0, d->track ? d->loop_end / d->track->rate : 0);
         else if (IS("jump")) deck_beat_jump(d, (int)v);
         else if (IS("loopx")) deck_loop_scale(d, (float)v);
         else if (IS("eqhi")) d->eq[0] = (float)v;
@@ -962,6 +1758,48 @@ static void run_cmd(const char *c) {
             deck_bpm(a),a->track?a->track->first_beat:0,a->loop_on,!!a->slipping,deck_seconds(a));
     }
     else if (IS("browser")) g_ui.browser = (int)v;
+    else if (IS("skq")) { snprintf(g_sk.q, sizeof g_sk.q, "%s", eq ? eq + 1 : ""); g_sk.open = 1; sk_send_query(); }
+    else if (IS("skwait")) {                       /* wait up to v s for the bridge */
+        for (int i = 0; i < (int)(v * 4); i++) { SDL_Delay(250); g_sk.force = 1; sk_read(); if (g_sk.got && strncmp(g_sk.status, "Search", 6)) break; }
+        od2_log("sk: %d shown, %d here, %d on soulseek | %s", g_sk.n, g_sk.nl, g_sk.nc, g_sk.status);
+        for (int i = 0; i < g_sk.n && i < 8; i++) od2_log("sk %d: %c state %d %s | %s", i, g_sk.e[i].kind, g_sk.e[i].state, g_sk.e[i].name, g_sk.e[i].user);
+    }
+    else if (IS("sksel")) g_sk.sel = (int)v;
+    else if (IS("skact")) { sk_act((int)v); od2_log("sk: act %d on %s -> state %d", (int)v, g_sk.n ? g_sk.e[g_sk.sel].name : "-", g_sk.n ? g_sk.e[g_sk.sel].state : -1); }
+    else if (IS("skfilter")) sk_filter((int)v);
+    else if (IS("rsearch")) remote_search();   /* SK_REMOTE_SEARCH_V5 test */
+    else if (IS("rhot")) { remote_hot_one(0); remote_hot_one(1); }   /* HOTCUE_V1 test */
+    else if (IS("rfx")) remote_fx();                                   /* FXHOST_V1 test */
+    else if (IS("fzlog")) od2_log("fx: freeze %d %d %d beats %d %d %d clap [%s] [%s] [%s]",
+        fxhost_freeze_state(FXS_A), fxhost_freeze_state(FXS_B), fxhost_freeze_state(FXS_M),
+        fxhost_freeze_beats(FXS_A), fxhost_freeze_beats(FXS_B), fxhost_freeze_beats(FXS_M),
+        fxhost_clap_name(FXS_A), fxhost_clap_name(FXS_B), fxhost_clap_name(FXS_M));
+    else if (IS("skkb")) { g_sk.kb = v >= 0; g_sk.kr = (int)v / 10; g_sk.kc = (int)v % 10; }   /* SK_OSK_V4 test: open on key r*10+c */
+    else if (IS("skpad")) { press((int)v); release((int)v); }
+    else if (IS("padd")) press((int)v);                                /* SETS_V1 / SELMODE_V1 tests */
+    else if (IS("padu")) release((int)v);
+    else if (IS("rset")) remote_set();
+    else if (IS("setslog")) {
+        od2_log("sets: n %d active %d [%s] open %d sel %d tsel %d col %d ren %d [%s] mode %s automix %d",
+                sets_count(), sets_active(), sets_name(sets_active()), g_ui.sets_open, g_ui.sets_sel, g_ui.sets_tsel,
+                g_ui.sets_col, g_ui.sets_ren, g_ui.sets_rbuf, mapping_mode_name(g_ui.sel_mode), g_set.automix);
+        for (int i = 0; i < sets_count(); i++) for (int j = 0; j < sets_tracks(i); j++) od2_log("sets:   %s #%d %s", sets_name(i), j + 1, sets_title(i, j));
+        for (int k = 0; k < 2; k++) od2_log("sets: deck %c %s playing %d loop %d hot1 %.2f eq %.2f/%.2f/%.2f kill %d%d%d", 'A' + k,
+                g_eng.deck[k].track ? g_eng.deck[k].track->title : "-", g_eng.deck[k].playing, g_eng.deck[k].loop_on,
+                deck_hot_seconds(&g_eng.deck[k], 1), g_eng.deck[k].eq[0], g_eng.deck[k].eq[1], g_eng.deck[k].eq[2],
+                g_eng.deck[k].eq_kill[0], g_eng.deck[k].eq_kill[1], g_eng.deck[k].eq_kill[2]);
+    }
+    else if (IS("sklogin")) { if (v) sk_login_open(); else sk_login_close(); }        /* SK_LOGIN_V1 tests */
+    else if (IS("sklf")) g_sk.lf = (int)v;
+    else if (IS("sksleep")) { SDL_Delay((Uint32)(v * 1000)); g_sk.force = 1; sk_read(); }
+    else if (IS("skacct")) {                      /* wait up to v s (real time) for a settled account state */
+        for (int i = 0; i < (int)(v * 4); i++) { SDL_Delay(250); g_sk.force = 1; sk_read();
+            if (g_sk.astate[0] && strcmp(g_sk.astate, "starting") && strcmp(g_sk.astate, "connecting")) break; }
+    }
+    else if (IS("sktype")) sk_kb_add(eq ? eq + 1 : "");
+    else if (IS("skclick")) sk_click((int)v / 10000, (int)v % 10000);
+    else if (IS("sklog")) od2_log("sk login: open %d focus %d kb %d user \"%s\" typed password chars %d | account %s \"%s\" %s",
+        g_sk.login, g_sk.lf, g_sk.kb, g_sk.luser, (int)strlen(g_sk.lpass), g_sk.astate, g_sk.auser, g_sk.amsg);
     else if (IS("select")) g_ui.select_held = (int)v;
     else if (IS("start")) g_ui.start_held = (int)v;
     else if (IS("zoom")) g_ui.zoom = (float)v;
@@ -974,7 +1812,8 @@ static void run_cmd(const char *c) {
     else if (IS("setsel")) g_ui.set_sel = (int)v;
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
     else if (IS("pq")) { g_set.play_quant = (int)v; g_eng.play_quant = (int)v; }
-    else if (IS("automix")) g_set.automix = (int)v & 3;                    /* automix.c test */
+    else if (IS("automix")) g_set.automix = (int)v & 3;
+    else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
     else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
         automix_state(), g_eng.deck[0].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[0]), g_eng.deck[0].volume, g_eng.deck[0].eq[2], g_eng.deck[0].sync,
         g_eng.deck[1].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[1]), g_eng.deck[1].volume, g_eng.deck[1].eq[2], g_eng.deck[1].sync, g_eng.xfade);
@@ -1136,6 +1975,7 @@ static int run_test(void) {
     if (getenv("OD2_BACKDROP")) g_set.backdrop = envi("OD2_BACKDROP", 0);
     ui_apply_look();
     mapping_load(g_data);
+    sets_init(g_data);                              /* SETS_V1 */
     library_setup();
     library_open(g_music, g_cache, g_eng.rate);
     if (envi("OD2_WAIT_LIBRARY", 0)) while (!atomic_load(&g_lib.done)) SDL_Delay(50);
@@ -1347,9 +2187,12 @@ int main(int argc, char **argv) {
 #endif
     load_settings();
     mapping_load(g_data);
+    sets_init(g_data);                              /* SETS_V1 */
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
     library_setup();
+    fxhost_load_clap(g_data);                      /* FXHOST_V1: $DATA/clap.conf, none = no plugins */
     library_open(g_music, g_cache, g_eng.rate);
+    sk_bridge_ensure();                             /* SK_SELFSTART_V1: Soulseek with nothing started by hand */
 
     int pw = 720, ph = 720;                         /* physical screen (handheld) / window (desktop) */
     SDL_DisplayMode dm;
@@ -1366,7 +2209,7 @@ int main(int argc, char **argv) {
     if (SCREEN_W != pw || SCREEN_H != ph || g_desktop) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     Uint32 wf = SDL_WINDOW_SHOWN | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
               | (g_desktop ? SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI : 0);
-    SDL_Window *win = SDL_CreateWindow("decks4all", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
+    SDL_Window *win = SDL_CreateWindow("decks4all versi\xC3\xB3n MONTON", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -1411,14 +2254,14 @@ int main(int argc, char **argv) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
-            case SDL_QUIT: g_quit = 1; break;
+            case SDL_QUIT: QUIT("window closed"); break;
             case SDL_WINDOWEVENT:
                 if (e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED && g_desktop && e.window.windowID==SDL_GetWindowID(win)) {
                     desktop_resize(win, r, e.window.data1, e.window.data2);
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {
                     if (secondary && e.window.windowID==SDL_GetWindowID(secondary)) {
                         g_set.dual=0; close_second(); settings_save();
-                    } else if (e.window.windowID==SDL_GetWindowID(win)) g_quit=1;
+                    } else if (e.window.windowID==SDL_GetWindowID(win)) QUIT("window closed");
                 }
                 break;
             case SDL_RENDER_TARGETS_RESET: case SDL_RENDER_DEVICE_RESET: ui_backdrop_lost(); break;
@@ -1505,7 +2348,21 @@ int main(int argc, char **argv) {
                 prev = v;
                 break;
             }
-            case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
+            case SDL_TEXTINPUT:
+                if (g_ui.sets_open && g_ui.sets_ren && !g_ui.settings && !g_ed.open) { sets_ren_add(e.text.text); break; }   /* SETS_V2 */
+                if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open) {
+                    if (g_sk.login) sk_kb_add(e.text.text);          /* SK_LOGIN_V1 into the focused field */
+                    else {
+                    size_t n = strlen(g_sk.q), a = strlen(e.text.text);
+                    if (n + a < sizeof g_sk.q) { memcpy(g_sk.q + n, e.text.text, a + 1); g_sk.typed = 1; }
+                    }
+                }
+                break;
+                        case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
+                if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open && e.button.button == SDL_BUTTON_LEFT) {   /* Soulseek panel */
+                    if (e.type == SDL_MOUSEBUTTONDOWN) sk_click(e.button.x, e.button.y);
+                    break;
+                }
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     int second=e.button.windowID==0xf0de || (secondary && e.button.windowID==SDL_GetWindowID(secondary));
                     ui_screen(second);
@@ -1574,7 +2431,22 @@ int main(int argc, char **argv) {
                 break;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
+                if (g_ui.sets_open && g_ui.sets_ren && !g_ui.settings && !g_ed.open) {   /* SETS_V2: typing a set name */
+                    if (e.type != SDL_KEYDOWN) break;
+                    SDL_Keycode k = e.key.keysym.sym;
+                    if (k == SDLK_BACKSPACE) sets_ren_del();
+                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) sets_ren_ok();
+                    else if (k == SDLK_ESCAPE) g_ui.sets_ren = 0;
+                    else if (!e.key.repeat && (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT))
+                        sets_press(k == SDLK_UP ? B_UP : k == SDLK_DOWN ? B_DOWN : k == SDLK_LEFT ? B_LEFT : B_RIGHT);
+                    break;                             /* letters come as SDL_TEXTINPUT */
+                }
+                if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open) {
+                    if (e.key.repeat && e.key.keysym.sym != SDLK_BACKSPACE) break;
+                    if (sk_key(&e)) break;
+                }
                 if (e.key.repeat) break;
+                if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_TAB && g_ui.browser && !g_ui.settings) { g_sk.open = 1; break; }
                 if (e.type == SDL_KEYDOWN) g_ui.kb_hints = 1;  /* hint bar: show keys */
                 int b = -1;
                 switch (e.key.keysym.sym) {
@@ -1586,7 +2458,17 @@ int main(int argc, char **argv) {
                 case SDLK_LEFT: b = B_LEFT; break; case SDLK_RIGHT: b = B_RIGHT; break;
                 case SDLK_RETURN: b = B_START; break; case SDLK_LSHIFT: b = B_SELECT; break;
                 case SDLK_z: b = B_L3; break; case SDLK_m: b = B_R3; break;
-                case SDLK_ESCAPE: g_quit = 1; break;
+                case SDLK_ESCAPE:                      /* key-down only; twice within 2 s */
+                    if (e.type != SDL_KEYDOWN) break;
+                    if (now_seconds() - g_esc_t < 2.0) QUIT("ESC twice");
+                    else { g_esc_t = now_seconds(); ui_toast("Press ESC again to quit"); }
+                    break;
+                case SDLK_F6:                          /* SETS_V1: the SETS screen */
+                    if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) { if (g_ui.sets_open) g_ui.sets_open = 0; else sets_open_screen(); }
+                    break;
+                case SDLK_F5:                          /* AUTOMIX on / off */
+                    if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) automix_toggle();
+                    break;
                 case SDLK_F11:                         /* desktop: fullscreen on / off */
                     if (g_desktop && e.type == SDL_KEYDOWN)
                         SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -1607,6 +2489,8 @@ int main(int argc, char **argv) {
         gain_persist();
         browser_resort_when_analysed();
         if (mapping_midi_poll() > 0) g_last_input = now_seconds();
+        remote_poll();
+        if (g_ui.browser && g_sk.open) { if (!g_sk.sent_seq) sk_send_query(); sk_read(); }
         apply_pending_cues();
         editor_poll();
         automix_tick(g_cache);

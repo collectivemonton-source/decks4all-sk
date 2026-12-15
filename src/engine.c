@@ -30,6 +30,8 @@
  * files; an optimisation must give a byte-identical file.
  */
 #include "od2.h"
+#include "plat.h"
+#include "fxhost.h"   /* FXHOST_V1 */
 #include <math.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -929,6 +931,7 @@ void engine_render(float *out, int frames) {
             double bpm = deck_bpm(d);
             fx_process(&d->fx[0], g_eng.fx_type[k][0], d->fx_amt[0], db, n, bpm, ph0, g_eng.rate);
             fx_process(&d->fx[1], g_eng.fx_type[k][1], d->fx_amt[1], db, n, bpm, ph0, g_eng.rate);
+            fxhost_process(k, db, n, bpm, ph0);            /* FXHOST_V1: freeze + CLAP insert */
             hpf_run(d, db, n, g_eng.rate);
             /* headphone cue: after the FX, before the channel fader */
             float pt = g_eng.pfl[k] ? 1.f : 0.f, pg = g_eng.pfl_g[k];
@@ -1000,6 +1003,11 @@ void engine_render(float *out, int frames) {
         }
         if (suppress_local) { memset(o, 0, sizeof(float) * 2 * n); memset(q, 0, sizeof(float) * 2 * n); }
         master_stage(o, n, !suppress_local && (g_eng.deck[0].playing || g_eng.deck[1].playing));
+        if (!suppress_local) {   /* FXHOST_V1: master insert, on the grid of the deck the crossfader favours */
+            int lk = (na * g_eng.deck[0].volume >= nb * g_eng.deck[1].volume) ? 0 : 1;
+            if (!g_eng.deck[lk].playing && g_eng.deck[!lk].playing) lk = !lk;
+            fxhost_process(FXS_M, o, n, deck_bpm(&g_eng.deck[lk]), phs[lk] > -1e8 ? phs[lk] : 0);
+        }
         /* soft limiter: linear below the knee, tanh above it, never past 0 dBFS */
         float mpk = 0, kn = g_eng.lim_knee, kr = 1.f - kn, ki = 1.f / kr;
         for (int i = 0; i < n * 2; i++) {
@@ -1258,6 +1266,7 @@ static void fx_setup(void) {
         for (int s = 0; s < 2; s++) fx_init(&g_eng.deck[k].fx[s], g_eng.rate);
     g_eng.fx_type[0][0] = g_eng.fx_type[1][0] = FX_HPF;
     g_eng.fx_type[0][1] = g_eng.fx_type[1][1] = FX_LPF;
+    fxhost_init(g_eng.rate);                       /* FXHOST_V1: freeze rings */
 }
 
 int engine_open(int want_rate, int block, int offline) {
@@ -1310,6 +1319,7 @@ void engine_close(void) {
     if (g_eng.dev) SDL_CloseAudioDevice(g_eng.dev);
     g_eng.dev = 0;
     for (int k = 0; k < 2; k++) { track_release(g_eng.deck[k].track); g_eng.deck[k].track = NULL; }
+    fxhost_shutdown();                             /* FXHOST_V1 */
 }
 
 /* ---- commands (UI thread) ---------------------------------------------- */
@@ -1338,8 +1348,20 @@ void deck_load(Deck *d, Track *t) {
         if (!g_set.stem_keep) { d->stem_vol[q] = 1.f; d->stem_mute[q] = 0; }
         d->stem_g[q] = d->stem_mute[q] ? 0.f : d->stem_vol[q];
     }
+    for (int q = 0; q < 4; q++) d->hot[q] = -1;       /* HOTCUE_V1 */
+    d->loop_arm = 0;
     engine_unlock();
     track_release(old);
+    if (t) {                                           /* the track's saved hot cues */
+        char fn[1200]; hot_file_path(track_cache_dir(), t->path, fn, sizeof fn);
+        FILE *f = fopen(fn, "r");
+        if (f) {
+            char line[128]; int n; double s;
+            while (fgets(line, sizeof line, f))
+                if (sscanf(line, " hot %d = %lf", &n, &s) == 2 && n >= 1 && n <= 4 && s >= 0) d->hot[n - 1] = s * t->rate;
+            fclose(f);
+        }
+    }
 }
 
 void deck_play(Deck *d) {
@@ -1677,4 +1699,91 @@ void deck_seek_seconds(Deck *d, double s) {
 int deck_stem_mode(int k) {
     const Track *t = g_eng.deck[k].track;
     return t && t->stem != NULL;
+}
+
+/* ---- hot cues and the bar loop (HOTCUE_V1) ----------------------------------
+ * A hot cue is a position in frames. Setting one snaps it to the beat (when
+ * the track has a grid). Jumping while playing keeps the beat phase, so the
+ * deck stays on the grid (and in sync). Saved per track next to the analysis
+ * cache (<hash>.hot). The bar loop is armed for the next downbeat (the grid's
+ * first_beat is beat 1) and started by deck_hot_tick from the UI loop. */
+static void hot_save(const Deck *d) {
+    if (!d->track) return;
+    char fn[1200], tmp[1300]; hot_file_path(track_cache_dir(), d->track->path, fn, sizeof fn);
+    snprintf(tmp, sizeof tmp, "%s.tmp", fn);
+    int any = 0; for (int q = 0; q < 4; q++) any |= d->hot[q] >= 0;
+    if (!any) { remove(fn); return; }
+    FILE *f = fopen(tmp, "w"); if (!f) return;
+    fprintf(f, "# decks4all hot cues (seconds)\n");
+    for (int q = 0; q < 4; q++) if (d->hot[q] >= 0) fprintf(f, "hot %d = %.6f\n", q + 1, d->hot[q] / d->track->rate);
+    if (fclose(f) == 0) plat_replace_file(tmp, fn); else remove(tmp);
+}
+static double hot_snap(const Deck *d, double pos) {
+    if (!deck_has_grid(d)) return pos;
+    double bf = beat_frames(d), o = d->track->first_beat * d->track->rate;
+    double s = o + round((pos - o) / bf) * bf;
+    while (s < 0) s += bf;
+    return s;
+}
+void deck_hot_set(Deck *d, int n, double sec) {
+    if (!d->track || n < 1 || n > 4) return;
+    engine_lock(); d->hot[n - 1] = sec < 0 ? -1 : hot_snap(d, sec * d->track->rate); engine_unlock();
+    hot_save(d);
+    if (sec < 0) msg("DECK %c: HOT %d cleared", 'A' + d->id, n);
+    else msg("DECK %c: HOT %d at %.1f s", 'A' + d->id, n, d->hot[n - 1] / d->track->rate);
+}
+void deck_hot_clear_all(Deck *d) {
+    if (!d->track) return;
+    engine_lock(); for (int q = 0; q < 4; q++) d->hot[q] = -1; engine_unlock();
+    hot_save(d); msg("DECK %c: HOT CUES cleared", 'A' + d->id);
+}
+double deck_hot_seconds(const Deck *d, int n) {
+    if (!d->track || n < 1 || n > 4 || d->hot[n - 1] < 0) return -1;
+    return d->hot[n - 1] / d->track->rate;
+}
+void deck_hot_press(Deck *d, int n) {
+    if (!deck_ready(d) || n < 1 || n > 4) return;
+    double h = d->hot[n - 1];
+    if (h < 0) { deck_hot_set(d, n, d->pos / d->track->rate); return; }
+    engine_lock();
+    double np = h;
+    if (d->playing && deck_has_grid(d)) np = h + (d->pos - beat_floor(d, d->pos));   /* same place in the beat */
+    double len = (double)total_frames(d->track);
+    if (np > len - 1) np = len - 1;
+    d->loop_on = 0; d->loop_arm = 0;
+    jump_to(d, np);
+    engine_unlock();
+    msg("DECK %c: HOT %d", 'A' + d->id, n);
+}
+void deck_loop_bar(Deck *d, float beats) {
+    if (!deck_ready(d)) return;
+    if (d->loop_on || d->loop_arm) {
+        engine_lock(); d->loop_on = 0; d->loop_arm = 0; engine_unlock();
+        msg("DECK %c: LOOP exit", 'A' + d->id); return;
+    }
+    if (!deck_has_grid(d)) { msg("DECK %c: no beat grid yet", 'A' + d->id); return; }
+    double bar = 4 * beat_frames(d), o = d->track->first_beat * d->track->rate;
+    double k = ceil((d->pos - o) / bar - 0.01);        /* a downbeat a few ms behind still counts */
+    double at = o + k * bar;
+    while (at < 0) at += bar;
+    float lb = beats > 0 ? beats : 4;
+    engine_lock();                                     /* the audio thread wraps at loop_end, so a loop that */
+    d->loop_start = at;                                /* starts ahead plays on to it and is sample exact    */
+    d->loop_end = at + lb * beat_frames(d);
+    d->loop_beats = lb; d->loop_on = 1; d->loop_arm = 0;
+    engine_unlock();
+    msg("DECK %c: LOOP %g from the bar at %.2f s", 'A' + d->id, lb, at / d->track->rate);
+}
+void deck_hot_tick(Deck *d) {
+    if (!d->loop_arm || !d->track) return;
+    if (!d->playing && d->pos < d->loop_arm_at) return;
+    if (d->pos + 1 < d->loop_arm_at) return;
+    engine_lock();
+    if (d->loop_arm && d->pos + 1 >= d->loop_arm_at) {
+        d->loop_start = d->loop_arm_at;
+        d->loop_end = d->loop_arm_at + d->loop_arm_beats * beat_frames(d);
+        d->loop_beats = d->loop_arm_beats;
+        d->loop_on = 1; d->loop_arm = 0;
+    }
+    engine_unlock();
 }

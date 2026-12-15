@@ -17,6 +17,13 @@
  *                not on a one-deck multiplayer layout (that screen only renders
  *                its own deck) and not on a Share Library client.
  *
+ * Turning it on and off: Settings > Automix, or the AUTOMIX button in the mixer
+ * (tap / click), START + SELECT on the pad (hold START, press SELECT), F5 on a
+ * keyboard, or MIDI note 96 on channel 1 (MIDI learn can move it, for example
+ * to SHIFT + a pad on a controller). Turning it on with nothing playing starts
+ * the loaded deck; turning it off leaves everything as it is: nothing stops,
+ * no fader or EQ moves, and the mix in progress is yours.
+ *
  * Whoever touches the controls wins: if the crossfader, a PLAY or a loop on a
  * deck the computer is driving changes without it, the computer steps back
  * until only one deck plays again (AUTOMIX) or its own deck is stopped
@@ -34,6 +41,11 @@
  *
  * Contributed by Monton (Monton Collective). GPL-3.0-or-later, like decks4all. */
 #include "od2.h"
+#include "plat.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 enum { AM_OFF, AM_SOLO, AM_VS_A, AM_VS_B, NAM };
 const char *AUTOMIX_NAMES[NAM] = { "OFF", "AUTOMIX", "VS COMPUTER (CPU on deck A)", "VS COMPUTER (CPU on deck B)" };
@@ -131,6 +143,147 @@ static int pick_next(const char *after, const char *not2, double bpm, char *out,
     return found;
 }
 
+/* ---- GENIUS_V1: the next track by tempo, key and energy ------------------
+ * Settings > Automix: next track = GENIUS. Instead of the next one in order it
+ * scores every unplayed candidate (the active set, else the folder on screen)
+ * on three things and takes the lowest score:
+ *   tempo   distance to the playing tempo, halves and doubles allowed, must be
+ *           within 8 % (the same limit as IN ORDER), weight 3;
+ *   key     Camelot wheel: same key 0, +-1 or the relative major / minor 0.25,
+ *           +2 (energy boost) 0.5, unknown 0.6, anything else 1, weight 2;
+ *   energy  loud-part loudness (LUFS of the loudest 30 %) of the candidate vs
+ *           the playing one + 0.5 dB (a gentle build), 3 dB = 1, weight 1;
+ *   in a set, + 0.1 per place away from the set order, so ties keep the order.
+ * Everything comes from the analysis cache. Set tracks that have never been
+ * analysed are analysed in the background (one at a time, paused while a deck
+ * loads) and join from the next pick. No candidate within 8 %: IN ORDER. */
+extern _Atomic int g_loaders;   /* library.c */
+static char g_why[200];
+const char *automix_pick_why(void) { return g_why; }
+
+static int camelot_cost(int a, int b) {        /* keys 0..23 (12.. minor), -1 unknown */
+    if (a < 0 || b < 0) return 60;
+    int na = key_camelot(a), nb = key_camelot(b), la = a >= 12, lb = b >= 12;
+    int d = ((nb - na) % 12 + 12) % 12;        /* steps clockwise */
+    if (la == lb && d == 0) return 0;
+    if (la != lb && d == 0) return 25;         /* relative major / minor */
+    if (la == lb && (d == 1 || d == 11)) return 25;
+    if (la == lb && d == 2) return 50;         /* +2: energy boost */
+    return 100;
+}
+static double tempo_dist(double bpm, double target) {
+    if (bpm <= 0 || target <= 0) return 9;
+    double r = bpm / target, d = fabs(r - 1);
+    if (fabs(r * 2 - 1) < d) d = fabs(r * 2 - 1);
+    if (fabs(r / 2 - 1) < d) d = fabs(r / 2 - 1);
+    return d;
+}
+
+/* background analysis of set tracks with no cache yet */
+#define GQ 64
+static struct { char path[GQ][1024]; int n; char cache[1024]; SDL_Thread *th; _Atomic int busy; } G;
+static int genius_worker(void *p) {
+    (void)p;
+    plat_lower_thread(15);
+    for (int q = 0; q < G.n; q++) {
+        while (atomic_load(&g_loaders) > 0) SDL_Delay(200);
+        AnalysisResult r; memset(&r, 0, sizeof r);
+        Decoder *dec = decoder_open(G.path[q], g_eng.rate ? g_eng.rate : 48000);
+        if (!dec) continue;
+        Analyzer *an = analyzer_new(g_eng.rate ? g_eng.rate : 48000, NULL);
+        int16_t buf[4096 * 2]; int n;
+        while ((n = decoder_read(dec, buf, 4096)) > 0) {
+            analyzer_feed(an, buf, n);
+            while (atomic_load(&g_loaders) > 0) SDL_Delay(100);
+        }
+        decoder_close(dec);
+        if (analyzer_finish(an, &r) == 0) { cache_save(G.cache, G.path[q], &r); library_note(G.path[q], &r); }
+        od2_log("genius: analysed %s -> %.2f BPM, key %d", G.path[q], r.bpm, r.key);
+        free(r.wave);
+        analyzer_free(an);
+    }
+    atomic_store(&G.busy, 0);
+    return 0;
+}
+static void genius_queue(const char *cache, char (*miss)[1024], int nm) {
+    if (!nm || atomic_load(&G.busy)) return;
+    if (G.th) { SDL_WaitThread(G.th, NULL); G.th = NULL; }
+    G.n = nm < GQ ? nm : GQ;
+    for (int i = 0; i < G.n; i++) snprintf(G.path[i], sizeof G.path[i], "%s", miss[i]);
+    snprintf(G.cache, sizeof G.cache, "%s", cache);
+    atomic_store(&G.busy, 1);
+    G.th = SDL_CreateThread(genius_worker, "genius", NULL);
+    if (!G.th) atomic_store(&G.busy, 0);
+    else od2_log("genius: analysing %d set track%s in the background", G.n, G.n == 1 ? "" : "s");
+}
+
+#define GMAX 600
+static int genius_pick(const char *cache, const Deck *c, const char *not2, char *out, size_t n) {
+    const Track *t = c->track;
+    double target = deck_bpm(c);
+    int ck = key_resolve(t->key, t->key_det);
+    float ce = atomic_load(&t->loud_ok) && t->lufs_loud > LOUD_UNKNOWN + 1 ? t->lufs_loud : LOUD_UNKNOWN;
+    static char path[GMAX][1024], miss[GQ][1024];
+    static char tag[GMAX][16];
+    static double lbpm[GMAX], ldur[GMAX]; static int lkey[GMAX];
+    int np = 0, nm = 0, inset = sets_active() >= 0 && sets_tracks(sets_active()) > 0, cur_j = -1;
+    if (inset) {
+        int a = sets_active();
+        for (int j = 0; j < sets_tracks(a) && np < GMAX; j++) {
+            if (!strcmp(sets_path(a, j), t->path)) cur_j = j;
+            snprintf(path[np], sizeof path[np], "%s", sets_path(a, j)); lbpm[np] = -1; np++;
+        }
+    } else {
+        SDL_LockMutex(g_lib.mu);
+        for (int i = 0; i < g_lib.n && np < GMAX; i++) {
+            const LibEntry *e = &g_lib.e[i];
+            if (e->kind != LIB_TRACK || e->state != 1) continue;
+            snprintf(path[np], sizeof path[np], "%s", e->path); snprintf(tag[np], sizeof tag[np], "%s", e->key);
+            lbpm[np] = e->bpm; ldur[np] = e->duration; lkey[np] = e->key_det; np++;
+        }
+        SDL_UnlockMutex(g_lib.mu);
+    }
+    double best = 1e9; int bi = -1, bk = -1; double bd = 0, bb = 0; float bE = LOUD_UNKNOWN;
+    for (int j = 0; j < np; j++) {
+        const char *pth = path[j];
+        if (!strcmp(pth, t->path) || (not2 && !strcmp(pth, not2)) || library_played(pth)) continue;
+        double bpm = lbpm[j], dur = ldur[j]; int kd = lkey[j]; float e = LOUD_UNKNOWN;
+        double b2, d2; int k2; float e2;
+        int have = cache_peek(cache, pth, &b2, &d2, &k2, &e2) == 0;
+        if (have) { if (bpm <= 0) { bpm = b2; dur = d2; kd = k2; } e = e2; }
+        if (!have && bpm <= 0) {
+            if (inset && nm < GQ) { FILE *f = fopen(pth, "rb"); if (f) { fclose(f); snprintf(miss[nm++], 1024, "%s", pth); } }
+            continue;
+        }
+        if (dur < 60) continue;
+        char tg[16] = "";
+        if (inset) { char ti[8], ar[8]; library_tags(pth, ti, sizeof ti, ar, sizeof ar, tg, sizeof tg); }
+        else snprintf(tg, sizeof tg, "%s", tag[j]);
+        int k = key_resolve(tg, kd);
+        double td = tempo_dist(bpm, target);
+        if (td >= 0.08) continue;
+        double ep = 0.5;
+        if (e > LOUD_UNKNOWN + 1 && ce > LOUD_UNKNOWN + 1) { ep = fabs(e - (ce + 0.5f)) / 3; if (ep > 1) ep = 1; }
+        double sc = 3 * td / 0.08 + 2 * camelot_cost(ck, k) / 100.0 + ep;
+        if (inset) { int pl = cur_j >= 0 ? ((j - cur_j - 1) % np + np) % np : j; sc += 0.1 * pl; }
+        if (sc < best) { best = sc; bi = j; bk = k; bd = td; bb = bpm; bE = e; }
+    }
+    genius_queue(cache, miss, nm);
+    /* set tracks still being analysed and time to spare: wait for them (-1) */
+    double left = t->cached_dur > 0 ? t->cached_dur - deck_seconds(c) : (t->total_frames > 0 ? (double)t->total_frames / t->rate - deck_seconds(c) : 0);
+    if ((nm || atomic_load(&G.busy)) && left > 150) { snprintf(g_why, sizeof g_why, "analysing the set (%d left)", nm ? nm : G.n); return -1; }
+    if (bi < 0) { g_why[0] = 0; return 0; }
+    snprintf(out, n, "%s", path[bi]);
+    char k1[8] = "?", k2[8] = "?";
+    if (ck >= 0) key_short(ck, k1, sizeof k1);
+    if (bk >= 0) key_short(bk, k2, sizeof k2);
+    char de[24] = "";
+    if (bE > LOUD_UNKNOWN + 1 && ce > LOUD_UNKNOWN + 1) snprintf(de, sizeof de, ", %+.1f dB", bE - ce);
+    snprintf(g_why, sizeof g_why, "%s -> %s, %.0f -> %.0f BPM (%.1f %%)%s", k1, k2, target, bb, bd * 100, de);
+    od2_log("genius: %s : %s", out, g_why);
+    return 1;
+}
+
 /* ---- planning ------------------------------------------------------------ */
 /* exit point E on cur, entry `start` (a 4-bar phrase before E) -- cur seconds */
 static int plan(const Deck *cur, const Shape *c, const Shape *in) {
@@ -209,8 +362,24 @@ static void solo(const char *cache) {
         if (!analysed_ok(c->track)) return;
         if (i->track && strcmp(i->track->path, c->track->path) && !library_played(i->track->path)) {
             snprintf(M.wanted, sizeof M.wanted, "%s", i->track->path);   /* you loaded it: that one */
-        } else if (!pick_next(c->track->path, i->track ? i->track->path : NULL, deck_bpm(c), M.wanted, sizeof M.wanted)) {
-            toast_once("AUTOMIX: no unplayed track with a close tempo in this folder"); return;
+        } else {
+            /* GENIUS_V1: closest tempo, key and energy in the set (else the folder); none: in order */
+            static double g_next;                      /* while waiting, look again every 2 s (not every frame) */
+            if (g_set.automix_pick && now_seconds() < g_next) return;
+            int g = g_set.automix_pick ? genius_pick(cache, c, i->track ? i->track->path : NULL, M.wanted, sizeof M.wanted) : 0;
+            if (g < 0) { g_next = now_seconds() + 2; toast_once("AUTOMIX GENIUS: analysing the set first"); return; }
+            g_next = 0;
+            if (g > 0) {
+                load_wanted(i, cache); go(ST_LOADING);
+                ui_toast("AUTOMIX GENIUS: %s", g_why);
+                return;
+            }
+            /* SETS_V1: the active set, in its order; no set (or an empty one): the folder on screen */
+            int r = sets_next(c->track->path, i->track ? i->track->path : NULL, M.wanted, sizeof M.wanted);
+            if (r == 0) { toast_once("AUTOMIX: end of the set"); return; }
+            if (r < 0 && !pick_next(c->track->path, i->track ? i->track->path : NULL, deck_bpm(c), M.wanted, sizeof M.wanted)) {
+                toast_once("AUTOMIX: no unplayed track with a close tempo in this folder"); return;
+            }
         }
         load_wanted(i, cache); go(ST_LOADING);
         return;
@@ -344,7 +513,8 @@ int automix_multiplayer(void) { return layout_single_multiplayer() || g_set.shar
 void automix_tick(const char *cache_dir) {
     int mode = g_set.automix;
     if (mode != M.mode) {                              /* switching modes: give back any bass it pulled */
-        for (int k = 0; k < 2; k++) if (M.killed[k] && g_eng.deck[k].eq[2] < 0.5f) g_eng.deck[k].eq[2] = 0.5f;
+        if (mode != AM_OFF)                            /* switching off leaves the mix exactly as it is */
+            for (int k = 0; k < 2; k++) if (M.killed[k] && g_eng.deck[k].eq[2] < 0.5f) g_eng.deck[k].eq[2] = 0.5f;
         memset(&M, 0, sizeof M); M.mode = mode;
     }
     if (mode == AM_OFF) return;
@@ -357,6 +527,36 @@ void automix_tick(const char *cache_dir) {
         if (layout_single_multiplayer()) { toast_once("VS COMPUTER needs both decks on this screen"); return; }
         vs(mode == AM_VS_A ? 0 : 1, cache_dir);
     }
+}
+
+int automix_on(void) { return g_set.automix == AM_SOLO; }
+
+/* the one-press switch: AUTOMIX on, or off (from AUTOMIX or VS COMPUTER) */
+void automix_toggle(void) {
+    if (g_set.automix != AM_OFF) {
+        g_set.automix = AM_OFF;
+        ui_toast("AUTOMIX OFF -- the mix is yours");
+        return;
+    }
+    if (automix_multiplayer() || remote_library_client()) { ui_toast("AUTOMIX is off in multiplayer"); return; }
+    g_set.automix = AM_SOLO;
+    Deck *D = g_eng.deck;
+    int pa = playing(&D[0]), pb = playing(&D[1]);
+    if (!pa && !pb) {                                  /* silence: start the loaded deck (A first) */
+        int k = D[0].track ? 0 : D[1].track ? 1 : -1;
+        char first[1024];
+        if (k < 0 && sets_next(NULL, NULL, first, sizeof first) == 1) {   /* SETS_V1: nothing loaded: the set's first track */
+            deck_load(&D[0], track_load(first, g_eng.rate, track_cache_dir(), 1));
+            if (D[0].track) k = 0;
+        }
+        if (k >= 0) {
+            g_eng.xfade = side(k);
+            deck_play(&D[k]);
+            if (D[k].track) library_mark_played(D[k].track->path);
+            ui_toast(sets_active() >= 0 && sets_tracks(sets_active()) ? "AUTOMIX ON -- playing deck %c, then the set %s in order" : "AUTOMIX ON -- playing deck %c, then the folder on screen in order%s", 'A' + k, sets_active() >= 0 && sets_tracks(sets_active()) ? sets_name(sets_active()) : "");
+        } else ui_toast("AUTOMIX ON -- load a track and press PLAY");
+    } else if (sets_active() >= 0 && sets_tracks(sets_active())) ui_toast("AUTOMIX ON -- next: the set %s, in order", sets_name(sets_active()));
+    else ui_toast("AUTOMIX ON -- next: the folder on screen, in order");
 }
 
 const char *automix_state(void) {
