@@ -98,7 +98,7 @@ static void serve_cache(const Control *to,int owner) {
             v.playing=htonl(!!d->playing | (!!d->sync<<1) | (!!d->keylock<<2) |
                 (!!g_eng.pfl[k<2?k:0]<<3) | (!!g_eng.quantize<<4) |
                 (!!d->loop_on<<5) | ((k==2 && g_ed.user_grid)<<6) |
-                (!!d->hpf_lock<<7));
+                (!!d->hpf_lock<<7) | (k==2?(unsigned)g_eng.preview_route<<8:0));
             v.loop_beats=htonl(lround(d->loop_beats*1024));
             v.loop_start=htonl(lround(d->loop_start*1000./t->rate));
             v.loop_end=htonl(lround(d->loop_end*1000./t->rate));
@@ -158,7 +158,7 @@ static void accept_cache(CachePacket *p,double now) {
         View v; memcpy(&v,p->bytes,sizeof v);
         if(rev!=loaded[k]) {
             clear_view(k); loaded[k]=rev;
-            if(k==assigned_deck_b() && queued>=0 && v.title[0]) { g_ui.browser=0; queued=-1; }
+            if(queued>=0 && k==((queued>>16)&1) && v.title[0]) { g_ui.browser=0; queued=-1; }
         }
         stamp[k]=seq;
         if(!v.title[0]) return;
@@ -186,6 +186,7 @@ static void accept_cache(CachePacket *p,double now) {
              * local default cue on every frame while packets arrive. */
             g_ed.parked=1;
             g_ed.user_grid=!!(flags&64);
+            g_eng.preview_route=(flags>>8)&7;
             g_eng.ed_pos=pos*1000; g_eng.ed_playing=flags&1;
             g_ui.browser=0;
         }
@@ -196,8 +197,8 @@ static void accept_cache(CachePacket *p,double now) {
         if(k==2) g_ed.cues=d->cues;
         d->sync=!!(flags&2); d->keylock=!!(flags&4); d->loop_on=!!(flags&32);
         d->hpf_lock=!!(flags&128);
-        if(k==assigned_deck_b()) {
-            g_eng.pfl[0]=!!(flags&8);
+        if(k<2 && (layout_double_multiplayer() || k==assigned_deck_b())) {
+            g_eng.pfl[layout_double_multiplayer()?k:0]=!!(flags&8);
             g_eng.quantize=!!(flags&16);
         }
         pos+=delay*d->cur_speed;

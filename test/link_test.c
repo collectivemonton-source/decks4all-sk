@@ -12,6 +12,10 @@ double deck_length(const Deck *d) { return 60; }
 Library g_lib;
 int g_desktop;
 Settings g_set;
+/* No physical MIDI clock in the loopback harness. */
+double midi_clock_bpm(void) { return 0; }
+int midi_clock_running(void) { return 0; }
+void midi_clock_send_tick(double now) { (void)now; }
 Editor g_ed;
 static int edit_opened,edit_buttons,edit_hot;
 void remote_grid_open(int row) { if(row==1) { edit_opened++; g_ed.open=1; g_ed.t=g_eng.deck[0].track; } }
@@ -132,7 +136,49 @@ static int host_test(void) {
     if (!who) for (int j=0;j<2;j++) { int s; ok &= wait(&s)>0 && s==0; }
     return !ok;
 }
+static int double_test(int slot) {
+    pid_t child=fork();
+    if(child<0) return 1;
+    g_desktop=child!=0;
+    g_set.single=4;
+    g_set.wifi_topology=child?1:slot+2;
+    g_eng.rate=48000;
+    g_lib.mu=SDL_CreateMutex();
+    link_change(3,1);
+    int ok=link_active();
+    for(int i=0;i<170;i++) {
+        link_tick(now_seconds());
+        if(!child && i==65) {
+            link_remote_command(LINK_CMD_PLAY,0);
+            link_remote_command(LINK_CMD_HPF|0x100,0);
+            g_eng.deck[0].fx_amt[0]=.25f;
+            g_eng.deck[1].fx_amt[1]=.75f;
+            g_eng.deck[1].jog=-.5f;
+            g_eng.fx_type[1][1]=FX_ECHO;
+        }
+        if(!child && i==115) {
+            g_eng.deck[0].fx_amt[0]=g_eng.deck[1].fx_amt[1]=0;
+            g_eng.deck[1].jog=0;
+        }
+        if(child && (i==100 || i==150)) for(int k=0;k<2;k++) {
+            float jog=0,fx[2]={0};
+            link_sticks(k,&jog,fx);
+            if(k) ok &= g_eng.fx_type[1][1]==(i==100?FX_ECHO:FX_OFF);
+            fprintf(stderr,"slot %d deck %d jog %.2f FX %.2f %.2f\n",slot,k,jog,fx[0],fx[1]);
+            ok &= fabs(jog-(i==100 && k?-.5:0))<.001 &&
+                  fabs(fx[k]-(i==100?(k?.75:.25):0))<.001 && fx[!k]==0 &&
+                  g_eng.deck[k].playing==!k && g_eng.deck[k].hpf_lock==k;
+        }
+        SDL_Delay(10);
+    }
+    ok &= link_connected();
+    link_stop();
+    SDL_DestroyMutex(g_lib.mu);
+    if(child) { int s; ok &= waitpid(child,&s,0)==child && s==0; }
+    return !ok;
+}
 int main(int argc,char **argv) {
+    if(argc>1 && !strcmp(argv[1],"double")) return double_test(argc>2);
     if (argc>1 && !strcmp(argv[1],"host")) return host_test();
     (void)argv;
     int audio_blocks=0;
@@ -161,7 +207,8 @@ int main(int argc,char **argv) {
     fprintf(stderr,"player %d connected=%d bpm=%.2f phase=%.3f cross=%.2f trim=%.1f\n",g_set.role,link_connected(),g_eng.peer_bpm,g_eng.peer_phase,g_eng.xfade,g_eng.deck[!!child].trim_db);
     if (child) {
         fprintf(stderr,"Wireless master blocks with both players: %d\n",audio_blocks);
-        ok &= g_set.wireless ? audio_blocks>35 : audio_blocks==0;
+        /* Even a legacy wireless setting must leave PCM local. */
+        ok &= audio_blocks==0;
     }
     link_tick(SDL_GetTicks()/1000.+2);
     link_tick(SDL_GetTicks()/1000.+4);

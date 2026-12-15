@@ -28,7 +28,10 @@ enum { MAGIC, SESSION, POLICY, AUDIO, RATE, FRAME, ROLE, ID, ACK, SEQ, SENT, ECH
        BPM, PHASE, PLAY, LEADER, TRACK, AGE, MIX, GUIDE=MIX+PARAMS*2, WORDS=GUIDE+1+GUIDE_BINS/4+12 };
 /* Library controllers reuse the guide payload after its cache acknowledgements. */
 enum { CTRL_INPUT=GUIDE+12, EVENTS=16, INPUT_MAGIC=0x44344931 };
-_Static_assert(CTRL_INPUT+6+EVENTS*2<=WORDS,"controller history fits");
+/* Keep the legacy sample and button history in place. Dual controllers
+ * append a marker, right stick and the two pairs of FX selections. */
+enum { DUAL=5+EVENTS*2, DUAL_MAGIC=0x44344432 };
+_Static_assert(CTRL_INPUT+DUAL+6<=WORDS,"dual controls fit");
 enum { CONTROL_MAGIC=0x44344132, AUDIO_MAGIC=0x44344150, FRAMES=256, CAP=65536,
        MASK=CAP-1, SLOTS=CAP/FRAMES, QUEUE=256 };
 typedef struct { uint32_t magic, source, target, frame; int16_t pcm[2*FRAMES]; } AudioPacket;
@@ -48,16 +51,49 @@ static unsigned queued_revision,request_revision[2];
  * Jog and FX are sampled independently and expire if the controller goes away. */
 static uint32_t commands[EVENTS][2],command_sequence,received_command[2],sender[2],last_input_seq[2];
 static int grid_owner=-1;
-static struct { Uint32 at; float jog,fx[2]; } sticks[2];
+typedef struct { Uint32 at; float jog,fx[2]; unsigned types; } Stick;
+/* Index by sender first so an idle controller cannot erase a live one. */
+static Stick sticks[2][2];
+static int fx_override[2][2];
 void link_remote_command(int command, float argument) {
     if (!remote_library_client() || !link_connected() || command<=0) return;
     uint32_t *event=commands[command_sequence++%EVENTS];
     event[0]=command; memcpy(event+1,&argument,sizeof argument);
 }
 void link_sticks(int k,float *jog,float fx[2]) {
-    if (!sender[k] || SDL_GetTicks()-sticks[k].at>180) return;
-    if(sticks[k].jog) *jog=sticks[k].jog;
-    for(int i=0;i<2;i++) if(sticks[k].fx[i]) fx[i]=sticks[k].fx[i];
+    /* Restore local choices after the release ramp or on local takeover.
+     * Remote selections never enter settings.conf. */
+    for(int i=0;i<2;i++) if(fx_override[k][i] && (fx[i] || !g_eng.deck[k].fx_amt[i])) {
+        g_eng.fx_type[k][i]=g_set.fx[k][i];
+        fx_override[k][i]=0;
+    }
+    if (!sender[0] && !sender[1]) return;
+    Uint32 now=SDL_GetTicks();
+    for(int j=0;j<2;j++) {
+        int owner=j? k : !k; /* assigned controller wins simultaneous moves */
+        const Stick *s=&sticks[owner][k];
+        if(!sender[owner] || now-s->at>180) continue;
+        if(s->jog) *jog=s->jog;
+        for(int i=0;i<2;i++) if(s->fx[i]) {
+            fx[i]=s->fx[i];
+            unsigned type=(s->types>>(8*i))&255;
+            if(type && type<=NFX) {
+                int t=(int)type-1;
+                if(g_eng.fx_type[k][i]!=t) g_eng.fx_type[k][i]=t;
+                fx_override[k][i]=1;
+            }
+        }
+    }
+}
+static void encode_stick(uint32_t *p,const Deck *d) {
+    p[0]=(int32_t)lroundf(32767*d->jog);
+    for(int i=0;i<2;i++) p[i+1]=lroundf(32767*d->fx_amt[i]);
+}
+static void decode_stick(Stick *s,const uint32_t *p,unsigned types) {
+    s->at=SDL_GetTicks();
+    s->jog=fminf(1,fmaxf(-1,(int32_t)p[0]/32767.f));
+    for(int i=0;i<2;i++) s->fx[i]=fminf(1,p[1+i]/32767.f);
+    s->types=types;
 }
 static void receive_controls(const uint32_t *packet,int k) {
     const uint32_t *p=packet+CTRL_INPUT;
@@ -67,9 +103,14 @@ static void receive_controls(const uint32_t *packet,int k) {
     }
     if((int32_t)(packet[SEQ]-last_input_seq[k])<=0) return;
     last_input_seq[k]=packet[SEQ];
-    sticks[k].at=SDL_GetTicks();
-    sticks[k].jog=fminf(1,fmaxf(-1,(int32_t)p[1]/32767.f));
-    for(int i=0;i<2;i++) sticks[k].fx[i]=fminf(1,p[2+i]/32767.f);
+    int dual=p[DUAL]==DUAL_MAGIC;
+    if(dual) {
+        decode_stick(&sticks[k][0],p+1,p[DUAL+4]);
+        decode_stick(&sticks[k][1],p+DUAL+1,p[DUAL+5]);
+    } else {
+        sticks[k][!k]=(Stick){0};
+        decode_stick(&sticks[k][k],p+1,0);
+    }
     Deck *d=&g_eng.deck[k];
     uint32_t end=p[4],n=end-received_command[k];
     if(n>EVENTS) n=EVENTS;
@@ -79,7 +120,7 @@ static void receive_controls(const uint32_t *packet,int k) {
         if(!isfinite(v)) continue;
         uint32_t cmd=event[0];
         /* Bit 8: double-deck multiplayer client targets deck B */
-        if(cmd&0x100) { d=&g_eng.deck[1]; cmd&=~0x100u; } else d=&g_eng.deck[k];
+        if(cmd&0x100) { d=&g_eng.deck[1]; cmd&=~0x100u; } else d=&g_eng.deck[dual?0:k];
         switch(cmd) {
         case LINK_CMD_PLAY: deck_play(d); break;
         case LINK_CMD_CUE_DOWN: deck_cue_down(d); break;
@@ -804,8 +845,13 @@ void link_tick(double now) {
         q[9]=loaded[2]; q[10]=mirrors[2].wave_cols;
         uint32_t *input=out.p+CTRL_INPUT;
         input[0]=INPUT_MAGIC;
-        input[1]=(int32_t)lroundf(32767*d->jog);
-        for(int j=0;j<2;j++) input[j+2]=lroundf(32767*d->fx_amt[j]);
+        encode_stick(input+1,d);
+        if(layout_double_multiplayer()) {
+            input[DUAL]=DUAL_MAGIC;
+            encode_stick(input+DUAL+1,&g_eng.deck[1]);
+            for(int k=0;k<2;k++)
+                input[DUAL+4+k]=(g_eng.fx_type[k][0]+1) | ((g_eng.fx_type[k][1]+1)<<8);
+        }
         input[4]=command_sequence;
         memcpy(input+5,commands,sizeof commands);
     }
@@ -867,7 +913,7 @@ void link_value(int i,char *b,size_t n) {
 }
 void link_change(int i,int dir) {
     if (i==4 || i==8) return;
-    if (g_set.single==3 && (i==2 || i==5 || i==7)) {
+    if ((g_set.single==3 || g_set.single==4) && (i==2 || i==5 || i==7)) {
         ui_toast("Double Deck Host uses library sharing and host audio"); return;
     }
     if (i==6) { link_toggle_master(); return; }

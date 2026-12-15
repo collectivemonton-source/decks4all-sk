@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.414
+
+- Added independent stereo deck outputs on a four-channel interface or two
+  devices. Saved pair assignments and device choices separately from cue mode.
+- Routed grid preview and metronome to an idle deck with a header warning
+  on the host and remote editor. Preview pauses when both decks are busy.
+
+## 1.413
+
+- Double Deck Multiplayer carries both sticks and their selected effects.
+  Either controller slot can address A and B independently.
+- Corrected Deck B load confirmation, touch targeting, cue regions, headphone
+  cue and mixer status. Protect playing Deck B when switching layouts.
+- Skip redundant mixing on connected dual controllers. Let echo and reverb
+  decay when the host restores its own FX selection.
+- Added two-device loopback and rendered filter checks. Restored the WiFi
+  test harness for control-only sync and included three-device coverage.
+
 ## 1.412 patch
 
 - Rebuilt the 1.41 analysis changes with a versioned cache format so existing

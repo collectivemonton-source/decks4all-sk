@@ -325,6 +325,10 @@ static void run_noise(FxSlot *s, float *buf, int n, int rate) {
 
 /* ---- dispatcher ----------------------------------------------------------- */
 void fx_process(FxSlot *s, int type, float target, float *buf, int n, double bpm, double phase0, int rate) {
+    /* Restoring the host selection after a remote gesture must let the
+     * delay decay. A new gesture can still take over immediately. */
+    if (target==0 && s->tail>0 && (s->type==FX_ECHO || s->type==FX_REVERB))
+        type=s->type;
     if (type != s->type) reset_state(s, type);
     if (s->clear_pos >= 0 && type == FX_ECHO && s->amt <= 0 && target <= 0 && s->tail <= 0) { sweep_clear(s); return; }
     if (type == FX_OFF) return;

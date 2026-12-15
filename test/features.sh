@@ -35,6 +35,22 @@ build/dvs_test
 # Measure rendered audio as well as transport time. (+12, -12, +7 and reset
 # must still advance at the original tempo through each WSOLA grain boundary.)
 ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:duration=16' "$base/Tone.wav"
+# Isolate B in the actual stereo mix. Moving A must leave it intact, then
+# each full B filter must cut it and centering the stick must restore it.
+mkdir "$base/dual"
+OD2_DATA="$base/dual" OD2_MUSIC="$base/dual" OD2_LOAD_B="$base/Tone.wav" \
+OD2_WAV="$base/deck-b.wav" OD2_SECONDS=5 \
+OD2_SCRIPT="0:mautogain=0,0:autogain=0,0:xfade=1,0:B.play,1:stickAy=-1,2:stickBy=-1,3:stickBy=1,4:stickBy=0" build/decks4all.host >"$base/deck-b.log" 2>&1
+python3 - "$base/deck-b.wav" <<'PY'
+import array, sys, wave
+with wave.open(sys.argv[1], 'rb') as audio:
+    rate = audio.getframerate()
+    samples = array.array('h', audio.readframes(audio.getnframes()))[::2]
+peaks = [max(map(abs, samples[i*rate+rate//2:(i+1)*rate])) for i in range(5)]
+print('B peaks (dry, A cut, B up, B down, restored)', peaks)
+assert peaks[0] > 100 and max(peaks[2:4]) < peaks[0]*.01
+assert all(abs(peaks[i]-peaks[0]) < peaks[0]*.02 for i in (1,4))
+PY
 OD2_MUSIC="$base" OD2_LOAD_A="$base/Tone.wav" OD2_WAV="$base/keys.wav" OD2_SECONDS=9 \
 OD2_SCRIPT="0:A.play,0:A.shift=12,2:A.shift=-12,4:A.shift=7,6:A.shift=0,8:bankstate" build/decks4all.host >"$base/keys.log" 2>&1
 grep -q 'pos=8.0' "$base/keys.log"

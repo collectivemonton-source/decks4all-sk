@@ -45,7 +45,7 @@ static float  g_win[WS_N];
 static float  g_mix[8192 * 2];
 static float  g_cue[8192 * 2];                 /* headphone cue mix of the last render */
 static float  g_out[8192 * 8];                 /* arranged for the device's channels */
-const char *OUT_MODE_NAMES[NOUTMODES] = { "STEREO MASTER", "SPLIT CUE (L master, R cue)", "4-CHANNEL INTERFACE", "TWO DEVICES" };
+const char *OUT_MODE_NAMES[NOUTMODES] = { "STEREO MASTER", "SPLIT CUE (L master, R cue)", "4-CHANNEL INTERFACE", "TWO DEVICES", "SPLIT DECK / 4 OUT", "SPLIT DECK / 2 DEVICES" };
 const float *engine_cue_buffer(void) { return g_cue; }
 
 #define SUB 64
@@ -874,9 +874,25 @@ static void gain_stage(Deck *d, float *buf, int n, int audible) {
     for (int i = 0; i < n; i++) { float g = g0 + gs * (i + 1); buf[2 * i] *= g; buf[2 * i + 1] *= g; }
 }
 
+/* Keep the chosen bus until it becomes occupied. Reserve quantized starts
+ * and held cues too, so a pending transport action always wins. */
+static int preview_route(void) {
+    int first=atomic_load(&g_eng.preview_route)==1?0:1;
+    for (int i=0;i<2;i++) {
+        int k=first^i;
+        Deck *d=&g_eng.deck[k];
+        if (!d->playing && !d->cue_preview && !d->play_wait) return k+1;
+    }
+    return 3;
+}
+
 void engine_render(float *out, int frames) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     static int remote_sync_seen;
+    const int split=split_decks(g_eng.out_mode);
+    /* A connected dual controller has no local audio owner. Skip duplicate
+     * DSP but keep publishing the display clock below. */
+    int controller=layout_double_multiplayer() && remote_library_client() && link_connected();
     float db[SUB * 2];
     /* the fader is smoothed (~12 ms) and its gains ramped per sample, so
      * D-pad steps and fast cuts glide instead of stepping */
@@ -892,6 +908,7 @@ void engine_render(float *out, int frames) {
         float *o = out + off * 2, *q = g_cue + off * 2;
         memset(o, 0, sizeof(float) * 2 * n);
         memset(q, 0, sizeof(float) * 2 * n);
+        if (controller) continue;
         if (layout_single_deck()) {
             sync_update(&g_eng.deck[0], &g_eng.deck[1]);
             /* A master hand-off is the network equivalent of pressing SYNC
@@ -934,7 +951,7 @@ void engine_render(float *out, int frames) {
             hpf_run(d, db, n, g_eng.rate);
             /* headphone cue: after the FX, before the channel fader */
             float pt = g_eng.pfl[k] ? 1.f : 0.f, pg = g_eng.pfl_g[k];
-            if (pt > 0 || pg > 0) {
+            if (!split && (pt > 0 || pg > 0)) {
                 float st = 1.f / (0.005f * g_eng.rate);
                 for (int i = 0; i < n; i++) {
                     if (pg < pt) { pg += st; if (pg > pt) pg = pt; } else if (pg > pt) { pg -= st; if (pg < pt) pg = pt; }
@@ -944,11 +961,15 @@ void engine_render(float *out, int frames) {
             }
             float g0 = d->volume * d->volume * (k == 0 ? pa : pb);
             float g1 = d->volume * d->volume * (k == 0 ? na : nb);
+            /* In external mixer mode the two stereo buses carry A and B.
+             * Keep channel processing and bypass the internal crossfader. */
+            float *bus=split && k?q:o;
+            if (split) g0=g1=d->volume*d->volume;
             float gs = (g1 - g0) / n, pk = 0;
             for (int i = 0; i < n; i++) {
                 float g = g0 + gs * (i + 1);
                 float v0 = db[2 * i] * g, v1 = db[2 * i + 1] * g;
-                o[2 * i] += v0; o[2 * i + 1] += v1;
+                bus[2 * i] += v0; bus[2 * i + 1] += v1;
                 float av = fabsf(v0) > fabsf(v1) ? fabsf(v0) : fabsf(v1); if (av > pk) pk = av;
             }
             if (pk > d->vu) d->vu = pk;
@@ -956,6 +977,11 @@ void engine_render(float *out, int frames) {
         pa = na; pb = nb;
         /* grid editor preview + metronome */
         Track *et = g_eng.ed_track;
+        int route=split && et?preview_route():0;
+        if (et) {
+            if (g_eng.preview_route!=route) g_eng.preview_route=route;
+            if (route>=3) g_eng.ed_playing=0;
+        }
         if (et && g_eng.ed_playing) {
             int64_t total = total_frames(et);
             int done = atomic_load_explicit(&et->decode_state, memory_order_acquire) == 1;
@@ -964,7 +990,7 @@ void engine_render(float *out, int frames) {
             static float cdec; if (cdec == 0) cdec = fast_expf(-1.f / (0.012f * g_eng.rate));
             /* with a headphone output, the preview plays there (the master keeps
              * playing the decks); a single stereo output plays it on the master */
-            int on_cue = g_eng.out_mode != OUT_STEREO;
+            int on_cue = split ? route==2 : g_eng.out_mode != OUT_STEREO;
             float *eo = on_cue ? q : o;
             float mg = 0.75f * fast_db2lin(autogain_db(et));
             for (int i = 0; i < n; i++) {
@@ -1001,6 +1027,22 @@ void engine_render(float *out, int frames) {
             else if (g_set.wifi_topology == 0 && g_set.role == 1) suppress_local = 1;
         }
         if (suppress_local) { memset(o, 0, sizeof(float) * 2 * n); memset(q, 0, sizeof(float) * 2 * n); }
+        if (split) {
+            /* No shared loudness detector: gain on one deck must never
+             * pump the other deck. Limit each sample independently. */
+            float kn=g_eng.lim_knee, kr=1.f-kn, pk=0;
+            for (int k=0;k<2;k++) {
+                float *bus=k?q:o;
+                for (int i=0;i<2*n;i++) {
+                    float x=bus[i]*g_eng.master_gain, ax=fabsf(x);
+                    if (ax>kn) x=copysignf(kn+kr*fast_tanhf((ax-kn)/kr),x);
+                    bus[i]=x;
+                    if (fabsf(x)>pk) pk=fabsf(x);
+                }
+            }
+            if (pk>g_eng.master_vu) g_eng.master_vu=pk;
+            continue;
+        }
         master_stage(o, n, !suppress_local && (g_eng.deck[0].playing || g_eng.deck[1].playing));
         /* soft limiter: linear below the knee, tanh above it, never past 0 dBFS */
         float mpk = 0, kn = g_eng.lim_knee, kr = 1.f - kn, ki = 1.f / kr;
@@ -1130,6 +1172,17 @@ static void audio_thread_fp_setup(void) {
  *   TWO     master here; the cue goes to a second device through a ring */
 void engine_arrange(float *dst, const float *m, const float *c, int frames, int ch) {
     int mode = g_eng.out_mode, mono = g_eng.master_mono;
+    if (split_decks(mode)) {
+        memset(dst,0,sizeof(float)*frames*ch);
+        if (ch<2 || (mode==OUT_DECK_QUAD && ch<4)) return;
+        int a=mode==OUT_DECK_QUAD && g_eng.pair_swap?2:0;
+        for(int i=0;i<frames;i++) {
+            float *o=dst+i*ch;
+            o[a]=m[2*i]; o[a+1]=m[2*i+1];
+            if (ch>=4) { o[2-a]=c[2*i]; o[3-a]=c[2*i+1]; }
+        }
+        return;
+    }
     if (mode == OUT_QUAD && ch < 4) mode = OUT_STEREO;
     for (int i = 0; i < frames; i++) {
         float ml = m[2 * i], mr = m[2 * i + 1], *o = dst + i * ch;
@@ -1171,7 +1224,8 @@ static void cue_cb(void *ud, Uint8 *stream, int len) {
     static float buf[8192 * 2];
     static int fp_ready;
     if (!fp_ready) { audio_thread_fp_setup(); fp_ready = 1; }
-    int frames = len / (g_eng.cue_float ? 8 : 4); if (frames > 8192) frames = 8192;
+    int frames = len / (g_eng.cue_float ? 8 : 4);
+    if (frames > 8192) { memset(stream,0,len); frames = 8192; }
     uint64_t w = atomic_load_explicit(&g_cr_w, memory_order_acquire), r = atomic_load_explicit(&g_cr_r, memory_order_relaxed);
     int avail = (int)(w - r), target = 2 * g_cue_block;
     if (avail > target * 3) { r = w - (uint64_t)target; avail = target; }   /* clocks drifted: cut the latency back */
@@ -1188,7 +1242,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     if (!fp_ready) { audio_thread_fp_setup(); fp_ready = 1; }
     int ch = g_eng.out_channels > 0 ? g_eng.out_channels : 2;
     int frames = len / ((g_eng.float_out ? 4 : 2) * ch);
-    if (frames > 8192) frames = 8192;
+    if (frames > 8192) { memset(stream,0,len); frames = 8192; }
     engine_render(g_mix, frames);
     if (ch == 2 && g_eng.out_mode != OUT_SPLIT && !g_eng.master_mono) {
         to_device(stream, g_mix, frames * 2, g_eng.float_out);          /* the plain case: no copy */
@@ -1196,7 +1250,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
         engine_arrange(g_out, g_mix, g_cue, frames, ch);
         to_device(stream, g_out, frames * ch, g_eng.float_out);
     }
-    if (g_eng.out_mode == OUT_TWO && g_eng.cue_dev) cue_push(g_cue, frames);
+    if ((g_eng.out_mode == OUT_TWO || g_eng.out_mode==OUT_DECK_TWO) && g_eng.cue_dev) cue_push(g_cue, frames);
 }
 
 static SDL_AudioDeviceID open_out(const char *name, int channels, SDL_AudioCallback cb, SDL_AudioSpec *have) {
@@ -1215,19 +1269,32 @@ static SDL_AudioDeviceID open_out(const char *name, int channels, SDL_AudioCallb
 }
 
 void engine_routing_apply(const char *master, const char *cue) {
-    if (g_eng.offline) { snprintf(g_eng.dev_name, sizeof g_eng.dev_name, "%s", master ? master : ""); g_eng.out_channels = g_eng.out_mode == OUT_QUAD ? 4 : 2; return; }
-    if (g_eng.cue_dev) { SDL_CloseAudioDevice(g_eng.cue_dev); g_eng.cue_dev = 0; }
     if (g_eng.dev) { SDL_CloseAudioDevice(g_eng.dev); g_eng.dev = 0; }
+    if (g_eng.cue_dev) { SDL_CloseAudioDevice(g_eng.cue_dev); g_eng.cue_dev = 0; }
+    g_eng.out_mode=g_set.out_mode;
+    g_eng.pair_swap=g_set.pair_swap;
+    g_eng.dev_name[0]=g_eng.cue_name[0]=0;
+    int quad=g_eng.out_mode==OUT_DECK_QUAD, two=g_eng.out_mode==OUT_DECK_TWO;
+    g_eng.preview_route=quad || two?4:0;
+    if (g_eng.ed_track) g_eng.ed_playing=0;
+    int chans = quad || g_eng.out_mode == OUT_QUAD ? 4 : 2;
+    if (g_eng.offline) { g_eng.out_channels=chans; return; }
+    if (two && (!*master || !*cue || !strcmp(master,cue))) {
+        msg("Select two different deck outputs"); return;
+    }
     SDL_AudioSpec have;
-    int chans = g_eng.out_mode == OUT_QUAD ? 4 : 2;
     g_eng.dev = open_out(master, chans, audio_cb, &have);
-    if (!g_eng.dev && master && *master) {
+    if (!g_eng.dev && master && *master && !split_decks(g_eng.out_mode)) {
         od2_log("audio: cannot open \"%s\" (%s) -- using the system default", master, SDL_GetError());
         msg("AUDIO: %s not available -- system default", master);
         master = NULL;
         g_eng.dev = open_out(NULL, chans, audio_cb, &have);
     }
     if (!g_eng.dev) { od2_log("audio: no output device: %s", SDL_GetError()); g_eng.dev_name[0] = 0; return; }
+    if ((quad && have.channels<4) || have.channels<2 || have.channels>8) {
+        SDL_CloseAudioDevice(g_eng.dev); g_eng.dev=0;
+        msg("AUDIO: unsupported output channel count"); return;
+    }
     g_eng.out_channels = have.channels;
     g_eng.float_out = have.format == AUDIO_F32SYS;
     snprintf(g_eng.dev_name, sizeof g_eng.dev_name, "%s", master && *master ? master : "");
@@ -1238,7 +1305,7 @@ void engine_routing_apply(const char *master, const char *cue) {
         msg("AUDIO: this output has %d channels, not 4", have.channels);
     }
     g_eng.cue_name[0] = 0;
-    if (g_eng.out_mode == OUT_TWO) {
+    if (g_eng.out_mode == OUT_TWO || two) {
         SDL_AudioSpec ch;
         atomic_store(&g_cr_w, 0); atomic_store(&g_cr_r, 0);
         g_eng.cue_dev = open_out(cue, 2, cue_cb, &ch);
@@ -1249,6 +1316,10 @@ void engine_routing_apply(const char *master, const char *cue) {
             SDL_PauseAudioDevice(g_eng.cue_dev, 0);
         } else {
             od2_log("audio: cannot open the cue device \"%s\": %s", cue ? cue : "", SDL_GetError());
+            if (two) {
+                SDL_CloseAudioDevice(g_eng.dev); g_eng.dev=0;
+                msg("Deck B output unavailable"); return;
+            }
             msg("AUDIO: cue device not available");
         }
     }
@@ -1289,12 +1360,12 @@ int engine_open(int want_rate, int block, int offline) {
     want.samples = (Uint16)block; want.callback = audio_cb;
     g_eng.dev = SDL_OpenAudioDevice(NULL, 0, &want, &have,
                                     SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_FORMAT_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
-    if (!g_eng.dev) { od2_log("audio: %s", SDL_GetError()); return -1; }
+    if (!g_eng.dev) goto unavailable;
     if (have.format != AUDIO_F32SYS && have.format != AUDIO_S16SYS) {
         SDL_CloseAudioDevice(g_eng.dev);
         want.format = AUDIO_S16SYS;
         g_eng.dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE | SDL_AUDIO_ALLOW_SAMPLES_CHANGE);
-        if (!g_eng.dev) { od2_log("audio: %s", SDL_GetError()); return -1; }
+        if (!g_eng.dev) goto unavailable;
     }
     g_eng.rate = have.freq; g_eng.block = have.samples;
     g_eng.float_out = have.format == AUDIO_F32SYS;
@@ -1304,13 +1375,20 @@ int engine_open(int want_rate, int block, int offline) {
             g_eng.float_out ? "f32" : "s16", have.samples, 1000.0 * have.samples / have.freq);
     SDL_PauseAudioDevice(g_eng.dev, 0);
     return 0;
+unavailable:
+    /* A saved split route may work even if the default device failed.
+     * Set up DSP before allowing the routing page to open a callback. */
+    od2_log("audio: %s", SDL_GetError());
+    g_eng.rate=want_rate; g_eng.block=block;
+    fx_setup(); master_kw_init();
+    return -1;
 }
 
 void engine_close(void) {
-    if (g_eng.cue_dev) SDL_CloseAudioDevice(g_eng.cue_dev);
-    g_eng.cue_dev = 0;
     if (g_eng.dev) SDL_CloseAudioDevice(g_eng.dev);
     g_eng.dev = 0;
+    if (g_eng.cue_dev) SDL_CloseAudioDevice(g_eng.cue_dev);
+    g_eng.cue_dev = 0;
     for (int k = 0; k < 2; k++) { track_release(g_eng.deck[k].track); g_eng.deck[k].track = NULL; }
 }
 

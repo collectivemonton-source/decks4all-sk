@@ -18,7 +18,8 @@ static int SDLCALL render(void *unused) {
         SDL_UnlockMutex(audio);
         if (!g_set.role && SDL_GetTicks()-start>1300) {
             int valid=1;
-            for (int j=0;j<960;j++) if (fabs(pcm[j]-.375)>.001) valid=0;
+            /* Library sync is control-only. The local signal must stay intact. */
+            for (int j=0;j<960;j++) if (fabs(pcm[j]-.125)>.001) valid=0;
             if (valid) good++; else { if (bad<8) fprintf(stderr,"bad at %d ms, first %.5f\n",SDL_GetTicks()-start,pcm[0]); bad++; }
         }
         int ms=(int)(start+(unsigned)(i*(g_set.role?10.001:10.0)+10)-SDL_GetTicks());
@@ -83,7 +84,7 @@ int main(void) {
     atomic_store(&stop,1); SDL_WaitThread(t,NULL);
     char b[100]; link_value(8,b,sizeof b);
     if (child) {
-        fprintf(stderr,"Complete mixed blocks %u, damaged %u, gaps / queue drops %s\n",good,bad,b);
+        fprintf(stderr,"Intact local blocks %u, damaged %u, gaps / queue drops %s\n",good,bad,b);
         ok &= good>300 && !bad;
     }
     link_stop(); SDL_DestroyMutex(audio);

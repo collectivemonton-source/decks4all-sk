@@ -148,7 +148,8 @@ static void apply(int which) {
     g_eng.stem_fade = g_set.stem_fade;
     gain_apply();
     atomic_store(&g_bpm_lo, g_set.bpm_range ? 50 + 10 * g_set.bpm_range : 0);
-    g_eng.out_mode = g_set.out_mode; g_eng.master_mono = g_set.master_mono;
+    if (g_eng.offline) { g_eng.out_mode=g_set.out_mode; g_eng.pair_swap=g_set.pair_swap; }
+    g_eng.master_mono = g_set.master_mono;
     g_eng.cue_mix = g_set.cue_mix / 100.f; g_eng.cue_level = g_set.cue_level / 100.f; g_eng.hp_auto = g_set.hp_auto;
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
@@ -211,6 +212,9 @@ void settings_load(const char *data_dir) {
         while (fgets(line, sizeof line, f)) {
             char k[64]; int v;
             line[strcspn(line, "\r\n")] = 0;
+            if (!strncmp(line,"deck_a_dev = ",13)) { snprintf(g_set.deck_dev[0],256,"%s",line+13); continue; }
+            if (!strncmp(line,"deck_b_dev = ",13)) { snprintf(g_set.deck_dev[1],256,"%s",line+13); continue; }
+            if (!strncmp(line,"quad_dev = ",11)) { snprintf(g_set.quad_dev,256,"%s",line+11); continue; }
             if (!strncmp(line, "out_dev = ", 10)) { snprintf(g_set.out_dev, sizeof g_set.out_dev, "%s", line + 10); continue; }
             if (!strncmp(line, "cue_dev = ", 10)) { snprintf(g_set.cue_dev, sizeof g_set.cue_dev, "%s", line + 10); continue; }
             if (sscanf(line, " %63[a-z_] = %d", k, &v) != 2) continue;
@@ -237,6 +241,7 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "key_shown_detected")) g_set.key_src = v != 0;
             else if (!strcmp(k, "browser_sort")) g_set.sort = v >= 0 && v < NSORT ? v : 0;
             else if (!strcmp(k, "out_mode")) g_set.out_mode = v < 0 || v >= NOUTMODES ? 0 : v;
+            else if (!strcmp(k,"pair_swap")) g_set.pair_swap=!!v;
             else if (!strcmp(k, "master_mono")) g_set.master_mono = !!v;
             else if (!strcmp(k, "cue_mix")) g_set.cue_mix = v < 0 ? 0 : v > 100 ? 100 : v;
             else if (!strcmp(k, "cue_level")) g_set.cue_level = v < 0 ? 0 : v > 100 ? 100 : v;
@@ -321,6 +326,8 @@ void settings_save(void) {
     fprintf(f, "layout_stem_faders = %d\nlayout_eq = %d\nlayout_hint_lines = %d\nlayout_stem_lanes = %d\n",
             g_set.lay_stem_faders, g_set.lay_eq, g_set.lay_hints, g_set.lay_lanes);
     fprintf(f, "dual_view = %d\n", g_set.dual_view);
+    fprintf(f,"pair_swap = %d\ndeck_a_dev = %s\ndeck_b_dev = %s\nquad_dev = %s\n",
+            g_set.pair_swap,g_set.deck_dev[0],g_set.deck_dev[1],g_set.quad_dev);
     fprintf(f, "out_dev = %s\ncue_dev = %s\n", g_set.out_dev, g_set.cue_dev);
     fclose(f);
     od2_log("settings: saved");
@@ -397,7 +404,16 @@ static const char *AUD_NAMES[NAUDIO] = {
     "Deck B headphone cue", "Headphone cue / master mix", "Headphone level", "Master channel",
     "Master in headphones when no cue",
 };
-const char *audio_row_name(int i) { return i >= 0 && i < NAUDIO ? AUD_NAMES[i] : ""; }
+int audio_row_count(void) {
+    return g_set.out_mode==OUT_DECK_QUAD?4:g_set.out_mode==OUT_DECK_TWO?3:NAUDIO;
+}
+const char *audio_row_name(int i) {
+    if (i<0 || i>=audio_row_count()) return "";
+    if (i && g_set.out_mode==OUT_DECK_QUAD)
+        return i==1?"Audio interface":i==2?"Deck A stereo pair":"Deck B stereo pair";
+    if (i && g_set.out_mode==OUT_DECK_TWO) return i==1?"Deck A output":"Deck B output";
+    return AUD_NAMES[i];
+}
 
 static void dev_label(const char *name, char *b, size_t n) {
     if (!name[0]) { snprintf(b, n, "SYSTEM DEFAULT"); return; }
@@ -405,6 +421,16 @@ static void dev_label(const char *name, char *b, size_t n) {
 }
 
 void audio_row_value(int i, char *b, size_t n) {
+    if (i>0 && g_set.out_mode==OUT_DECK_QUAD) {
+        if (i==1) dev_label(g_set.quad_dev,b,n);
+        else snprintf(b,n,"%s",((i==3)^g_set.pair_swap)?"3 - 4":"1 - 2");
+        return;
+    }
+    if (i>0 && i<=2 && g_set.out_mode==OUT_DECK_TWO) {
+        const char *name=g_set.deck_dev[i-1];
+        snprintf(b,n,"%s",*name?name:"SELECT OUTPUT");
+        return;
+    }
     switch (i) {
     case 0: snprintf(b, n, "%s", OUT_MODE_NAMES[g_set.out_mode]); break;
     case 1: dev_label(g_set.out_dev, b, n); break;
@@ -430,12 +456,31 @@ static void cycle_device(char *cur, size_t sz, int dir) {
 }
 
 void audio_apply_routing(void) {
-    dvs_stop(); link_stop();
-    g_eng.out_mode = g_set.out_mode;
-    engine_routing_apply(g_set.out_dev, g_set.cue_dev);
+    dvs_stop();
+    /* A control-only WiFi host keeps its controllers while changing outputs.
+     * The decoded sample rate stays fixed across device changes. */
+    if (!library_host() || (!split_decks(g_set.out_mode) && !split_decks(g_eng.out_mode))) link_stop();
+    if (g_set.out_mode==OUT_DECK_TWO) engine_routing_apply(g_set.deck_dev[0],g_set.deck_dev[1]);
+    else if (g_set.out_mode==OUT_DECK_QUAD) engine_routing_apply(g_set.quad_dev,NULL);
+    else engine_routing_apply(g_set.out_dev, g_set.cue_dev);
 }
 
 void audio_row_change(int i, int dir) {
+    if (i<0 || i>=audio_row_count()) return;
+    if (i && g_set.out_mode==OUT_DECK_QUAD) {
+        if (i==1) { cycle_device(g_set.quad_dev,sizeof g_set.quad_dev,dir); audio_apply_routing(); }
+        else {
+            /* Swap together so the two decks can never share a pair. */
+            engine_lock();
+            g_eng.pair_swap=g_set.pair_swap=!g_set.pair_swap;
+            engine_unlock();
+        }
+        return;
+    }
+    if (i && g_set.out_mode==OUT_DECK_TWO) {
+        cycle_device(g_set.deck_dev[i-1],sizeof g_set.deck_dev[0],dir);
+        audio_apply_routing(); return;
+    }
     switch (i) {
     case 0: g_set.out_mode = (g_set.out_mode + dir + NOUTMODES) % NOUTMODES; audio_apply_routing(); break;
     case 1: cycle_device(g_set.out_dev, sizeof g_set.out_dev, dir); audio_apply_routing(); break;
@@ -496,7 +541,7 @@ void layout_row_value(int i, char *b, size_t n) {
 void layout_row_change(int i, int dir) {
     if (!i) {
         Deck *b = &g_eng.deck[1];
-        if (!g_set.single && (b->playing || b->cue_preview || b->play_wait)) {
+        if (!layout_single_deck() && (b->playing || b->cue_preview || b->play_wait)) {
             ui_toast("Stop deck B before switching"); return;
         }
         link_stop(); dvs_stop();
@@ -508,6 +553,10 @@ void layout_row_change(int i, int dir) {
         int at = 0; while (at < 5 && modes[at] != g_set.single) at++;
         at = (at + (dir > 0 ? 1 : 4)) % 5;
         g_set.single = modes[at];
+        if (g_set.single<2) {
+            /* Leaving a controller layout must also restore local sound. */
+            g_set.sharing=0;
+        }
         if (g_set.single == 3 || g_set.single == 4) {
             /* Host mode is also the Share Library topology. Keep an explicitly
              * chosen Sync role; infer only when this is a fresh configuration. */

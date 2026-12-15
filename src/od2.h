@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.41"
+#define OD2_VERSION "1.414"
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs
@@ -400,11 +400,12 @@ typedef struct Engine {
     float   mg_ring[30]; int mg_ri, mg_rn;
     int     xcurve;               /* crossfader curve, see XCURVE_NAMES */
     float   xf_s;                 /* smoothed crossfader position (audio thread) */
-    int     fx_type[2][2];        /* [deck][0 up, 1 down] */
+    _Atomic int fx_type[2][2];    /* UI / remote selection read by audio callback */
     int     play_quant;           /* PLAY quantized while SYNC is on */
     int     stem_fade;            /* STEM_FADE_*: how fast a stem mutes / comes back */
     /* audio routing (see engine_routing_apply) */
-    int     out_mode;             /* OUT_STEREO, OUT_SPLIT, OUT_QUAD, OUT_TWO */
+    int     out_mode, pair_swap;
+    atomic_int preview_route;    /* 0 normal, 1 A, 2 B, 3 busy, 4 unavailable */
     int     out_channels;         /* channels of the master device as opened */
     int     master_mono;
     int     pfl[2];               /* headphone cue per deck */
@@ -432,7 +433,8 @@ typedef struct Engine {
 
 extern Engine g_eng;
 
-enum { OUT_STEREO, OUT_SPLIT, OUT_QUAD, OUT_TWO, NOUTMODES };
+enum { OUT_STEREO, OUT_SPLIT, OUT_QUAD, OUT_TWO, OUT_DECK_QUAD, OUT_DECK_TWO, NOUTMODES };
+static inline int split_decks(int mode) { return mode==OUT_DECK_QUAD || mode==OUT_DECK_TWO; }
 extern const char *OUT_MODE_NAMES[NOUTMODES];
 int     engine_open(int want_rate, int block, int offline);
 /* (re)open the output device(s) for the routing settings; keeps the rate */
@@ -738,6 +740,8 @@ typedef struct {
     int quant_div;
     /* dual-screen presentation. */
     int dual_view;         /* reserved for the detailed dual-display submenu */
+    int pair_swap;
+    char deck_dev[2][256], quad_dev[256];
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
@@ -877,6 +881,8 @@ void        gain_row_change(int i, int dir);
 void        gain_apply(void);
 /* audio routing submenu rows (settings.c) */
 #define NAUDIO 9
+int audio_row_count(void);
+int audio_row_height(void);
 const char *audio_row_name(int i);
 void        audio_row_value(int i, char *buf, size_t n);
 void        audio_row_change(int i, int dir);

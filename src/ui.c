@@ -1559,7 +1559,10 @@ static double overview_strip(int slot, const Track *t, double len, int y0) {
     if (ot->tex) SDL_RenderCopy(R, ot->tex, NULL, &dst);
     /* Hotcue regions are drawn over the cached waveform so their theme colors
      * remain visible without rebuilding the expensive overview texture. */
-    if (slot < 2) draw_cue_regions(remote_library_client()?&remote_decks[assigned_deck_b()].cues:&g_eng.deck[slot].cues, len, y0);
+    if (slot < 2) {
+        int side=layout_double_multiplayer()?slot:assigned_deck_b();
+        draw_cue_regions(remote_library_client()?&remote_decks[side].cues:&g_eng.deck[slot].cues, len, y0);
+    }
     return len;
 }
 
@@ -1868,14 +1871,17 @@ static void draw_mixer(int y0) {
         if (left) text(F_SEMI, lf, lx, ty, dc, b); else text_r(F_SEMI, lf, lx, ty, dc, b);
         int live = fx_label(b, sizeof b, k, d->fx_amt);
         Col fc = live ? TEXT : FAINT;
+        /* Fader and stick values are local. Transport flags follow the host. */
+        if (layout_double_multiplayer() && remote_decks[k].track) d=&remote_decks[k];
         if (d->hpf_lock) {
             char hb[24]; snprintf(hb, sizeof hb, "  +HPF %d", (int)g_eng.hpf_hz);
-            if (d->fx_amt[0] < 0.05f && d->fx_amt[1] < 0.05f) snprintf(b, sizeof b, "HPF LOCK %d", (int)g_eng.hpf_hz);
+            if (!live) snprintf(b, sizeof b, "HPF LOCK %d", (int)g_eng.hpf_hz);
             else strncat(b, hb, sizeof b - strlen(b) - 1);
             fc = HPFC;
         }
         if (left) text(F_SEMI, lf, lx, ty + lr, fc, b); else text_r(F_SEMI, lf, lx, ty + lr, fc, b);
-        snprintf(b, sizeof b, "LOOP %s%g", d->loop_beats < 1 ? "1/" : "", d->loop_beats < 1 ? 1 / d->loop_beats : d->loop_beats);
+        if (d->loop_beats<=0) snprintf(b,sizeof b,"LOOP OFF");
+        else snprintf(b, sizeof b, "LOOP %s%g", d->loop_beats < 1 ? "1/" : "", d->loop_beats < 1 ? 1 / d->loop_beats : d->loop_beats);
         if (left) text(F_SEMI, lf, lx, ty + 2 * lr, d->loop_on ? LOOPC : FAINT, b); else text_r(F_SEMI, lf, lx, ty + 2 * lr, d->loop_on ? LOOPC : FAINT, b);
         snprintf(b, sizeof b, "KEY LOCK %s", d->keylock ? "ON" : "OFF");
         if (left) text(F_SEMI, lf, lx, ty + 3 * lr, d->keylock ? MTC : FAINT, b); else text_r(F_SEMI, lf, lx, ty + 3 * lr, d->keylock ? MTC : FAINT, b);
@@ -2330,6 +2336,13 @@ static void draw_editor(void) {
     backdrop();
     surface(0, 0, SCREEN_W, 62);
     text(F_BOLD, 24, 14, 4, TEXT, "GRID EDITOR");
+    int route=g_eng.preview_route;
+    if (!remote_library_client() && split_decks(g_eng.out_mode) && !g_eng.dev && !g_eng.offline) route=4;
+    if (route) {
+        const char *warning=route==1?"PREVIEW ON DECK A":route==2?"PREVIEW ON DECK B":
+            route==3?"PREVIEW PAUSED - PAUSE A DECK":"CHECK SPLIT OUTPUTS";
+        text_fit(F_BOLD,16,184,9,SCREEN_W-325,LOOPC,warning);
+    }
     if (!t) { draw_hints(SCREEN_H - 44); return; }
     if (t->artist[0]) snprintf(b, sizeof b, "%s - %s", t->artist, t->title); else snprintf(b, sizeof b, "%s", t->title);
     text_fit(F_SEMI, 17, 14, 36, SCREEN_W - 250, DIM, b);
@@ -2567,18 +2580,23 @@ static void draw_gain(void) {
     text_fit(F_SEMI, 15, 20, y + 50, SCREEN_W - 40, TEXT, b);
 }
 
+int audio_row_height(void) {
+    int avail=(SCREEN_H-44-8-100-56)/audio_row_count();
+    return avail<36?36:avail>50?50:avail;
+}
 static void draw_audio(void) {
     char b[300];
     backdrop();
     surface(0, 0, SCREEN_W, 50);
     text(F_BOLD, 24, 14, 10, TEXT, "AUDIO ROUTING & HEADPHONE CUE");
     /* rows shrink on short screens so the status panel (~100 px) still fits */
-    const int top = 56, avail = (SCREEN_H - 44 - 8 - 100 - top) / NAUDIO, row_h = avail < 50 ? (avail < 36 ? 36 : avail) : 50;
-    for (int i = 0; i < NAUDIO; i++) {
+    const int top=56, row_h=audio_row_height(), count=audio_row_count();
+    for (int i = 0; i < count; i++) {
         int y = top + i * row_h, sel = i == g_ui.sub_sel;
         if (sel) { selbar(0, y, SCREEN_W, row_h - 3); col(TEXT); fill(0, y, 4, row_h - 3); }
         else { col(PANEL); fill(0, y + row_h - 3, SCREEN_W, 1); }
-        if (i == 3 || i == 4) { col(DECKC[i - 3]); fill(10, y + 10, 4, row_h - 23); }
+        int first=count==NAUDIO?3:count-2;
+        if (i==first || i==first+1) { col(DECKC[i-first]); fill(10, y + 10, 4, row_h - 23); }
         int ty = y + (row_h - 3 - 24) / 2;
         text(F_SEMI, 20, 22, ty, sel ? TEXT : DIM, audio_row_name(i));
         audio_row_value(i, b, sizeof b);
@@ -2587,8 +2605,21 @@ static void draw_audio(void) {
         if (sel) { text(F_BOLD, 20, 278, ty, DIM, "<"); text(F_BOLD, 20, vx + 14, ty, DIM, ">"); }
     }
     /* what is actually open, and what the mode means */
-    int y = top + NAUDIO * row_h + 8;
+    int y = top + count * row_h + 8;
     surface(8, y, SCREEN_W - 16, SCREEN_H - 44 - y - 8);
+    if (split_decks(g_set.out_mode)) {
+        int two=g_set.out_mode==OUT_DECK_TWO;
+        const char *status=two?"Choose two different stereo devices.":"Choose an interface with at least four output channels.";
+        if (g_eng.dev) status=two?"Both stereo outputs are open.":"Interface open. Changing either pair swaps both decks.";
+        else if (two && *g_set.deck_dev[0] && *g_set.deck_dev[1] && strcmp(g_set.deck_dev[0],g_set.deck_dev[1]))
+            status="Output unavailable. Check both devices.";
+        else if (!two && !g_eng.offline) status="Output unavailable. Check the four-channel interface.";
+        text_fit(F_BOLD,17,20,y+10,SCREEN_W-40,g_eng.dev?GOOD:LOOPC,status);
+        text_fit(F_SEMI,16,20,y+40,SCREEN_W-40,TEXT,"Independent stereo feeds with deck volume, EQ and FX. Crossfader bypassed.");
+        text_fit(F_SEMI,16,20,y+66,SCREEN_W-40,TEXT,"Grid preview uses a paused deck. Pause one deck if both are playing.");
+        draw_hints(SCREEN_H-44);
+        return;
+    }
     if (g_eng.dev) snprintf(b, sizeof b, "Master now on: %s  \xC2\xB7  %d ch  \xC2\xB7  %d Hz", g_eng.dev_name[0] ? g_eng.dev_name : "system default", g_eng.out_channels, g_eng.rate);
     else snprintf(b, sizeof b, "No audio output open -- check log.txt");
     text_fit(F_SEMI, 15, 20, y + 8, SCREEN_W - 40, g_eng.dev ? GOOD : BARC, b);

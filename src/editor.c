@@ -76,6 +76,7 @@ void editor_open(const char *path, const char *cache_dir) {
     g_ed.t = t; g_ed.open = 1; g_ed.zoom = 4.f; g_ed.anchor = -1;
     cues_load(cache_dir, t->path, &g_ed.cues);
     engine_lock();
+    g_eng.preview_route=split_decks(g_eng.out_mode) && !g_eng.dev && !g_eng.offline?4:0;
     g_eng.ed_track = t; g_eng.ed_pos = 0; g_eng.ed_playing = 0; g_eng.ed_metro = 1; g_eng.ed_last_beat = -1000000;
     engine_unlock();
     atomic_fetch_add(&g_eng.ed_jumps, 1);
@@ -177,6 +178,7 @@ void editor_seek_beats(int n) {
 
 void editor_toggle_play(void) {
     if (!g_ed.t) return;
+    if (split_decks(g_eng.out_mode) && !g_eng.offline && !g_eng.dev) return;
     engine_lock();
     g_eng.ed_playing = !g_eng.ed_playing;
     g_eng.ed_last_beat = -1000000;

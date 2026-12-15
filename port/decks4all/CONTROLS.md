@@ -84,6 +84,27 @@ In Button & MIDI mapping, LEFT and RIGHT switch profiles. The original
 double-deck file stays in mapping.conf. Single uses mapping-single.conf.
 Local transport is mapped to Deck A even on network player B.
 
+## Split Deck audio routing
+
+On the computer or device playing the audio, open Settings → Audio routing.
+Use a double-deck layout for independent A and B playback.
+
+- **SPLIT DECK / 4 OUT** uses one interface. Select it, then change either
+  stereo pair to swap A and B between outputs 1–2 and 3–4.
+- **SPLIT DECK / 2 DEVICES** uses separate stereo outputs. Choose a different
+  named output for each deck. Both devices must open before sound starts.
+
+Set up before playing. Opening devices interrupts audio. Two independent
+devices can have different latency. For closely matched timing, use one
+four-output interface. Each deck keeps trim, EQ, FX and channel volume.
+Manual master gain and limiting remain active. The internal crossfader,
+automatic master leveling, mono sum and headphone mix are bypassed.
+
+The Grid Editor header shows which paused deck carries preview and metronome.
+If both decks are idle, a new preview defaults to B. If both are busy, preview
+pauses. Free a deck and tap START to resume. Check the external mixer before
+previewing because audio goes directly to that pair regardless of deck volume.
+
 ## Two handhelds
 
 1. Use the same alpha 2 build on both units. Join the same trusted private LAN and select Single Deck Multiplayer
