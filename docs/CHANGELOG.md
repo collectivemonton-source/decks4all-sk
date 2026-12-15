@@ -26,6 +26,8 @@
   nudge was applied locally instead of being sent to the host.
 - Added per-deck tempo nudge actions (A/B tempo +/-) to button mapping so
   tempo can be mapped to any button in any layout including multiplayer.
+- Fixed: tapping START in the grid editor did nothing when the editor was opened from
+  the browser (the browser flag stayed on and blocked the tap), so the preview could not be played.
 
 ## 1.420
 
