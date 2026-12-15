@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed tempo analysis reading some 125 BPM house and indie dance tracks at
+  250. A bass note on every off-beat no longer counts as a kick: doubling to
+  233 BPM or more now also needs real kick-band energy on the off-beat.
+  Refreshed the analysis cache.
+
 ## 1.43
 
 - Improved octave detection for tempo analysis: added harmonic comb filter

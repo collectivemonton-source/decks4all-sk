@@ -652,11 +652,20 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
                 /* The double is 233+: require clear off-beat evidence from
                  * BOTH kick and all-onset bands.  The old test used only kick,
                  * which was fooled by syncopated bass (e.g. 180 BPM read as
-                 * 240 because the bass pattern has a strong off-beat). */
+                 * 240 because the bass pattern has a strong off-beat).
+                 * The onsets are log-energy rises, so a quiet off-beat bass
+                 * note scores almost like a kick (indie dance at 125 read as
+                 * 250). A real double has the same kick on the off-beat: also
+                 * require >= 30 % of the beat's kick-band ENERGY there. */
                 double so, so2; refine_t(o, n, bb, 0.003, &so); refine_t(o, n, 2 * bb, 0.003, &so2);
                 double ra = offbeat_ratio(o, n, bb), ga = so > 0 ? so2 / so : 0;
+                float *el = malloc(n * sizeof(float));
+                for (int t = 0; t < n; t++) el[t] = expf(a->env_low.v[t]);
+                double re = offbeat_ratio(el, n, bb);
+                free(el);
                 comb_S = (rl + ra) / 2; comb_G = (gk + ga) / 2;
-                dbl = rl >= 0.7 && ra >= 0.55 && gk >= 1.25;
+                dbl = rl >= 0.7 && ra >= 0.55 && gk >= 1.25 && re >= 0.3;
+                if (getenv("OD2_DEBUG_TEMPO")) fprintf(stderr, "  high zone: onsets off-beat %.2f, gain %.2f, kick energy off-beat %.2f\n", ra, ga, re);
             }
             else {
                 /* 88-116 BPM: the double (176-232) is the hardcore / frenchcore / D&B
