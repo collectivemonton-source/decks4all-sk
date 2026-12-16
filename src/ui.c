@@ -1289,7 +1289,7 @@ typedef struct {
     int64_t tag[RING_MAX];
     int     comp[RING_MAX];      /* wave columns available when computed */
     uint8_t dirty[RING_MAX];
-    const Track *t; float zoom; int gen;
+    const Track *t; const void *wave; float zoom; int gen;
     int lanes;                   /* -1 the 3-band waveform, else stem lanes (bits: muted stems) */
 } WaveRing;
 static WaveRing rings[2][3];
@@ -1372,9 +1372,10 @@ static void ring_draw(WaveRing *w, const Track *t, double pos, float zoom, doubl
     int cols = lanes >= 0 ? atomic_load_explicit(&((Track *)t)->swave_cols, memory_order_acquire)
                           : atomic_load_explicit(&((Track *)t)->wave_cols, memory_order_acquire);
     float gain = t->wave_gain;
-    if (w->t != t || w->zoom != zoom || w->gen != g_skin_gen || w->lanes != lanes) {
+    const void *cur_wave = lanes >= 0 ? (const void*)t->swave : (const void*)t->wave;
+    if (w->t != t || w->wave != cur_wave || w->zoom != zoom || w->gen != g_skin_gen || w->lanes != lanes) {
         for (int s = 0; s < RING; s++) w->tag[s] = INT64_MIN;
-        w->t = t; w->zoom = zoom; w->gen = g_skin_gen; w->lanes = lanes;
+        w->t = t; w->wave = cur_wave; w->zoom = zoom; w->gen = g_skin_gen; w->lanes = lanes;
     }
     double P = pos * pps;                              /* playhead, absolute source pixels */
     int64_t X0 = (int64_t)floor(P - cx * speed);
