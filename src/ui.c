@@ -3389,10 +3389,10 @@ static void draw_player(void) {
     if(remote) {
         static unsigned seen[2];
         if(seen[screen_index]!=remote_revision[side]) {
-            g_wr[0].t=NULL; g_ovt[0].t=NULL;
+            g_wr[side].t=NULL; g_ovt[side].t=NULL;
             seen[screen_index]=remote_revision[side];
         }
-        g_disp[0]=remote_seconds(side);
+        g_disp[side]=remote_seconds(side);
     }
     int u = player_unit(), w = SCREEN_W, h = SCREEN_H;
     int top = 2*u+28+guide_height(), bottom = h-3*u;

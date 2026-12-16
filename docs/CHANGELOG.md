@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.1
+
+- Fixed multiplayer library sharing (LIBRARY SHARING mode): loading a new
+  track on the host while the client's library browser was open caused the
+  client waveform to show a few beats of the previous track until the user
+  zoomed in or out. The waveform ring-buffer texture cache was always
+  invalidated at index 0; it now uses the correct deck index (0 for player A,
+  1 for player B).
+- Fixed waveform scrolling in the same mode: the display position used for
+  scrolling the waveform was written to index 0 regardless of which player
+  the client is, so player-B clients saw the scroll position snap to position
+  zero every frame, producing the skip-and-jump effect.
+
 ## 1.5
 
 - Fixed tempo analysis reading some 125 BPM house and indie dance tracks at
