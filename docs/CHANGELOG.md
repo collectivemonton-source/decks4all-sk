@@ -61,6 +61,10 @@
   view): the selected control is framed, and both decks' selected controls
   and values are shown large over the crossfader. In Single Deck the same
   button opens the deck's MIXER panel.
+- Added Settings > Layout > Deck B's EQ / stem fader order: MIRRORED makes the
+  Double Deck mixer strip a mirror image, deck B's EQ bars (or stem faders)
+  running from its edge inwards like deck A's, HI next to GAIN on both sides.
+  The default, SAME AS DECK A, is the strip as before.
 
 ## 1.43
 

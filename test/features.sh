@@ -83,3 +83,14 @@ grep -qx 'text_size = 2' "$base/text/settings.conf"
 OD2_DATA="$base/text" OD2_RES=1024x768 OD2_SECONDS=1 OD2_SCRIPT="" build/decks4all.host >"$base/text-restart.log" 2>&1
 grep -q 'text size 2: layout 800x600' "$base/text-restart.log"
 echo "Text size: LARGE 912x684, LARGEST 800x600, saved and restored"
+# Settings > Layout > Deck B's EQ / stem fader order: off by default, MIRRORED
+# is saved, and the next start keeps it.
+mkdir "$base/mirror"
+OD2_DATA="$base/mirror" OD2_SECONDS=2 OD2_SCRIPT="0:settings=1,0.5:settings=0" build/decks4all.host >"$base/mirror-default.log" 2>&1
+grep -qx 'layout_mirror_strip = 0' "$base/mirror/settings.conf"
+OD2_DATA="$base/mirror" OD2_SECONDS=2 \
+OD2_SCRIPT="0:settings=1,0:sub=6,0:subsel=12,0.5:press=RIGHT,0.5:release=RIGHT,1:settings=0" build/decks4all.host >"$base/mirror.log" 2>&1
+grep -qx 'layout_mirror_strip = 1' "$base/mirror/settings.conf"
+OD2_DATA="$base/mirror" OD2_SECONDS=2 OD2_SCRIPT="0:settings=1,0.5:settings=0" build/decks4all.host >"$base/mirror-restart.log" 2>&1
+grep -qx 'layout_mirror_strip = 1' "$base/mirror/settings.conf"
+echo "Mirrored mixer strip: off by default, saved and restored"
