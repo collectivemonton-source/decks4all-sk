@@ -93,6 +93,11 @@ static float  g_inv[4];
 static SDL_Joystick *g_joy;
 static SDL_GameController *g_gc;          /* desktop: any standard gamepad, by position */
 int g_desktop;                             /* not started by the PortMaster launcher */
+#if defined(__IPHONEOS__) || defined(__ANDROID__)
+int g_touch = 1;
+#else
+int g_touch;
+#endif
 static int g_pad_native;                   /* raw joystick indices (ROCKNIX map / pad.conf) */
 static int pad_native(void) {
     const char *p = getenv("OD2_PAD");
@@ -733,6 +738,14 @@ static void browser_press(int b) {
     }
     if (g_bd.open) { dlg_press(b); return; }
     if (g_bd.move >= 0) { move_press(b); return; }
+    if (g_fn_held) {
+        if (b == B_L1 || b == B_R1) {
+            browser_tab(tab_of_view() + (b == B_R1 ? 1 : -1));
+            ui_toast("%s", TAB_NAMES[g_ui.tab]);
+            return;
+        }
+        /* other FN+buttons fall through to plain browser behaviour */
+    }
     if (g_held[B_SELECT]) {
         switch (b) {
         case B_UP: case B_DOWN:
@@ -802,7 +815,7 @@ static void browser_click(int x, int y, int button, int clicks) {
         else if (h == HIT_PAGE) browser_press(arg ? B_R1 : B_L1);
         else if (h == HIT_ROW && arg >= 0 && arg < n) {
             g_ui.sel = arg;
-            if (clicks >= 2 || link_remote_library_entry(arg)->kind != LIB_TRACK) {
+            if (g_touch || clicks >= 2 || link_remote_library_entry(arg)->kind != LIB_TRACK) {
                 int deck = x >= SCREEN_W / 2 ? 1 : 0;
                 if (!layout_double_multiplayer()) deck = assigned_deck_b();
                 link_remote_library_request(g_ui.sel, deck);
@@ -850,7 +863,7 @@ static void browser_click(int x, int y, int button, int clicks) {
         if (arg < 0 || arg >= g_lib.n) break;
         g_ui.sel = arg;
         if (button == 3) open_menu();
-        else if (clicks >= 2 || g_lib.e[arg].kind != LIB_TRACK) load_to(g_lib.e[arg].kind == LIB_TRACK && x >= SCREEN_W / 2);
+        else if (g_touch || clicks >= 2 || g_lib.e[arg].kind != LIB_TRACK) load_to(g_lib.e[arg].kind == LIB_TRACK && x >= SCREEN_W / 2);
         break;
     }
 }
@@ -958,9 +971,9 @@ static void settings_press(int b) {
     if (g_ui.sub == 1) { mapping_menu_press(b); return; }
     if (g_ui.sub == 5) { rows_menu_press(b, NSTEMROWS, stem_row_change); return; }
     if (g_ui.sub == 8) { rows_menu_press(b, DVS_ROWS, dvs_change); return; }
-    if (g_ui.sub == 7) { rows_menu_press(b, LINK_ROWS, link_change); return; }
-    if (g_ui.sub == 6) {
-        rows_menu_press(b, NLAYOUTROWS, layout_row_change);
+    if (g_ui.sub == 7 || g_ui.sub == 6) {
+        if (g_ui.sub == 7) rows_menu_press(b, LINK_ROWS, link_change);
+        else rows_menu_press(b, NLAYOUTROWS, layout_row_change);
         if (map_single != !!layout_single_deck()) {
             map_single = !!layout_single_deck();
             mapping_load(g_data);
@@ -1337,6 +1350,70 @@ static float reach_scale(int a, float v) {
     return r > 1 ? 1 : r < -1 ? -1 : r;
 }
 
+/* SDL still delivers ordinary taps as mouse clicks. Track the actual fingers
+ * here so each waveform can have its own drag, even when fingers cross. */
+typedef struct {
+    int active, playing, moved;
+    SDL_TouchID device;
+    SDL_FingerID finger;
+    unsigned serial;
+    float x, jog;
+    Uint32 at;
+    double span;
+} WaveDrag;
+static WaveDrag drags[2];
+
+static int wave_active(int k) {
+    WaveDrag *w = &drags[k];
+    const Deck *d = &g_eng.deck[k];
+    if (g_ui.browser || g_ui.settings || g_ed.open || remote_library_client() ||
+        (layout_single_deck() && (k || (g_ui.mixer_open && !g_set.hide_mixer))) ||
+        !d->track || d->track->serial != w->serial || d->playing != w->playing)
+        w->active = 0;
+    return w->active;
+}
+
+static void wave_touch(const SDL_TouchFingerEvent *e) {
+    if (e->type == SDL_FINGERDOWN) {
+        double span;
+        int k = ui_wave_hit((int)(e->x * SCREEN_W), (int)(e->y * SCREEN_H), &span);
+        if (k < 0 || wave_active(k)) return;
+        Deck *d = &g_eng.deck[k];
+        if (!deck_ready(d) || g_ui.browser || g_ui.settings || g_ed.open) return;
+        drags[k] = (WaveDrag){.active=1, .playing=d->playing, .device=e->touchId,
+            .finger=e->fingerId, .serial=d->track->serial, .x=e->x, .at=e->timestamp, .span=span};
+        return;
+    }
+    for (int k = 0; k < 2; k++) {
+        WaveDrag *w = &drags[k];
+        if (!wave_active(k) || w->device != e->touchId || w->finger != e->fingerId) continue;
+        if (e->type == SDL_FINGERUP) { w->active = 0; return; }
+        float dx = w->x - e->x;  /* dragging the waveform left advances the playhead */
+        if (!dx || (!w->moved && fabsf(dx)*SCREEN_W < 4)) return;
+        Deck *d = &g_eng.deck[k];
+        if (d->playing) {
+            /* Full bend at 1.5 screen widths/s. Bound coalesced event bursts. */
+            float ms = fmaxf(8, e->timestamp - w->at);
+            w->jog = fminf(1, fmaxf(-1, dx * 1000 / (1.5f * ms)));
+        } else {
+            g_pending_cue[k] = 0;
+            double end = fmax(0, deck_length(d) - 1.0/d->track->rate);
+            deck_seek_seconds(d, fmin(end, fmax(0, deck_seconds(d) + dx*w->span)));
+        }
+        w->moved = 1;
+        w->at = e->timestamp;
+        w->x = e->x;
+        return;
+    }
+}
+
+static void wave_cancel(void) {
+    for (int k=0; k<2; k++) {
+        if (drags[k].active) g_eng.deck[k].jog = 0;
+        drags[k].active = 0;
+    }
+}
+
 /* continuous controls, every frame */
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
@@ -1344,7 +1421,8 @@ static void continuous(float dt) {
     if (st[0] != 0 || st[1] != 0 || st[2] != 0 || st[3] != 0) g_last_input = now_seconds();
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
-        if (k && layout_single_deck()) continue;
+        int dragging = drags[k].active && wave_active(k);
+        if (k && layout_single_deck()) { d->jog = 0; continue; }
         float x = st[k * 2], y = st[k * 2 + 1];
         float ftarget = 0;                             /* stick FX: + up effect, - down effect */
         if (g_stick_used[k]) {                         /* a gesture was made: wait for the centre */
@@ -1396,6 +1474,8 @@ static void continuous(float dt) {
         float tg[2] = { ftarget > 0 ? ftarget : 0, ftarget < 0 ? -ftarget : 0 };
         for (int i = 0; i < 2; i++) if (g_ui.fx_lock[k][i]) tg[i] = g_ui.fx_lock_val[k][i];
         float jog=d->jog;
+        if (dragging && drags[k].moved && d->playing && now - drags[k].at < 80)
+            jog = drags[k].jog;
         link_sticks(k,&jog,tg);
         d->jog=jog;
         float a = dt * 18; if (a > 1) a = 1;
@@ -1606,10 +1686,18 @@ static int env_res(int *w, int *h) {
     return e && sscanf(e, "%dx%d", w, h) == 2;
 }
 
+static void main_viewport(SDL_Renderer *r) {
+    SDL_RenderSetLogicalSize(r, SCREEN_W, SCREEN_H);
+#ifdef __IPHONEOS__
+    extern void ios_layout(SDL_Renderer *, int, int);
+    ios_layout(r, SCREEN_W, SCREEN_H);
+#endif
+}
+
 static void desktop_resize(SDL_Window *win, SDL_Renderer *r, int w, int h) {
     if (!g_desktop || w < 64 || h < 64) return;
     screen_pick(w, h);
-    SDL_RenderSetLogicalSize(r, SCREEN_W, SCREEN_H);
+    main_viewport(r);
     ui_init(r);                         /* rebuild size-dependent wave caches */
     od2_log("window resize: %dx%d -> logical %dx%d", w, h, SCREEN_W, SCREEN_H);
     (void)win;
@@ -1684,6 +1772,18 @@ static void run_cmd(const char *c) {
         }
     } else if (IS("xfade")) g_eng.xfade = (float)v;
     else if (IS("click")) { int x=(int)v/10000, y=(int)v%10000; player_click(x,y,1); player_click(x,y,0); }
+    else if (IS("finger") && eq) {
+        int id; char phase; float x,y;
+        if (sscanf(eq+1, "%d_%c_%f_%f", &id, &phase, &x, &y) == 4) {
+            SDL_TouchFingerEvent e = { .touchId=1, .fingerId=id, .timestamp=SDL_GetTicks(),
+                .type=phase=='d' ? SDL_FINGERDOWN : phase=='u' ? SDL_FINGERUP : SDL_FINGERMOTION,
+                .x=x, .y=y };
+            wave_touch(&e);
+            continuous(0);
+            od2_log("touch %d%c A %.3f jog %.2f B %.3f jog %.2f",id,phase,
+                deck_seconds(&g_eng.deck[0]),g_eng.deck[0].jog,deck_seconds(&g_eng.deck[1]),g_eng.deck[1].jog);
+        }
+    }
     else if (IS("tags") && g_eng.deck[0].track) {
         const Track *t=g_eng.deck[0].track;
         od2_log("Deck tags %s / %s / %s",t->title,t->artist,t->key);
@@ -1877,6 +1977,7 @@ static void played_update(float dt) {
 
 static int run_test(void) {
     SDL_Init(0);
+    g_touch = envi("OD2_TEST_TOUCH", g_touch);
     { int w = 720, h = 720; env_res(&w, &h); screen_pick(w, h); }
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), 512, 1);
@@ -2038,6 +2139,11 @@ static void close_second(void) {
 
 static void update_second(int pw,int ph) {
     if (!g_set.dual) { close_second(); return; }
+#ifdef __IPHONEOS__
+    g_set.dual = 0;
+    ui_toast("Use one screen on iPhone");
+    return;
+#endif
     if (second_renderer) return;
 #ifdef __ANDROID__
     if (!presentation_show(1)) { g_set.dual=0; ui_toast("No secondary display detected"); return; }
@@ -2069,7 +2175,7 @@ static void update_second(int pw,int ph) {
 static void text_size_apply(SDL_Renderer *r) {
     screen_pick(g_phys_w, g_phys_h);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");    /* now scaled: smooth textures */
-    SDL_RenderSetLogicalSize(r, SCREEN_W, SCREEN_H);
+    main_viewport(r);
     ui_init(r);
     if (second_renderer) {
         SDL_RenderSetLogicalSize(second_renderer, SCREEN_W, SCREEN_H);
@@ -2090,6 +2196,10 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-') arg_music = argv[i];
     }
     g_desktop = plat_desktop();
+#ifdef __IPHONEOS__
+    arg_music = NULL;  /* Xcode launch arguments are not music paths. */
+    int background = 0;
+#endif
     if (g_desktop) {                               /* log next to the settings, not the terminal */
         char d[1024], p[1100];
         const char *e = getenv("OD2_DATA");
@@ -2152,7 +2262,7 @@ int main(int argc, char **argv) {
     SDL_RendererInfo ri; SDL_GetRendererInfo(r, &ri);
     int ow, oh; SDL_GetRendererOutputSize(r, &ow, &oh);
     od2_log("video: driver %s, renderer %s, output %dx%d", SDL_GetCurrentVideoDriver(), ri.name, ow, oh);
-    SDL_RenderSetLogicalSize(r, SCREEN_W, SCREEN_H);
+    main_viewport(r);
     SDL_ShowCursor(g_desktop ? SDL_ENABLE : SDL_DISABLE);
     if (g_desktop) SDL_SetWindowMinimumSize(win, 360, 300);
     if (ui_init(r) != 0) { od2_log("ui init failed"); return 1; }
@@ -2175,7 +2285,7 @@ int main(int argc, char **argv) {
     } else if (!g_gc) od2_log("pad: none found");
     g_ui.fn_key = plat_fn_open() > 0;            /* a handheld's FN key: the FN layer */
     g_ui.show_pad_debug = envi("OD2_PAD_DEBUG", 0);
-    g_ui.kb_hints = g_desktop && !g_gc && !g_joy;  /* a computer with no gamepad: key names */
+    g_ui.kb_hints = g_desktop && !g_touch && !g_gc && !g_joy;
     if (!audio_ok) ui_toast("NO AUDIO DEVICE -- check log.txt");
     g_ui.browser = 1;
     if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;   /* start on the first thing in the folder */
@@ -2192,8 +2302,36 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_QUIT: g_quit = 1; break;
+            case SDL_FINGERDOWN: case SDL_FINGERMOTION: case SDL_FINGERUP:
+                if (e.tfinger.touchId != SDL_MOUSE_TOUCHID && e.tfinger.windowID == SDL_GetWindowID(win) &&
+                    (g_touch || SDL_GetTouchDeviceType(e.tfinger.touchId) == SDL_TOUCH_DEVICE_DIRECT)) {
+                    wave_touch(&e.tfinger);
+                    g_last_input = now_seconds();
+                }
+                break;
+            case SDL_APP_WILLENTERBACKGROUND:
+                wave_cancel();
+                player_click(0,0,0);
+#ifdef __IPHONEOS__
+                background = 1;
+                if (g_eng.dev) SDL_PauseAudioDevice(g_eng.dev, 1);
+                if (g_eng.cue_dev) SDL_PauseAudioDevice(g_eng.cue_dev, 1);
+#endif
+                break;
+#ifdef __IPHONEOS__
+            case SDL_APP_DIDENTERFOREGROUND:
+                background = 0;
+                if (g_eng.dev) SDL_PauseAudioDevice(g_eng.dev, 0);
+                if (g_eng.cue_dev) SDL_PauseAudioDevice(g_eng.cue_dev, 0);
+                main_viewport(r);
+                if (g_ui.browser && !remote_library_client() && !g_bd.open && !is_virtual(g_lib.root) && !g_lib_filter[0])
+                    reopen_keep(cur_row() ? cur_row()->path : NULL);
+                break;
+#endif
             case SDL_WINDOWEVENT:
+                if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) wave_cancel();
                 if (e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED && g_desktop && e.window.windowID==SDL_GetWindowID(win)) {
+                    wave_cancel();
                     desktop_resize(win, r, e.window.data1, e.window.data2);
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {
                     if (secondary && e.window.windowID==SDL_GetWindowID(secondary)) {
@@ -2344,6 +2482,8 @@ int main(int argc, char **argv) {
                 }
                 break;
             case SDL_MOUSEMOTION:
+                if (g_touch && e.motion.windowID == SDL_GetWindowID(win) && (e.motion.state & SDL_BUTTON_LMASK))
+                    player_drag(e.motion.x);
                 if (e.motion.windowID == SDL_GetWindowID(win) && g_ui.settings && !g_ui.sub)
                     ui_settings_hover(e.motion.y);
                 break;
@@ -2422,6 +2562,10 @@ int main(int argc, char **argv) {
             }
             }
         }
+#ifdef __IPHONEOS__
+        /* Keep pumping UIKit without submitting Metal frames while suspended. */
+        if (background) { SDL_Delay(25); continue; }
+#endif
         double now = now_seconds();
         float dt = (float)(now - last); last = now;
         if (dt > 0.1f) dt = 0.1f;

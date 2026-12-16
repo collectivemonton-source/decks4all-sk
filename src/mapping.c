@@ -287,6 +287,11 @@ void mapping_defaults(void) {
     s[B_X] = ACT_A_HPF; s[B_Y] = ACT_A_TEMPO0; s[B_A] = ACT_B_HPF; s[B_B] = ACT_B_TEMPO0;
     s[B_L1] = ACT_A_LOOP_X2; s[B_L2] = ACT_A_LOOP_HALF; s[B_R1] = ACT_B_LOOP_X2; s[B_R2] = ACT_B_LOOP_HALF;
     s[B_L3] = ACT_A_JUMP_FWD; s[B_R3] = ACT_B_JUMP_FWD;
+    int *fn = g_pad_map[LAYER_FN];
+    hotcue_layer_defaults(fn);
+    fn[B_L1] = ACT_BANK; fn[B_R1] = ACT_SYNC_MASTER;
+    fn[B_L2] = ACT_LOOP_IN; fn[B_R2] = ACT_LOOP_OUT;
+    fn[B_L3] = ACT_SLIP; fn[B_R3] = ACT_VINYL;
     memset(g_midi_map, 0, sizeof g_midi_map);
 }
 
@@ -627,6 +632,7 @@ void mapping_save(void) {
     for (int b = 0; b < B_COUNT; b++)
         if (g_pad_map[LAYER_FN][b]) fprintf(f, "fn %s %s\n", BNAME[b], ACT[g_pad_map[LAYER_FN][b]].key);
     fprintf(f, "start_layer_saved 1\n");
+    if (!map_single) fprintf(f, "fn_layer_saved 1\n");
     if (map_single) fprintf(f,"performance_layer_saved 1\nsingle_controls 2\n");
     for (int a = 1; a < NACT; a++) {
         MidiBind *m = &g_midi_map[a];
@@ -644,12 +650,13 @@ void mapping_load(const char *data_dir) {
     int defaults[B_COUNT];
     memcpy(defaults,g_pad_map[LAYER_START],sizeof defaults);
     memset(g_pad_map,0,sizeof g_pad_map);
-    char line[256]; int start_saved = 0, perf_saved = 0, updated = 0;
+    char line[256]; int start_saved = 0, perf_saved = 0, updated = 0, fn_saved = 0;
     while (fgets(line, sizeof line, f)) {
         char w1[16], w2[16], w3[16], w4[32]; int ch, num;
         if (!strncmp(line,"single_controls 2",17)) { updated=1; continue; }
         if (!strncmp(line,"performance_layer_saved",23)) { perf_saved=1; continue; }
         if (!strncmp(line, "start_layer_saved", 17)) { start_saved = 1; continue; }
+        if (!strncmp(line, "fn_layer_saved", 14)) { fn_saved = 1; continue; }
         if (sscanf(line, "fn %15s %31s", w3, w4) == 2) {
             int b = btn_by_name(w3), a = act_by_key(w4);
             if (b >= 0 && b != B_SELECT && a && a != ACT_BROWSER && !action_continuous(a)) g_pad_map[LAYER_FN][b] = a;
@@ -684,6 +691,17 @@ void mapping_load(const char *data_dir) {
         for (int b=0;b<B_COUNT;b++)
             if (!g_pad_map[LAYER_START][b] && defaults[b]>=ACT_SYNC_MASTER && !pad_count(defaults[b]))
                 g_pad_map[LAYER_START][b]=defaults[b];
+    }
+    if (!map_single && !fn_saved) {                                   /* a pre-1.5.6 mapping: add hotcue FN layer defaults */
+        int *fn = g_pad_map[LAYER_FN];
+        int empty = 1;
+        for (int b = 0; b < B_COUNT && empty; b++) empty = !fn[b];
+        if (empty) {
+            hotcue_layer_defaults(fn);
+            fn[B_L1] = ACT_BANK; fn[B_R1] = ACT_SYNC_MASTER;
+            fn[B_L2] = ACT_LOOP_IN; fn[B_R2] = ACT_LOOP_OUT;
+            fn[B_L3] = ACT_SLIP; fn[B_R3] = ACT_VINYL;
+        }
     }
     if (!map_single && !start_saved) {                               /* a 1.1 mapping: add the stems layer, where free */
         int keep[B_COUNT]; memcpy(keep, g_pad_map[LAYER_START], sizeof keep);

@@ -24,7 +24,9 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.5.5"
+#ifndef OD2_VERSION
+#define OD2_VERSION "1.5.6"
+#endif
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs
@@ -79,6 +81,7 @@ extern int g_sw, g_sh;
 #define SCREEN_W g_sw
 #define SCREEN_H g_sh
 extern int g_desktop;
+extern int g_touch;
 void screen_pick(int w, int h);
 int  screen_text_pct(int level);    /* how much bigger a Text size level draws here, % */
 
@@ -912,6 +915,8 @@ void mapping_action(int a, int down);
 void ui_screen(int screen);
 void ui_drop_second(void);
 void player_click(int x, int y, int down);
+void player_drag(int x);
+int ui_wave_hit(int x, int y, double *span);
 void deck_perform(Deck *,int,int);
 void deck_hot(Deck *d, int slot);
 void deck_reloop(Deck *d);
@@ -923,16 +928,17 @@ static inline void configure_host_layout(void) {
     if (g_set.single!=3 && g_set.single!=4) return;
     g_set.sharing=3;
     g_set.dj_player=0;
-    if (g_desktop) g_set.wifi_topology=1;
-    else if (g_set.wifi_topology<2) g_set.wifi_topology=2+g_set.role;
+    /* iPhone uses the desktop window and storage paths. It is still a
+     * controller. Repair HOST saved by earlier phone builds on load. */
+    if (g_set.wifi_topology < 2)
+        g_set.wifi_topology = g_desktop && !g_touch ? 1 : 2 + g_set.role;
 }
 static inline int library_host(void) {
-    return g_set.sharing==3 && (((g_set.single==3 || g_set.single==4) && g_desktop) ||
-                                g_set.wifi_topology==1);
+    return g_set.sharing==3 && g_set.wifi_topology==1;
 }
 static inline int remote_library_client(void) {
     return g_set.sharing==3 && !library_host() &&
-           (g_set.wifi_topology>=2 || (!g_desktop && g_set.role));
+           (g_set.wifi_topology>=2 || ((!g_desktop || g_touch) && g_set.role));
 }
 static inline int layout_single_deck(void) {
     return g_set.single==1 || g_set.single==2 ||

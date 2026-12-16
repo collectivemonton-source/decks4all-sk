@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.6
+
+- **FN layer** (double deck): holding the FN key now gives instant access to
+  hot cues — face buttons and d-pad are HOT1–8, shoulders are BANK / SYNC
+  MASTER / LOOP IN / LOOP OUT, sticks are SLIP / VINYL. Existing
+  `mapping.conf` files are upgraded automatically on first run.
+- **Browser**: FN + L1 / R1 now switches tabs (FOLDERS › FAVORITES ›
+  PLAYLISTS › PREPARE › HISTORY). SELECT + L1 / R1 still works too.
+
 ## 1.5.5
 
 New library browser.

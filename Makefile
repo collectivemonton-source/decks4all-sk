@@ -18,7 +18,7 @@
 #   make dist       port + linux + windows + source
 #   make clean
 
-VERSION = 1.5.5
+VERSION = 1.5.6
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c \
@@ -66,6 +66,7 @@ UNAME := $(shell uname -s)
 ifeq ($(UNAME),Darwin)
 HOST_FLAGS = -I$$(sdl2-config --prefix)/include -framework CoreMIDI -framework CoreFoundation
 endif
+HDR += src/link_bonjour.inc
 host: build/decks4all.host
 build/decks4all.host: $(SRC) $(HDR)
 	mkdir -p build
@@ -194,12 +195,19 @@ dist: port linux windows source
 clean:
 	rm -rf build dist
 
-.PHONY: android android-tools checks
+.PHONY: ios ios-project android android-tools checks
+ios-project:
+	sh platform/ios/prepare.sh
+ios: ios-project
+	xcodebuild -project build/ios/decks4all.xcodeproj -scheme decks4all -configuration Release \
+	  -destination 'generic/platform=iOS' -derivedDataPath build/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
+
 android-tools:
 	sh platform/android/prepare.sh
 android:
 	sh platform/android/package.sh
 checks: host tempo-test
+	sh test/touch.sh
 	sh test/split_deck.sh
 	sh test/player_test.sh
 	sh test/features.sh
