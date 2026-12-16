@@ -6,7 +6,7 @@
 #include <stdlib.h>
 Settings g_set;
 
-static int track(int rate, double bpm, int pickup, double start, int seconds, int lo, int hats) {
+static int track(int rate, double bpm, int pickup, double start, int seconds, int lo, int hats, double bass) {
     atomic_store(&g_bpm_lo, lo);
     Analyzer *a = analyzer_new(rate, NULL);
     int16_t pcm[2048];
@@ -23,6 +23,8 @@ static int track(int rate, double bpm, int pickup, double start, int seconds, in
                 if (dt < .17) x = gain*sin(2*M_PI*65*dt)*exp(-22*dt);
                 dt -= .5*period;
                 if (hats && dt >= 0 && dt < .028) x += .55*sin(2*M_PI*6700*dt)*exp(-150*dt);
+                /* a short sub-bass note on the off-beat: no kick there */
+                if (bass && dt >= 0 && dt < .12) x += bass*sin(2*M_PI*50*dt)*fmin(1, dt/.004)*exp(-14*dt);
             }
             pcm[2*i] = pcm[2*i+1] = (int16_t)(x*32767);
         }
@@ -47,13 +49,15 @@ int main(void) {
     for (int p=0; p<4; ++p) {
         for (int k=-16; k<16; ++k)
             errors += grid_beat_in_bar(k,p) != (k+p+16)%4;
-        errors += track(44100,128,p,.037+p*.73,48,0,1);
+        errors += track(44100,128,p,.037+p*.73,48,0,1,0);
     }
-    errors += track(48000,127.5,1,.23,120,0,0);
-    errors += track(44100,127.99,2,.29,240,90,1);
-    errors += track(48000,123.456,3,8.21,300,0,1);
-    errors += track(44100,180,0,.3,60,0,0);
-    errors += track(48000,218,2,.3,60,0,0);
-    errors += track(44100,0,0,0,15,0,0);
+    errors += track(48000,127.5,1,.23,120,0,0,0);
+    errors += track(44100,127.99,2,.29,240,90,1,0);
+    errors += track(48000,123.456,3,8.21,300,0,1,0);
+    errors += track(44100,180,0,.3,60,0,0,0);
+    errors += track(48000,218,2,.3,60,0,0,0);
+    errors += track(44100,246,1,.3,60,0,0,0);       /* fast: the off-beat is the same kick */
+    errors += track(44100,125,1,.3,90,0,1,.25);     /* off-beat bass, not a kick: stays 125 */
+    errors += track(44100,0,0,0,15,0,0,0);
     return errors != 0;
 }

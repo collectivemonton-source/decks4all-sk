@@ -306,7 +306,9 @@ over the whole track -> candidates an octave apart form a family, and the
 sharpest family wins (this rejects the 2/3 and 4/3 tempos that off-beat hats
 create) -> start in 88-176 BPM and double while the off-beat holds the same
 kick (kick-band onsets on the half beat >= 70 % of the beat and >= 1.2x
-sharper kick fold at the double). It was tuned on house, tech house, techno,
+sharper kick fold at the double; to go above 233 the half beat must also
+carry >= 30 % of the beat's kick-band energy, so an off-beat bass note is
+not taken for a kick). It was tuned on house, tech house, techno,
 psytrance, hardstyle, hardcore and frenchcore up to 245, drum & bass, dubstep
 and hip-hop. With **Settings > BPM range** set
 (`g_bpm_lo` > 0), step 3 instead puts the tempo into `lo .. 2*lo`. The cache
