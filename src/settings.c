@@ -205,6 +205,7 @@ void settings_change(int i, int dir) {
 
 void settings_load(const char *data_dir) {
     snprintf(g_path, sizeof g_path, "%s/settings.conf", data_dir);
+    g_set.bcols = BC_DEFAULT;
     const char *e = getenv("OD2_FPS");
     if (e && *e) g_set.fps = atoi(e) >= 45 ? 60 : 30;
     FILE *f = fopen(g_path, "r");
@@ -242,6 +243,9 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "bpm_range")) g_set.bpm_range = v >= 0 && v < NBPMRANGES ? v : 0;   /* 1.0: migrated */
             else if (!strcmp(k, "key_shown_detected")) g_set.key_src = v != 0;
             else if (!strcmp(k, "browser_sort")) g_set.sort = v >= 0 && v < NSORT ? v : 0;
+            else if (!strcmp(k, "browser_columns")) g_set.bcols = v & ((1 << NBCOLS) - 1);
+            else if (!strcmp(k, "list_sort")) g_set.list_sort = v >= 0 && v <= NSORT ? v : 0;
+            else if (!strcmp(k, "prepare_remove_played")) g_set.prep_autoremove = !!v;
             else if (!strcmp(k, "out_mode")) g_set.out_mode = v < 0 || v >= NOUTMODES ? 0 : v;
             else if (!strcmp(k,"pair_swap")) g_set.pair_swap=!!v;
             else if (!strcmp(k, "master_mono")) g_set.master_mono = !!v;
@@ -317,6 +321,7 @@ void settings_save(void) {
     fprintf(f, "hotcue_mode_a = %d\nhotcue_mode_b = %d\n", g_set.hc_mode[0], g_set.hc_mode[1]);
     fprintf(f, "# hotcue_mode: stick up / down plays 0 the stick FX, 1 hot cues (stick + START switches)\n");
     fprintf(f, "browser_sort = %d\nkey_shown_detected = %d\n", g_set.sort, g_set.key_src);
+    fprintf(f, "browser_columns = %d\nlist_sort = %d\nprepare_remove_played = %d\n", g_set.bcols, g_set.list_sort, g_set.prep_autoremove);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);
     fprintf(f, "# TWO DEVICES: hp_sync_ms > 0 delays the master, < 0 the headphones; cue_buffer_ms = spare headphone buffer\nhp_sync_ms = %d\ncue_buffer_ms = %d\n", g_set.hp_sync, g_set.cue_margin);
     fprintf(f, "autogain = %d\nautogain_target = %d\nautogain_measure = %d\nautogain_max_boost = %d\n"
@@ -556,7 +561,7 @@ void layout_row_value(int i, char *b, size_t n) {
         int pct = screen_text_pct(g_set.text_size);
         if (!g_set.text_size) snprintf(b, n, "%s", TEXT_SIZE_NAMES[0]);
         else if (pct > 100) snprintf(b, n, "%s  (+%d %%)", TEXT_SIZE_NAMES[g_set.text_size], pct - 100);
-        else snprintf(b, n, "%s  (no room on this screen)", TEXT_SIZE_NAMES[g_set.text_size]);
+        else snprintf(b, n, "%s  (bigger browser rows)", TEXT_SIZE_NAMES[g_set.text_size]);
         return;
     }
     if (i == 12) { snprintf(b, n, "%s", g_set.lay_mirror ? "MIRRORED" : "SAME AS DECK A"); return; }

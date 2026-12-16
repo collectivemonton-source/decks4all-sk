@@ -455,13 +455,19 @@ static int SDLCALL network(void *unused) {
                n<=(int)sizeof(CachePacket) && ntohl(pkt.p[0])==CACHE_MAGIC) {
                 CachePacket cp={0}; memcpy(&cp,&pkt,n);
                 int len=n-(int)offsetof(CachePacket,bytes);
+                if (ntohl(cp.type)==ROW && ntohl(cp.count)) {
+                    /* 1.5.2 rows end after kind. cp is zero-filled, but
+                     * a missing musical key is encoded as -1, not C. */
+                    if (len==offsetof(RemoteLibEntry,bpm100))
+                        memset(cp.bytes+offsetof(RemoteLibEntry,key),0xff,sizeof(uint32_t));
+                    else if (len!=sizeof(RemoteLibEntry)) continue;
+                }
                 /* The control ACK/address can lag one packet behind the cache
                  * stream. The authenticated session id and target are enough
                  * on the trusted LAN; rejecting on the stale outbox address
                  * made a connected client lose its host waveform/editor. */
                 if(ntohl(cp.target)!=id || ntohl(cp.source)!=peer ||
                    (ntohl(cp.type)==STATE && len!=sizeof(View)) ||
-                   (ntohl(cp.type)==ROW && ntohl(cp.count) && len!=sizeof(RemoteLibEntry)) ||
                    (ntohl(cp.type)==PEAKS && len!=NBANDS*ntohl(cp.count))) continue;
                 SDL_LockMutex(mail);
                 if(head-cache_tail<DEPTH) incoming[head++%DEPTH]=cp;

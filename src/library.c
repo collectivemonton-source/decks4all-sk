@@ -58,7 +58,9 @@ void library_tags(const char *path,char *title,size_t tn,char *artist,size_t an,
     read_tags(path,title,tn,artist,an,key,kn);
 }
 
+static void scan_virtual(const char *dir);
 static void scan(const char *dir) {
+    if (!strncmp(dir, "@d4a/", 5)) { scan_virtual(dir); return; }
     char up[1024]; library_parent(dir, up, sizeof up);
     char dl[26][8];
     if (dir[0] && up[0]) {                             /* the parent folder */
@@ -73,6 +75,7 @@ static void scan(const char *dir) {
         for (int i = 0; i < nd; i++) { LibEntry *e = add(dl[i], dl[i], LIB_DIR); snprintf(e->title, sizeof e->title, "%s", dl[i]); snprintf(e->artist, sizeof e->artist, "drive"); }
         return;
     }
+    { size_t l = strlen(dir); if (l > 4 && !strcasecmp(dir + l - 4, ".xml")) xml_remember(dir); }
     if (rekordbox_open(dir,add)) return;
     DIR *d = opendir(dir);
     if (!d) return;
@@ -135,6 +138,7 @@ void library_note(const char *path, const AnalysisResult *r) {
     for (int i = 0; i < g_lib.n; i++) {
         if (!strcmp(g_lib.e[i].path, path)) {
             g_lib.e[i].bpm = r->bpm; g_lib.e[i].duration = r->duration; g_lib.e[i].key_det = r->key;
+            g_lib.e[i].lufs = r->lufs > LOUD_UNKNOWN + 1 ? r->lufs : 0;
             g_lib.e[i].state = r->bpm > 0 ? 1 : -1;
             g_lib.e[i].user_grid = r->user_grid;
         }
@@ -409,23 +413,28 @@ void library_open(const char *root, const char *cache, int rate) {
     g_set.bpm_range = k;
     atomic_store(&g_bpm_lo, k ? 50 + 10 * k : 0);
     library_revision++;
+    g_lib_filter[0] = 0;
     scan(root);
-    if (g_lib.n && !strstr(root,"/@playlist-")) qsort(g_lib.e, g_lib.n, sizeof(LibEntry), cmp_entry);
+    int view = library_view_of(root);
+    if (g_lib.n && !strstr(root,"/@playlist-") && view == VIEW_FOLDER) qsort(g_lib.e, g_lib.n, sizeof(LibEntry), cmp_entry);
     int cached = 0;
     for (int i = 0; i < g_lib.n; i++) {
         LibEntry *e = &g_lib.e[i];
         if (e->kind != LIB_TRACK) continue;
         if (!e->title[0]) read_tags(e->path, e->title, sizeof e->title, e->artist, sizeof e->artist, e->key, sizeof e->key);
+        if (g_set.bcols & (BC_ALBUM | BC_GENRE)) library_tags_ext(e->path, e->album, sizeof e->album, e->genre, sizeof e->genre);
         AnalysisResult r;
         e->key_det = -1;
         e->damaged = check_mark_load(cache, e->path);
         if (cache_load(cache, e->path, &r) == 0) {
             e->key_det = r.key;
             e->bpm = r.bpm; e->duration = r.duration; e->state = r.bpm > 0 ? 1 : -1; e->user_grid = r.user_grid;
+            e->lufs = r.lufs > LOUD_UNKNOWN + 1 ? r.lufs : 0;
             free(r.wave); cached++;
         }
     }
-    if (g_set.sort) library_sort(g_set.sort);
+    if (view == VIEW_FOLDER || view == VIEW_FAV) { if (g_set.sort) library_sort(g_set.sort); }
+    else if (view != VIEW_PLS && g_set.list_sort > 0) library_sort(g_set.list_sort - 1);
     od2_log("library: %s: %d folders, %d tracks (%d already analysed)%s", root[0] ? root : "(drives)", g_lib.ndirs, g_lib.ntracks, cached,
             k ? "  [folder BPM range set]" : "");
     g_lib.worker = SDL_CreateThread(worker, "od2-library", NULL);
@@ -446,4 +455,158 @@ void library_close(void) {
     atomic_store(&g_lib.stop, 1);
     if (g_lib.worker) SDL_WaitThread(g_lib.worker, NULL);
     g_lib.worker = NULL;
+}
+
+/* ---- browser views: favorites, playlists, PREPARE, HISTORY ----------------------
+ * They are folders too: g_lib.root names the view, the rows are tracks (real
+ * paths, so analysis, loading, sorting and the host library all work as in a
+ * folder) and folder rows that open other views or real folders. */
+char g_lib_filter[64];
+
+int library_view_of(const char *r) {
+    if (strncmp(r, "@d4a/", 5)) return VIEW_FOLDER;
+    if (!strcmp(r, VROOT_FAV)) return VIEW_FAV;
+    if (!strcmp(r, VROOT_PREP)) return VIEW_PREP;
+    if (!strcmp(r, VROOT_HIST)) return VIEW_HIST;
+    if (!strncmp(r, VROOT_PL, strlen(VROOT_PL))) return VIEW_PL;
+    return VIEW_PLS;
+}
+int library_view(void) { return library_view_of(g_lib.root); }
+const char *library_list_name(void) {
+    int v = library_view();
+    if (v == VIEW_PREP) return PREP_LIST;
+    if (v == VIEW_PL) return g_lib.root + strlen(VROOT_PL);
+    return NULL;
+}
+
+static const char *base_name(const char *p) {
+    const char *a = strrchr(p, '/'), *b = strrchr(p, '\\');
+    const char *s = a > b ? a : b;
+    return s && s[1] ? s + 1 : p;
+}
+static void add_track_row(const char *path) {
+    struct stat st;
+    LibEntry *e = add(path, base_name(path), LIB_TRACK);
+    if (stat(path, &st) != 0) { e->damaged = 1; e->state = -1; }   /* gone: a red row */
+}
+static void add_list_rows(const char *list) {
+    char **p; int n = list_read(list, &p);
+    for (int i = 0; i < n; i++) add_track_row(p[i]);
+    list_free(p, n);
+}
+static void scan_virtual(const char *dir) {
+    int v = library_view_of(dir);
+    char b[160];
+    if (v == VIEW_FAV) {
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < fav_count(); i++) {
+                int folder; const char *p = fav_get(i, &folder);
+                if (folder != !pass) continue;
+                if (folder) {
+                    LibEntry *e = add(p, base_name(p), LIB_DIR);
+                    snprintf(e->title, sizeof e->title, "%s", base_name(p));
+                    char up[1024]; library_parent(p, up, sizeof up);
+                    snprintf(e->artist, sizeof e->artist, "%s", up);
+                } else add_track_row(p);
+            }
+    } else if (v == VIEW_PLS) {
+        LibEntry *e = add(VROOT_NEW, "+", LIB_DIR);
+        snprintf(e->title, sizeof e->title, "+ NEW PLAYLIST"); snprintf(e->artist, sizeof e->artist, "an empty playlist, named for today");
+        e = add(VROOT_PREP, "PREPARE", LIB_DIR);
+        snprintf(e->title, sizeof e->title, "PREPARE");
+        int n = list_count(PREP_LIST);
+        snprintf(e->artist, sizeof e->artist, "%d track%s waiting for the set", n, n == 1 ? "" : "s");
+        e = add(VROOT_HIST, "HISTORY", LIB_DIR);
+        snprintf(e->title, sizeof e->title, "HISTORY");
+        n = library_played_count();
+        snprintf(e->artist, sizeof e->artist, "%d played this set", n);
+        for (int i = 0; i < plist_count(); i++) {
+            char path[1024]; snprintf(path, sizeof path, "%s%s", VROOT_PL, plist_name(i));
+            e = add(path, plist_name(i), LIB_DIR);
+            snprintf(e->title, sizeof e->title, "%s", plist_name(i));
+            n = list_count(plist_name(i));
+            snprintf(e->artist, sizeof e->artist, "playlist \xC2\xB7 %d track%s", n, n == 1 ? "" : "s");
+        }
+        for (int i = 0; i < xml_count(); i++) {
+            e = add(xml_get(i), base_name(xml_get(i)), LIB_DIR);
+            snprintf(e->title, sizeof e->title, "%s", base_name(xml_get(i)));
+            snprintf(e->artist, sizeof e->artist, "rekordbox XML (read-only)");
+        }
+    } else if (v == VIEW_PL) {
+        LibEntry *e = add(VROOT_PLS, "..", LIB_UP);
+        snprintf(e->title, sizeof e->title, "ALL PLAYLISTS"); snprintf(e->artist, sizeof e->artist, "PLAYLISTS");
+        add_list_rows(dir + strlen(VROOT_PL));
+    } else if (v == VIEW_PREP) add_list_rows(PREP_LIST);
+    else if (v == VIEW_HIST) {
+        for (int i = 0; i < g_npl; i++) add_track_row(g_pl[i].path);
+    }
+    (void)b;
+}
+
+static int has(const char *h, const char *n) {          /* case-blind strstr (no strcasestr on Windows) */
+    size_t l = strlen(n);
+    for (; *h; h++) if (!strncasecmp(h, n, l)) return 1;
+    return !l;
+}
+/* search: keep the rows whose title, artist, album or file name holds every word of q */
+static int matches(const LibEntry *e, const char *q) {
+    char w[64]; const char *s = q;
+    while (*s) {
+        while (*s == ' ') s++;
+        size_t l = strcspn(s, " ");
+        if (!l) break;
+        snprintf(w, sizeof w, "%.*s", (int)(l < 63 ? l : 63), s);
+        if (!has(e->title, w) && !has(e->artist, w) && !has(e->album, w) && !has(e->rel, w)) return 0;
+        s += l;
+    }
+    return 1;
+}
+void library_filter(const char *q) {
+    if (!g_lib.mu) return;
+    SDL_LockMutex(g_lib.mu);
+    int w = 0; g_lib.ntracks = g_lib.ndirs = 0;
+    for (int i = 0; i < g_lib.n; i++) {
+        LibEntry *e = &g_lib.e[i];
+        if (e->kind != LIB_UP && !matches(e, q)) continue;
+        if (e->kind == LIB_TRACK) g_lib.ntracks++; else if (e->kind == LIB_DIR) g_lib.ndirs++;
+        if (w != i) g_lib.e[w] = *e;
+        w++;
+    }
+    g_lib.n = w;
+    snprintf(g_lib_filter, sizeof g_lib_filter, "%s", q);
+    library_revision++;
+    SDL_UnlockMutex(g_lib.mu);
+}
+void library_remove_row(int i) {
+    if (!g_lib.mu || i < 0 || i >= g_lib.n) return;
+    SDL_LockMutex(g_lib.mu);
+    if (g_lib.e[i].kind == LIB_TRACK) g_lib.ntracks--; else if (g_lib.e[i].kind == LIB_DIR) g_lib.ndirs--;
+    memmove(&g_lib.e[i], &g_lib.e[i + 1], sizeof(LibEntry) * (size_t)(g_lib.n - i - 1));
+    g_lib.n--;
+    library_revision++;
+    SDL_UnlockMutex(g_lib.mu);
+}
+void library_swap_rows(int i, int j) {
+    if (!g_lib.mu || i < 0 || j < 0 || i >= g_lib.n || j >= g_lib.n || i == j) return;
+    SDL_LockMutex(g_lib.mu);
+    LibEntry t = g_lib.e[i]; g_lib.e[i] = g_lib.e[j]; g_lib.e[j] = t;
+    library_revision++;
+    SDL_UnlockMutex(g_lib.mu);
+}
+static int by_path(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
+int library_folder_tracks(const char *dir, char ***paths) {
+    *paths = NULL;
+    DIR *d = opendir(dir); if (!d) return 0;
+    int n = 0, cap = 0; struct dirent *de;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.' || !is_audio_file(de->d_name) || stems_suffix(de->d_name, NULL) >= 0) continue;
+        char p[1024]; struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+        if (stat(p, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 1024) continue;
+        if (n == cap) { cap = cap ? cap * 2 : 64; char **q = realloc(*paths, sizeof *q * (size_t)cap); if (!q) break; *paths = q; }
+        (*paths)[n++] = strdup(p);
+    }
+    closedir(d);
+    if (n > 1) qsort(*paths, (size_t)n, sizeof **paths, by_path);
+    return n;
 }

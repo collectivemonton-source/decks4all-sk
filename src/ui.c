@@ -2222,7 +2222,7 @@ static void draw_pane_hints(int y0, int browser) {
     col(LINE); SDL_RenderDrawLine(R, 0, y0, SCREEN_W, y0);
     /* The two lines only change with the screen, the SELECT layer, the input
      * device or the mapping: build and measure them only then. */
-    int screen = g_ed.open && !g_ui.settings ? 1 : g_ui.settings ? 10 + g_ui.sub : browser ? 7 : 8;
+    int screen = g_ed.open && !g_ui.settings ? 1 : g_ui.settings ? 10 + g_ui.sub : browser ? 20 + g_bd.open * 4 + (g_bd.move >= 0) * 2 + (g_bd.open == BD_KEYS && g_desktop) : 8;
     uint32_t key = 2166136261u;
     int hk = -1;                                                  /* a deck's hot cue bank is up */
     for (int k = 0; k < 2 && screen == 8; k++) if (g_ui.hc_bank[k] >= 0) { hk = k; break; }
@@ -2253,9 +2253,23 @@ static void draw_pane_hints(int y0, int browser) {
     } else if (g_ui.settings) {
         t1 = "@DPAD @UP / @DOWN choose    @LEFT / @RIGHT change (applies live)";
         t2 = "@B or @R2 back to BROWSE (saves)    @SELECT + @START quit";
+    } else if (browser && g_bd.open == BD_KEYS) {
+        if (g_ui.kb_hints) { t1 = "type    BACKSPACE delete"; t2 = "ENTER done    ESC cancel"; }
+        else { t1 = "@DPAD move    @A type    @Y space    @X delete"; t2 = "@START done    @B cancel"; }
+    } else if (browser && g_bd.open == BD_COLS) {
+        t1 = "@UP / @DOWN choose    @LEFT / @RIGHT on / off"; t2 = "@B back (saves)";
+    } else if (browser && g_bd.open) {
+        t1 = "@UP / @DOWN choose    @A select"; t2 = "@B back";
+    } else if (browser && g_bd.move >= 0) {
+        t1 = "@UP / @DOWN move the track    @L1 / @R1 10 places"; t2 = "@A drop it here (saves)    @B cancel";
+    } else if (browser && g_ui.select_held && !remote_library_client()) {
+        t1 = "@SEL+  @L1 / @R1 tab    @UP / @DOWN sort    @LEFT / @RIGHT jump    @Y favorite";
+        t2 = "@SEL+  @A menu    @L2 prepare    @B add to playlist    @X remove    @R2 export";
     } else if (browser) {
         t1 = g_set.single==1 ? "@DPAD select    @Y load    @B reference    @L1 / @R1 page" : g_set.single ? "@DPAD select    @LEFT / @RIGHT folders    @L1 / @R1 page    @Y / @B load" : "@DPAD[ / L-STICK] select    @LEFT / @RIGHT folder up / open    @L1 / @R1 page    @Y / @B load A / B";
-        t2 = layout_single_deck() ? "@X / @A play    @L2 GRID EDITOR    @R2 SETTINGS    @START close" : "@X / @A play A / B    @L2 GRID EDITOR    @R2 SETTINGS    @SEL+@UP/@DOWN sort    @START close";
+        t2 = remote_library_client() ? "@L2 GRID EDITOR    @R2 SETTINGS    @START close"
+           : layout_single_deck() ? "@X / @A play    @L2 GRID EDITOR    @R2 SETTINGS    hold @SELECT more    @START close"
+           : "@X / @A play A / B    @L2 GRID EDITOR    @R2 SETTINGS    hold @SELECT more    @START close";
     } else if (g_ui.mixmode && !g_ui.select_held && !g_ui.start_held && !layout_single_deck()) {
         /* mixer mode: how to pick and set, and the button that ends it */
         static char ex[160];
@@ -2295,126 +2309,557 @@ static void draw_pane_hints(int y0, int browser) {
 static void draw_hints(int y0) { draw_pane_hints(y0, 1); }
 
 /* ---- browser ----------------------------------------------------------- */
+/* Layout by logical width: under 900 two-line rows under tabs; 900+ a table
+ * with columns; 1200+ the table plus a sidebar of lists. Text size (Settings)
+ * already shrinks the logical screen, so it moves a window to a simpler
+ * layout by itself. On screens Text size cannot grow (600 lines or fewer)
+ * LARGE / LARGEST give the browser bigger rows instead. */
 
-static void draw_remote_browser(void) {
-    text_r(F_SEMI,16,SCREEN_W-12,14,DIM,"LEFT  UP A FOLDER    RIGHT  OPEN / LOAD");
-    int n=link_remote_library_count();
-    if (!n) { text_c(F_SEMI,18,SCREEN_W/2,g_sh/2-20,TEXT,!link_connected()?"CONNECT TO HOST":link_remote_total()==0?"EMPTY FOLDER":"RECEIVING HOST LIBRARY"); draw_hints(g_sh-44); return; }
-    int rows=(g_sh-44-54)/50; if (rows<1) rows=1; if (g_ui.sel<0) g_ui.sel=0; if (g_ui.sel>=n) g_ui.sel=n-1;
-    if (g_ui.sel<g_ui.scroll) g_ui.scroll=g_ui.sel;
-    if (g_ui.sel>=g_ui.scroll+rows) g_ui.scroll=g_ui.sel-rows+1;
-    for (int r=0;r<rows;r++) { int i=g_ui.scroll+r; if(i>=n) break; const RemoteLibEntry *e=link_remote_library_entry(i); int y=54+r*50;
-        if(i==g_ui.sel){selbar(0,y,SCREEN_W-8,48);col(TEXT);fill(0,y,4,48);} else {col(PANEL);fill(0,y+48,SCREEN_W-8,1);}
-        text_fit(F_SEMI,20,24,y+4,SCREEN_W-48,TEXT,e->title[0]?e->title:e->rel);
-        text_fit(F_SEMI,15,24,y+28,SCREEN_W-48,DIM,e->artist);
+/* mouse hit areas, rebuilt every time the browser is drawn (per screen) */
+typedef struct { short x, y, w, h; int kind, arg; } Hit;
+static Hit g_hits[2][200];
+static int g_nhits[2];
+static int g_brows[2] = { 10, 10 };
+static void hit(int x, int y, int w, int h, int kind, int arg) {
+    int s = screen_index;
+    if (g_nhits[s] >= 200) return;
+    g_hits[s][g_nhits[s]++] = (Hit){ (short)x, (short)y, (short)w, (short)h, kind, arg };
+}
+int ui_browser_hit(int x, int y, int *arg) {
+    int s = screen_index;
+    for (int i = g_nhits[s] - 1; i >= 0; i--) {
+        const Hit *h = &g_hits[s][i];
+        if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) { if (arg) *arg = h->arg; return h->kind; }
     }
-    draw_hints(SCREEN_H-44);
+    return HIT_NONE;
+}
+int ui_browser_rows(void) { return g_brows[0] > 1 ? g_brows[0] - 1 : 1; }
+
+/* a five-point star, filled scanline by scanline (no glyph needed) */
+static void star(float cx, float cy, float r, Col c) {
+    float px[10], py[10];
+    for (int i = 0; i < 10; i++) {
+        float a = -1.5707963f + i * 0.62831853f, rr = i % 2 ? r * 0.45f : r;
+        px[i] = cx + rr * cosf(a); py[i] = cy + rr * sinf(a);
+    }
+    col(c);
+    for (int y = (int)floorf(cy - r); y <= (int)ceilf(cy + r); y++) {
+        float yy = y + 0.5f, xs[10]; int n = 0;
+        for (int i = 0; i < 10; i++) {
+            int j = (i + 1) % 10;
+            if ((yy >= py[i]) != (yy >= py[j])) xs[n++] = px[i] + (yy - py[i]) * (px[j] - px[i]) / (py[j] - py[i]);
+        }
+        for (int a = 1; a < n; a++) for (int b = a; b > 0 && xs[b - 1] > xs[b]; b--) { float t = xs[b]; xs[b] = xs[b - 1]; xs[b - 1] = t; }
+        for (int k = 0; k + 1 < n; k += 2) { SDL_FRect f = { xs[k], (float)y, xs[k + 1] - xs[k], 1 }; SDL_RenderFillRectF(R, &f); }
+    }
+}
+static void sort_tri(int cx, int y, int h, int up, Col c) {            /* a small sort arrow */
+    col(c);
+    for (int k = 0; k < h; k++) { int w = up ? k : h - 1 - k; fill(cx - w, y + k, 2 * w + 1, 1); }
+}
+static void tickmark(int x, int y, int s, Col c) {
+    col(c);
+    for (int k = 0; k < 4; k++) fill(x + k * s / 3, y + k * s / 3, s, s);
+    for (int k = 0; k < 9; k++) fill(x + (4 + k) * s / 3, y + (3 - k) * s / 3, s, s);
+}
+static void icon_folder(int x, int y, float s, Col c, Col inner) {
+    col(c); fill(x, y + (int)(15 * s), (int)(12 * s), (int)(4 * s)); fill(x, y + (int)(18 * s), (int)(28 * s), (int)(17 * s));
+    col(inner); fill(x + (int)(2 * s), y + (int)(21 * s), (int)(24 * s), (int)(12 * s));
+}
+static void icon_list(int x, int y, float s, Col c) {
+    col(c);
+    for (int i = 0; i < 3; i++) fill(x, y + (int)((15 + i * 7) * s), (int)(26 * s), (int)(3 * s));
+    fill(x + (int)(20 * s), y + (int)(11 * s), (int)(7 * s), (int)(7 * s));
+}
+static void icon_plus(int x, int y, float s, Col c) {
+    col(c); fill(x + (int)(11 * s), y + (int)(12 * s), (int)(4 * s), (int)(24 * s)); fill(x + (int)s, y + (int)(22 * s), (int)(24 * s), (int)(4 * s));
+}
+static void icon_up(int x, int y, float s, Col c) {
+    col(c);
+    int n = (int)(11 * s);
+    for (int k = 0; k < n; k++) fill(x + n - k, y + (int)(12 * s) + k, 2 * k + 1, 1);
+    fill(x + n - (int)(4 * s), y + (int)(12 * s) + n, (int)(9 * s), (int)(12 * s));
+}
+
+/* one row, from the library or the host's (remote) library */
+typedef struct {
+    const char *title, *artist, *album, *genre, *rel, *path;
+    int kind, analysed, pending, played, loaded, fav, stems, grid, damaged, special;
+    double bpm, dur; float lufs; char key[48];
+} BRow;
+enum { SP_NONE, SP_NEW, SP_PREP, SP_HIST, SP_LIST, SP_XML };
+static int brow_count(int remote) { return remote ? link_remote_library_count() : g_lib.n; }
+static void brow_get(int remote, int i, BRow *r) {
+    memset(r, 0, sizeof *r);
+    if (remote) {
+        const RemoteLibEntry *e = link_remote_library_entry(i);
+        r->title = e->title; r->artist = e->artist; r->rel = e->rel; r->path = e->rel; r->album = r->genre = "";
+        r->kind = e->kind; r->bpm = e->bpm100 / 100.0; r->analysed = e->bpm100 > 0; r->dur = e->dur;
+        if (e->kind == LIB_TRACK && e->key != 0xffffffffu) key_label("", (int)e->key, r->key, sizeof r->key);
+        r->fav = !!(e->flags & RL_FAV); r->stems = !!(e->flags & RL_STEMS); r->grid = !!(e->flags & RL_GRID);
+        r->damaged = !!(e->flags & RL_DAMAGED); r->played = (int)(e->flags >> 8);
+        return;
+    }
+    const LibEntry *e = &g_lib.e[i];
+    r->title = e->title[0] ? e->title : e->rel; r->artist = e->artist; r->album = e->album; r->genre = e->genre;
+    r->rel = e->rel; r->path = e->path; r->kind = e->kind;
+    if (e->kind == LIB_TRACK) {
+        r->analysed = e->state == 1; r->pending = e->state == 0 || e->state == 2; r->bpm = e->bpm; r->dur = e->duration;
+        key_label(e->key, e->key_det, r->key, sizeof r->key);
+        r->played = library_played(e->path); r->stems = e->stems; r->grid = e->user_grid; r->damaged = e->damaged > 0; r->lufs = e->lufs;
+        for (int k = 0; k < 2; k++) if (g_eng.deck[k].track && !strcmp(g_eng.deck[k].track->path, e->path)) r->loaded |= 1 << k;
+        r->fav = fav_is(e->path);
+    } else if (e->kind == LIB_DIR) {
+        if (!strcmp(e->path, VROOT_NEW)) r->special = SP_NEW;
+        else if (!strcmp(e->path, VROOT_PREP)) r->special = SP_PREP;
+        else if (!strcmp(e->path, VROOT_HIST)) r->special = SP_HIST;
+        else if (!strncmp(e->path, VROOT_PL, strlen(VROOT_PL))) r->special = SP_LIST;
+        else { size_t l = strlen(e->path); if (l > 4 && !strcasecmp(e->path + l - 4, ".xml")) r->special = SP_XML; else r->fav = fav_is(e->path); }
+    }
+}
+
+static const char *TAB_LABELS[5] = { "FOLDERS", "FAVORITES", "PLAYLISTS", "PREPARE", "HISTORY" };
+static void browser_tabs(int x0, int remote) {
+    int fs = SCREEN_W < 680 ? 15 : 17, gap = SCREEN_W < 680 ? 12 : 18, x = x0 + 12;
+    if (remote) { text(F_BOLD, 24, 14, 10, TEXT, "HOST LIBRARY"); return; }
+    for (int t = 0; t < 5; t++) {
+        float w = text_w(F_BOLD, fs, TAB_LABELS[t]);
+        int on = t == g_ui.tab;
+        text(F_BOLD, fs, x, fs == 17 ? 14 : 16, on ? TEXT : DIM, TAB_LABELS[t]);
+        if (on) { col(TEXT); fill(x, 44, (int)w, 3); }
+        hit(x - gap / 2, 0, (int)w + gap, 50, HIT_TAB, t);
+        x += (int)w + gap;
+    }
+}
+static int tabs_width(void) {
+    int fs = SCREEN_W < 680 ? 15 : 17, gap = SCREEN_W < 680 ? 12 : 18; float w = 12;
+    for (int t = 0; t < 5; t++) w += text_w(F_BOLD, fs, TAB_LABELS[t]) + gap;
+    return (int)w;
+}
+
+/* the sidebar (1200+): lists, favorite folders, playlists, folders */
+typedef struct { char label[96], count[16], path[1024]; int head, star; Col c; } SideItem;
+static SideItem g_side[48];
+static int g_nside;
+static unsigned g_side_rev;
+static Uint32 g_side_at;
+const char *ui_browser_side_path(int i) { return i >= 0 && i < g_nside ? g_side[i].path : NULL; }
+static void side_add(const char *label, const char *count, const char *path, int head, int st, Col c) {
+    if (g_nside >= 48) return;
+    SideItem *s = &g_side[g_nside++];
+    snprintf(s->label, sizeof s->label, "%s", label); snprintf(s->count, sizeof s->count, "%s", count ? count : "");
+    snprintf(s->path, sizeof s->path, "%s", path ? path : ""); s->head = head; s->star = st; s->c = c;
+}
+static void side_build(void) {
+    if (g_nside && g_side_rev == library_revision && SDL_GetTicks() - g_side_at < 3000) return;
+    g_side_rev = library_revision; g_side_at = SDL_GetTicks(); g_nside = 0;
+    char n[16];
+    side_add("LISTS", NULL, NULL, 1, 0, FAINT);
+    snprintf(n, sizeof n, "%d", list_count(PREP_LIST)); side_add("PREPARE", n, VROOT_PREP, 0, 0, LOOPC);
+    snprintf(n, sizeof n, "%d", library_played_count()); side_add("HISTORY", n, VROOT_HIST, 0, 0, GOOD);
+    side_add("FAVORITES", NULL, NULL, 1, 0, FAINT);
+    side_add("ALL FAVORITES", NULL, VROOT_FAV, 0, 1, TEXT);
+    for (int i = 0; i < fav_count() && g_nside < 26; i++) {
+        int folder; const char *p = fav_get(i, &folder);
+        if (!folder) continue;
+        const char *a = strrchr(p, '/'), *b = strrchr(p, '\\'); const char *s = a > b ? a : b;
+        side_add(s && s[1] ? s + 1 : p, NULL, p, 0, 1, TEXT);
+    }
+    side_add("PLAYLISTS", NULL, NULL, 1, 0, FAINT);
+    for (int i = 0; i < plist_count() && g_nside < 44; i++) {
+        char p[1024]; snprintf(p, sizeof p, "%s%s", VROOT_PL, plist_name(i));
+        snprintf(n, sizeof n, "%d", list_count(plist_name(i)));
+        side_add(plist_name(i), n, p, 0, 0, TEXT);
+    }
+    side_add("+ NEW PLAYLIST", NULL, VROOT_NEW, 0, 0, GOOD);
+    side_add("FOLDERS", NULL, NULL, 1, 0, FAINT);
+    side_add("MUSIC FOLDERS", NULL, "@d4a/folders", 0, 0, TEXT);
+}
+static void draw_sidebar(int w, int y0, int y1) {
+    side_build();
+    if (STYLE == STYLE_FLAT) { col(PANEL); fill(0, y0, w, y1 - y0); } else surface(0, y0, w, y1 - y0);
+    col(LINE); fill(w, y0, 1, y1 - y0);
+    int y = y0 + 8, v = library_view();
+    for (int i = 0; i < g_nside && y + 30 <= y1; i++) {
+        const SideItem *s = &g_side[i];
+        if (s->head) { text(F_BOLD, 13, 16, y + 9, FAINT, s->label); y += 30; continue; }
+        int on = !strcmp(s->path, g_lib.root) || (g_ui.fav_base[0] && !strcmp(s->path, g_ui.fav_base)) ||
+                 (!strcmp(s->path, "@d4a/folders") && v == VIEW_FOLDER && !g_ui.fav_base[0]);
+        if (on) { selbar(0, y, w, 30); col(TEXT); fill(0, y, 4, 30); }
+        int x = 18;
+        if (s->star) { star(x + 7, y + 15, 7, LOOPC); x += 20; }
+        text_fit(F_SEMI, 17, x, y + 5, w - x - 46, on ? TEXT : s->c.r == TEXT.r && s->c.g == TEXT.g && s->c.b == TEXT.b ? DIM : s->c, s->label);
+        if (s->count[0]) text_r(F_SEMI, 15, w - 12, y + 7, FAINT, s->count);
+        hit(0, y, w, 30, HIT_SIDE, i);
+        y += 31;
+    }
+}
+
+/* table columns (900+) */
+enum { CO_ST, CO_FAV, CO_NUM, CO_TITLE, CO_ARTIST, CO_ALBUM, CO_GENRE, CO_BPM, CO_KEY, CO_TIME, CO_LUFS, CO_TAGS, CO_FILE, NCO };
+typedef struct { int id; float w, flex, min; int right, sort; const char *h; float x, wd; } Colm;
+static int table_cols(Colm *c, int x0, int x1, int numbered) {
+    int n = 0, b = g_set.bcols;
+    #define ADD(I, W, F, M, RT, S, H) c[n++] = (Colm){ I, W, F, M, RT, S, H, 0, 0 }
+    ADD(CO_ST, 56, 0, 0, 0, SORT_UNPLAYED, "");
+    ADD(CO_FAV, 22, 0, 0, 0, -1, "");
+    if (numbered) ADD(CO_NUM, 40, 0, 0, 1, -2, "#");
+    ADD(CO_TITLE, 0, 3, 170, 0, SORT_TITLE, "TITLE");
+    if (b & BC_ARTIST) ADD(CO_ARTIST, 0, 2, 110, 0, SORT_ARTIST, "ARTIST");
+    if (b & BC_ALBUM) ADD(CO_ALBUM, 0, 1.5f, 110, 0, -1, "ALBUM");
+    if (b & BC_GENRE) ADD(CO_GENRE, 110, 0, 0, 0, -1, "GENRE");
+    if (b & BC_FILE) ADD(CO_FILE, 0, 1.5f, 120, 0, SORT_NAME, "FILE");
+    if (b & BC_BPM) ADD(CO_BPM, 80, 0, 0, 1, SORT_BPM, "BPM");
+    if (b & BC_KEY) ADD(CO_KEY, 96, 0, 0, 1, SORT_KEY, "KEY");
+    if (b & BC_TIME) ADD(CO_TIME, 60, 0, 0, 1, SORT_LENGTH, "TIME");
+    if (b & BC_LUFS) ADD(CO_LUFS, 62, 0, 0, 1, -1, "LUFS");
+    if (b & BC_TAGS) ADD(CO_TAGS, 100, 0, 0, 0, -1, "TAGS");
+    #undef ADD
+    /* too narrow: drop the low-priority columns first */
+    static const int DROP[] = { CO_TAGS, CO_FILE, CO_GENRE, CO_ALBUM, CO_LUFS };
+    for (int d = 0; d < 5; d++) {
+        float need = 0; for (int i = 0; i < n; i++) need += c[i].w + c[i].min + 10;
+        if (need <= x1 - x0) break;
+        for (int i = 0; i < n; i++) if (c[i].id == DROP[d]) { memmove(&c[i], &c[i + 1], sizeof *c * (size_t)(n - i - 1)); n--; break; }
+    }
+    float fixed = 0, flex = 0;
+    for (int i = 0; i < n; i++) { fixed += c[i].w + 10; flex += c[i].flex; }
+    float free_ = x1 - x0 - fixed; if (free_ < 0) free_ = 0;
+    float x = (float)x0 + 4;
+    for (int i = 0; i < n; i++) { c[i].x = x; c[i].wd = c[i].w + (flex > 0 ? free_ * c[i].flex / flex : 0); x += c[i].wd + 10; }
+    return n;
+}
+
+static void draw_empty(int remote, int y) {
+    const char *a = "", *b = "";
+    char buf[300];
+    if (remote) a = !link_connected() ? "CONNECT TO HOST" : link_remote_total() == 0 ? "EMPTY FOLDER" : "RECEIVING HOST LIBRARY";
+    else if (g_lib_filter[0]) { snprintf(buf, sizeof buf, "Nothing found for \"%s\"", g_lib_filter); a = buf; b = "SELECT + A: menu, CLEAR THE SEARCH (or LEFT)"; }
+    else switch (library_view()) {
+        case VIEW_FAV: a = "No favorites yet"; b = "Hold SELECT and press Y on a folder or a track to star it"; break;
+        case VIEW_PREP: a = "PREPARE is empty"; b = "Hold SELECT and press L2 on a track to line it up here"; break;
+        case VIEW_HIST: a = "Nothing played yet in this set"; b = "A track counts once it has been on the master for 30 s"; break;
+        case VIEW_PL: a = "This playlist is empty"; b = "Hold SELECT and press B on a track (or a folder) to add it"; break;
+        default:
+            a = "No music found";
+            snprintf(buf, sizeof buf, "Copy MP3, FLAC or WAV files into %s", g_lib.root[0] ? g_lib.root : "a folder"); b = buf;
+    }
+    text_c(F_SEMI, 20, SCREEN_W / 2, y, TEXT, a);
+    if (b[0]) text_c(F_SEMI, 15, SCREEN_W / 2, y + 34, DIM, b);
+}
+
+static void view_path(char *o, size_t n) {
+    switch (library_view()) {
+    case VIEW_FAV: snprintf(o, n, "FAVORITE FOLDERS AND TRACKS"); return;
+    case VIEW_PLS: snprintf(o, n, "PLAYLISTS  \xC2\xB7  PREPARE, HISTORY AND YOUR LISTS"); return;
+    case VIEW_PL: snprintf(o, n, "PLAYLISTS  /  %s", g_lib.root + strlen(VROOT_PL)); return;
+    case VIEW_PREP: snprintf(o, n, "PREPARE  \xC2\xB7  TRACKS LINED UP FOR THE SET"); return;
+    case VIEW_HIST: snprintf(o, n, "HISTORY  \xC2\xB7  THIS SET, IN PLAY ORDER"); return;
+    }
+    /* a folder: its last three parts */
+    const char *r = g_lib.root, *p = r + strlen(r); int parts = 0;
+    while (p > r) { p--; if ((*p == '/' || *p == '\\') && p[1] && ++parts == 3) { p++; break; } }
+    char b[1024]; size_t k = 0;
+    for (const char *s = p; *s && k + 6 < sizeof b; s++) {
+        if ((*s == '/' || *s == '\\') && s[1]) { memcpy(b + k, "  /  ", 5); k += 5; } else if (*s != '/' && *s != '\\') b[k++] = *s;
+    }
+    b[k] = 0;
+    snprintf(o, n, "%s", r[0] ? b : "ALL DRIVES");
+}
+static const char *view_sort(void) {
+    int v = library_view();
+    if (v == VIEW_PLS) return "YOUR ORDER";
+    if (v == VIEW_PL || v == VIEW_PREP || v == VIEW_HIST) return g_set.list_sort ? SORT_NAMES[g_set.list_sort - 1] : "LIST ORDER";
+    return SORT_NAMES[g_set.sort];
+}
+
+/* ---- dialogs ---- */
+static void dim_screen(void) { text_flush(); cola(BLACK_, 150); fill(0, 0, SCREEN_W, SCREEN_H); hit(0, 0, SCREEN_W, SCREEN_H, HIT_OUTSIDE, 0); }
+static void dlg_panel(int x, int y, int w, int h) {
+    if (STYLE == STYLE_FLAT) { col(PANEL); fill(x, y, w, h); col(LINE); frame(x, y, w, h); }
+    else surface(x, y, w, h);
+    hit(x, y, w, h, HIT_NONE, 0);
+}
+static void draw_menu_dlg(void) {
+    dim_screen();
+    int w = SCREEN_W - 60 < 500 ? SCREEN_W - 60 : 500, rh = 44;
+    int sub = g_bd.sub[0] != 0, head = sub ? 70 : 52;
+    int maxrows = (SCREEN_H - 44 - 40 - head - 44) / rh; if (maxrows < 3) maxrows = 3;
+    int rows = g_bd.n < maxrows ? g_bd.n : maxrows;
+    if (g_bd.sel < g_bd.scroll) g_bd.scroll = g_bd.sel;
+    if (g_bd.sel >= g_bd.scroll + rows) g_bd.scroll = g_bd.sel - rows + 1;
+    int h = head + rows * rh + 14, x = (SCREEN_W - w) / 2, y = (SCREEN_H - 44 - h) / 2; if (y < 20) y = 20;
+    dlg_panel(x, y, w, h);
+    text_fit(F_BOLD, 24, x + 18, y + 12, w - 36, TEXT, g_bd.title);
+    if (sub) text_fit(F_SEMI, 15, x + 18, y + 42, w - 36, DIM, g_bd.sub);
+    int yy = y + head;
+    for (int r = 0; r < rows; r++) {
+        int i = g_bd.scroll + r; const BdItem *it = &g_bd.it[i];
+        if (i == g_bd.sel) { selbar(x + 6, yy, w - 12, rh - 4); col(TEXT); fill(x + 6, yy, 4, rh - 4); }
+        Col c = it->flag & BDF_OFF ? FAINT : it->flag & BDF_DANGER ? MTC : it->flag & BDF_GOOD ? GOOD : TEXT;
+        int right = x + w - 20;
+        if (it->flag & BDF_ONOFF) { const char *v = it->flag & BDF_ON ? "ON" : "OFF"; text_r(F_BOLD, 17, right, yy + 10, it->flag & BDF_ON ? GOOD : FAINT, v); right -= 50; }
+        if (it->flag & BDF_CHECK) { tickmark(right - 22, yy + 17, 3, GOOD); right -= 34; }
+        if (it->flag & BDF_SUB) { text_r(F_BOLD, 20, right, yy + 8, DIM, ">"); right -= 22; }
+        if (it->hint[0]) { text_r(F_BOLD, 13, right, yy + 14, FAINT, it->hint); right -= (int)text_w(F_BOLD, 13, it->hint) + 12; }
+        text_fit(F_SEMI, 20, x + 22, yy + 8, right - x - 30, c, it->label);
+        hit(x + 6, yy, w - 12, rh - 4, HIT_ITEM, i);
+        yy += rh;
+    }
+    if (g_bd.n > rows) {                                  /* more below / above */
+        int th = rows * rh, bh = th * rows / g_bd.n, by = y + head + (th - bh) * g_bd.scroll / (g_bd.n - rows);
+        col(LINE); fill(x + w - 5, y + head, 3, th); col(DIM); fill(x + w - 5, by, 3, bh);
+    }
+}
+static void draw_keys_dlg(void) {
+    dim_screen();
+    int kw = (SCREEN_W - 80) / BD_KEYCOLS; if (kw > 58) kw = 58;
+    int kh = 46, w = kw * BD_KEYCOLS + 40, h = 112 + (BD_KEYROWS + 1) * kh + 16;
+    int x = (SCREEN_W - w) / 2, y = (SCREEN_H - 44 - h) / 2; if (y < 10) y = 10;
+    dlg_panel(x, y, w, h);
+    text(F_BOLD, 20, x + 20, y + 12, TEXT, g_bd.title);
+    col(BG); fill(x + 20, y + 44, w - 40, 48); col(LINE); frame(x + 20, y + 44, w - 40, 48);
+    text_fit(F_SEMI, 24, x + 32, y + 54, w - 70, TEXT, g_bd.text[0] ? g_bd.text : "");
+    float cw = text_w(F_SEMI, 24, g_bd.text); if (cw > w - 70) cw = (float)(w - 70);
+    if ((SDL_GetTicks() / 500) % 2 == 0) { col(LOOPC); fill(x + 34 + (int)cw, y + 52, 2, 32); }
+    int yy = y + 104;
+    for (int r = 0; r < BD_KEYROWS; r++) {
+        for (int c = 0; c < BD_KEYCOLS; c++) {
+            int kx = x + 20 + c * kw, on = g_bd.kr == r && g_bd.kc == c;
+            if (on) { selbar(kx + 2, yy + 2, kw - 4, kh - 4); col(TEXT); frame(kx + 2, yy + 2, kw - 4, kh - 4); frame(kx + 3, yy + 3, kw - 6, kh - 6); }
+            else { col(BG); fill(kx + 2, yy + 2, kw - 4, kh - 4); col(LINE); frame(kx + 2, yy + 2, kw - 4, kh - 4); }
+            char k[2] = { BD_KEYMAP[r][c], 0 };
+            text_c(F_BOLD, 20, kx + kw / 2, yy + 11, TEXT, k);
+            hit(kx, yy, kw, kh, HIT_KEY, r * 16 + c);
+        }
+        yy += kh;
+    }
+    static const char *ACT[3] = { "SPACE", "DELETE", "DONE" };
+    static const int SPAN[3][2] = { { 0, 3 }, { 3, 3 }, { 6, 4 } };
+    for (int a = 0; a < 3; a++) {
+        int kx = x + 20 + SPAN[a][0] * kw, bw = SPAN[a][1] * kw;
+        int on = g_bd.kr == BD_KEYROWS && g_bd.kc >= SPAN[a][0] && g_bd.kc < SPAN[a][0] + SPAN[a][1];
+        if (a == 2) { col(GOOD); fill(kx + 2, yy + 4, bw - 4, kh - 6); }
+        else if (on) selbar(kx + 2, yy + 4, bw - 4, kh - 6);
+        else { col(BG); fill(kx + 2, yy + 4, bw - 4, kh - 6); }
+        col(on ? TEXT : LINE); frame(kx + 2, yy + 4, bw - 4, kh - 6); if (on) frame(kx + 3, yy + 5, bw - 6, kh - 8);
+        char lab[40];
+        if (g_ui.kb_hints) snprintf(lab, sizeof lab, "%s", a == 0 ? "SPACE" : a == 1 ? "BACKSPACE" : "ENTER  DONE");
+        else snprintf(lab, sizeof lab, "%s %s", a == 0 ? BNAME[B_Y] : a == 1 ? BNAME[B_X] : BNAME[B_START], ACT[a]);
+        text_c(F_BOLD, 17, kx + bw / 2, yy + 14, a == 2 ? BG : TEXT, lab);
+        hit(kx, yy, bw, kh, HIT_KEYACT, a);
+    }
 }
 
 static void draw_browser(void) {
     backdrop();
-    surface(0, 0, SCREEN_W, 50);
-    int remote_library = remote_library_client();
-    text(F_BOLD, 24, 14, 10, TEXT, remote_library ? "HOST LIBRARY" : "BROWSE");
-    if (remote_library) { draw_remote_browser(); return; }
-    char b[256];
-    int pending = 0;
-    for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && (g_lib.e[i].state == 0 || g_lib.e[i].state == 2)) pending++;
-    char nd[40] = "";
-    if (g_lib.ndirs) snprintf(nd, sizeof nd, "%d folder%s \xC2\xB7 ", g_lib.ndirs, g_lib.ndirs == 1 ? "" : "s");
-    if (pending && !atomic_load(&g_lib.done)) snprintf(b, sizeof b, "%s%d tracks \xC2\xB7 analysing %d", nd, g_lib.ntracks, pending);
-    else snprintf(b, sizeof b, "%s%d tracks", nd, g_lib.ntracks);
-    #ifdef __ANDROID__
-    text_r(F_BOLD,17,SCREEN_W-14,8,TEXT,"SETTINGS");
-#else
-    text_r(F_SEMI, 17, SCREEN_W - 14, 8, DIM, b);
-#endif
-    snprintf(b, sizeof b, "SORT  %s", SORT_NAMES[g_set.sort]);
-    float sw = text_w(F_BOLD, 13, b);
-    text_r(F_BOLD, 13, SCREEN_W - 14, 30, g_set.sort ? DIM : FAINT, b);
-    text_fit(F_SEMI, 13, 120, 30, SCREEN_W - 150 - (int)sw, FAINT, g_lib.root[0] ? g_lib.root : "all drives");
-
-    if (g_lib.n == 0) {
-        text_c(F_SEMI, 20, SCREEN_W / 2, g_sh / 2 - 80, TEXT, "No music found");
-        snprintf(b, sizeof b, "Copy MP3, FLAC or WAV files into %s", g_lib.root[0] ? g_lib.root : "a folder");
-        text_c(F_SEMI, 15, SCREEN_W / 2, g_sh / 2 - 46, DIM, b);
-        draw_hints(g_sh - 44);
-        return;
+    g_nhits[screen_index] = 0;
+    int remote = remote_library_client();
+    int W = SCREEN_W, H = g_sh;
+    int table = W >= 900, side = W >= 1200 && !remote;
+    int x0 = side ? 236 : 0;
+    char b[512];
+    /* top bar */
+    surface(0, 0, W, 50);
+    if (side) text(F_BOLD, 24, 14, 10, TEXT, "BROWSE"); else browser_tabs(0, remote);
+    int right = W - 14;
+    if (g_desktop || remote) {                                /* a mouse close button */
+        col(DIM); for (int k = 0; k < 14; k++) { fill(W - 34 + k, 18 + k, 3, 2); fill(W - 34 + k, 31 - k, 3, 2); }
+        hit(W - 50, 0, 50, 50, HIT_CLOSE, 0); right = W - 56;
     }
-    const int row_h = 50, top = 54, rows = (g_sh - 44 - top) / row_h;
+#ifdef __ANDROID__
+    {
+        int width = (int)text_w(F_BOLD, 17, "SETTINGS");
+        text_r(F_BOLD, 17, right, 15, TEXT, "SETTINGS");
+        hit(right - width - 8, 0, width + 16, 50, HIT_SETTINGS, 0);
+        right -= width + 20;
+    }
+#endif
+    if (!remote) {
+        int pending = 0;
+        for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && (g_lib.e[i].state == 0 || g_lib.e[i].state == 2)) pending++;
+        char nd[40] = "";
+        if (g_lib.ndirs) snprintf(nd, sizeof nd, "%d %s \xC2\xB7 ", g_lib.ndirs, library_view() == VIEW_PLS ? (g_lib.ndirs == 1 ? "list" : "lists") : g_lib.ndirs == 1 ? "folder" : "folders");
+        if (pending && !atomic_load(&g_lib.done)) snprintf(b, sizeof b, "%s%d track%s \xC2\xB7 analysing %d", nd, g_lib.ntracks, g_lib.ntracks == 1 ? "" : "s", pending);
+        else snprintf(b, sizeof b, "%s%d track%s", nd, g_lib.ntracks, g_lib.ntracks == 1 ? "" : "s");
+        float tw_ = text_w(F_SEMI, 15, b);
+        if (right - tw_ > (side ? 160 : tabs_width() + 10)) text_r(F_SEMI, 15, right, 16, DIM, b);
+    }
+    /* path / sort line */
+    int bot = H - 44;
+    if (side) draw_sidebar(x0, 50, bot);
+    if (!remote) {
+        view_path(b, sizeof b);
+        char rs[200];
+        Col rc = DIM;
+        if (g_bd.move >= 0) { snprintf(rs, sizeof rs, "MOVING #%d", g_bd.move + (g_lib.n && g_lib.e[0].kind == LIB_UP ? 0 : 1)); rc = LOOPC; }
+        else if (g_lib_filter[0]) { snprintf(rs, sizeof rs, "SEARCH \"%s\"  \xC2\xB7  %d FOUND", g_lib_filter, g_lib.ntracks + g_lib.ndirs); rc = LOOPC; }
+        else snprintf(rs, sizeof rs, "SORT  %s", view_sort());
+        float sw = text_w(F_BOLD, 13, rs);
+        text_r(F_BOLD, 13, W - 14, 57, rc, rs);
+        text_fit(F_SEMI, 15, x0 + 14, 55, W - x0 - 40 - sw, FAINT, b);
+    } else text_r(F_SEMI, 15, W - 14, 55, DIM, "LEFT  UP A FOLDER    RIGHT  OPEN / LOAD");
+    int n = brow_count(remote);
+    if (n == 0) { draw_empty(remote, H / 2 - 60); draw_hints(bot); if (g_bd.open == BD_KEYS) draw_keys_dlg(); else if (g_bd.open) draw_menu_dlg(); return; }
+    int v = remote ? VIEW_FOLDER : library_view();
+    int numbered = v == VIEW_PL || v == VIEW_PREP;
+    int first_num = !remote && g_lib.n && g_lib.e[0].kind == LIB_UP ? 1 : 0;
+    /* big rows: Text size on a screen too short to scale */
+    int big = !table && g_set.text_size > 0 && screen_text_pct(g_set.text_size) <= 100 ? g_set.text_size : 0;
+    int top, rh;
+    Colm cols[NCO]; int nc = 0;
+    if (table) {
+        nc = table_cols(cols, x0, W - 10, numbered);
+        top = 108; rh = 32;
+        if (STYLE == STYLE_FLAT) { col(PANEL); fill(x0, 80, W - x0, 26); } else surface(x0, 80, W - x0, 26);
+        int cur = v == VIEW_PLS ? -9 : (v == VIEW_PL || v == VIEW_PREP || v == VIEW_HIST) ? (g_set.list_sort ? g_set.list_sort - 1 : -2) : g_set.sort;
+        int on_bpm = cur == SORT_BPM || cur == SORT_BPM_DESC;
+        for (int i = 0; i < nc; i++) {
+            const Colm *c = &cols[i];
+            int on = c->sort != -1 && (c->sort == cur || (c->id == CO_BPM && on_bpm));
+            if (c->h[0]) {
+                float lw = text_w(F_BOLD, 13, c->h);
+                float lx = c->right ? c->x + c->wd - lw : c->x;
+                text(F_BOLD, 13, lx, 85, on ? TEXT : FAINT, c->h);
+                if (on) sort_tri(c->right ? (int)(lx - 9) : (int)(lx + lw + 9), 89, 6, !(c->id == CO_BPM && cur == SORT_BPM_DESC), TEXT);
+            }
+            if (c->sort != -1 && !remote) hit((int)c->x, 80, (int)c->wd + 10, 26, HIT_HDR, c->sort);
+        }
+    } else { top = 80; rh = big == 2 ? 64 : big == 1 ? 58 : 50; }
+    int rows = (bot - top) / rh; if (rows < 1) rows = 1;
+    g_brows[screen_index] = rows;
     if (g_ui.sel < 0) g_ui.sel = 0;
-    if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
+    if (g_ui.sel >= n) g_ui.sel = n - 1;
     if (g_ui.sel < g_ui.scroll) g_ui.scroll = g_ui.sel;
     if (g_ui.sel >= g_ui.scroll + rows) g_ui.scroll = g_ui.sel - rows + 1;
+    if (g_ui.scroll > n - rows) g_ui.scroll = n - rows > 0 ? n - rows : 0;
+    float s = rh / 50.f;
+    int f1 = big ? 24 : 20, f2 = big == 2 ? 17 : 15, fb = big == 2 ? 30 : 24;
     for (int r = 0; r < rows; r++) {
         int i = g_ui.scroll + r;
-        if (i >= g_lib.n) break;
-        LibEntry *e = &g_lib.e[i];
-        int y = top + r * row_h;
-        if (i == g_ui.sel) { selbar(0, y, SCREEN_W - 8, row_h - 2); col(TEXT); fill(0, y, 4, row_h - 2); }
-        else { col(PANEL); fill(0, y + row_h - 2, SCREEN_W - 8, 1); }
-        if (e->kind == LIB_TRACK && e->damaged > 0) {       /* damaged: a red row (selected: the bar tinted red) */
+        if (i >= n) break;
+        BRow e; brow_get(remote, i, &e);
+        int y = top + r * rh, sel = i == g_ui.sel;
+        if (sel) { selbar(x0, y, W - x0 - 8, rh - 2); col(TEXT); fill(x0, y, 4, rh - 2); }
+        else { col(PANEL); fill(x0, y + rh - 2, W - x0 - 8, 1); }
+        if (e.kind == LIB_TRACK && e.damaged) {                  /* damaged or gone: a red row */
             static const Col RED_ = { 210, 40, 40, 255 };
-            if (i == g_ui.sel) { cola(RED_, 120); fill(4, y, SCREEN_W - 12, row_h - 2); }
-            else { col(mixc(BG, RED_, lum(BG) > 0.55f ? 0.35f : 0.45f)); fill(0, y, SCREEN_W - 8, row_h - 2); }
+            if (sel) { cola(RED_, 120); fill(x0 + 4, y, W - x0 - 12, rh - 2); }
+            else { col(mixc(BG, RED_, lum(BG) > 0.55f ? 0.35f : 0.45f)); fill(x0, y, W - x0 - 8, rh - 2); }
         }
-        if (e->kind != LIB_TRACK) {                      /* the parent folder, or a sub-folder */
-            col(i == g_ui.sel ? TEXT : DIM);
-            if (e->kind == LIB_UP) {                     /* an arrow pointing up */
-                for (int k = 0; k < 11; k++) fill(33 - k, y + 12 + k, 2 * k + 1, 1);
-                fill(29, y + 23, 9, 12);
-            } else {                                     /* a folder */
-                fill(20, y + 15, 12, 4); fill(20, y + 18, 28, 17);
-                col(i == g_ui.sel ? SELC : BG); fill(22, y + 21, 24, 12);
+        if (i == g_bd.move) { col(LOOPC); frame(x0, y, W - x0 - 8, rh - 2); frame(x0 + 1, y + 1, W - x0 - 10, rh - 4); }
+        hit(x0, y, W - x0 - 8, rh, HIT_ROW, i);
+        Col ic = sel ? TEXT : DIM, inner = sel ? SELC : BG;
+        int dimmed = e.played && !sel && v != VIEW_HIST;
+        if (table) {
+            for (int k = 0; k < nc; k++) {
+                const Colm *c = &cols[k]; int cx = (int)c->x, cwd = (int)c->wd, ty = y + 6;
+                switch (c->id) {
+                case CO_ST:
+                    if (e.kind == LIB_UP) icon_up(cx + 6, y - 6, 0.75f, ic);
+                    else if (e.kind == LIB_DIR) {
+                        if (e.special == SP_NEW) icon_plus(cx + 6, y - 8, 0.8f, GOOD);
+                        else if (e.special == SP_PREP) icon_list(cx + 6, y - 7, 0.8f, LOOPC);
+                        else if (e.special == SP_HIST) icon_list(cx + 6, y - 7, 0.8f, GOOD);
+                        else if (e.special == SP_LIST || e.special == SP_XML) icon_list(cx + 6, y - 7, 0.8f, e.special == SP_XML ? FAINT : ic);
+                        else icon_folder(cx + 6, y - 9, 0.8f, ic, inner);
+                    } else if (e.loaded) {
+                        for (int d = 0; d < 2; d++) if (e.loaded & (1 << d)) {
+                            int bx = cx + 2 + d * 24; col(DECKC[d]); fill(bx, y + 5, 20, 21);
+                            char L[2] = { (char)('A' + d), 0 }; text_c(F_BOLD, 17, bx + 10, y + 6, BG, L);
+                        }
+                    } else if (e.played) { tickmark(cx + 4, y + 13, 3, GOOD); snprintf(b, sizeof b, "#%d", e.played); text(F_BOLD, 13, cx + 24, y + 9, GOOD, b); }
+                    break;
+                case CO_FAV: if (e.fav) star(cx + 10, y + 15, 8, LOOPC); break;
+                case CO_NUM: if (e.kind == LIB_TRACK) { snprintf(b, sizeof b, "%d", i - first_num + 1); text_r(F_BOLD, 15, cx + cwd, ty + 1, sel ? TEXT : FAINT, b); } break;
+                case CO_TITLE: text_fit(F_SEMI, 17, cx, ty, cwd, e.kind == LIB_DIR && e.special == SP_NEW ? GOOD : dimmed ? DIM : TEXT, e.title); break;
+                case CO_ARTIST: if (e.artist[0]) text_fit(F_SEMI, 15, cx, ty + 2, cwd, dimmed ? FAINT : DIM, e.artist); break;
+                case CO_ALBUM: if (e.album && e.album[0]) text_fit(F_SEMI, 15, cx, ty + 2, cwd, DIM, e.album); break;
+                case CO_GENRE: if (e.genre && e.genre[0]) text_fit(F_SEMI, 15, cx, ty + 2, cwd, DIM, e.genre); break;
+                case CO_FILE: if (e.kind == LIB_TRACK) text_fit(F_SEMI, 15, cx, ty + 2, cwd, FAINT, e.rel); break;
+                case CO_BPM:
+                    if (e.kind != LIB_TRACK) break;
+                    if (e.analysed) { snprintf(b, sizeof b, "%.2f", e.bpm); text_r(F_BOLD, 20, cx + cwd, ty - 2, TEXT, b); }
+                    else text_r(F_SEMI, 15, cx + cwd, ty + 2, FAINT, e.pending ? "\xE2\x80\xA6" : "no tempo");
+                    break;
+                case CO_KEY: if (e.key[0]) text_r(F_SEMI, 15, cx + cwd, ty + 2, DIM, e.key); break;
+                case CO_TIME: if (e.dur > 0) { snprintf(b, sizeof b, "%d:%02d", (int)(e.dur / 60), (int)e.dur % 60); text_r(F_SEMI, 15, cx + cwd, ty + 2, DIM, b); } break;
+                case CO_LUFS: if (e.lufs < 0) { snprintf(b, sizeof b, "%.1f", e.lufs); text_r(F_SEMI, 15, cx + cwd, ty + 2, DIM, b); } break;
+                case CO_TAGS: {
+                    float tx = (float)cx;
+                    if (e.special == SP_XML) { text(F_BOLD, 13, tx, ty + 3, FAINT, "XML"); break; }
+                    if (e.stems) { text(F_BOLD, 13, tx, ty + 3, LOOPC, "STEMS"); tx += text_w(F_BOLD, 13, "STEMS") + 8; }
+                    if (e.grid) { text(F_BOLD, 13, tx, ty + 3, HPFC, "GRID"); tx += text_w(F_BOLD, 13, "GRID") + 8; }
+                    if (e.damaged) text(F_BOLD, 13, tx, ty + 3, TEXT, "DAMAGED");
+                    break;
+                }
+                }
             }
-            text_fit(F_SEMI, 20, 62, y + 4, SCREEN_W - 90, TEXT, e->title);
-            if (e->artist[0]) text_fit(F_SEMI, 15, 62, y + 28, SCREEN_W - 90, DIM, e->artist);
             continue;
         }
-        /* played this set: a tick and its place in the set, the title dimmed */
-        int played = library_played(e->path), loaded = 0;
-        for (int k = 0; k < 2; k++) if (g_eng.deck[k].track && !strcmp(g_eng.deck[k].track->path, e->path)) loaded = 1;
-        if (played && !loaded) {
-            col(GOOD);
-            for (int k = 0; k < 4; k++) fill(16 + k, y + 16 + k, 3, 3);        /* the short stroke */
-            for (int k = 0; k < 9; k++) fill(20 + k, y + 19 - k, 3, 3);        /* the long stroke */
-            snprintf(b, sizeof b, "#%d", played);
-            text_c(F_BOLD, 13, 27, y + 27, GOOD, b);
+        /* two-line rows */
+        int ix = x0 + 20;
+        if (e.kind == LIB_UP) icon_up(x0 + 22, y + (int)((rh - 50) / 2), 1, ic);
+        else if (e.kind == LIB_DIR) {
+            int iy = y + (rh - 50) / 2;
+            if (e.special == SP_NEW) icon_plus(ix, iy, 1, GOOD);
+            else if (e.special == SP_PREP) icon_list(ix, iy, 1, LOOPC);
+            else if (e.special == SP_HIST) icon_list(ix, iy, 1, GOOD);
+            else if (e.special == SP_LIST || e.special == SP_XML) icon_list(ix, iy, 1, e.special == SP_XML ? FAINT : ic);
+            else icon_folder(ix, iy, 1, ic, inner);
         }
-        /* loaded markers */
-        for (int k = 0; k < 2; k++) {
-            const Deck *d = &g_eng.deck[k];
-            if (d->track && !strcmp(d->track->path, e->path)) {
-                int bx = 10 + k * 24;
-                col(DECKC[k]); fill(bx, y + 13, 20, 22);
-                char L[2] = { (char)('A' + k), 0 };
-                text_c(F_BOLD, 17, bx + 10, y + 14, BG, L);
+        if (e.kind != LIB_TRACK) {
+            int tright = W - 30 - (e.fav ? 30 : 0) - (e.special == SP_XML ? 50 : 0);
+            text_fit(F_SEMI, f1, x0 + 62, y + 4 * s, tright - x0 - 62, e.special == SP_NEW ? GOOD : TEXT, e.title);
+            if (e.artist[0]) text_fit(F_SEMI, f2, x0 + 62, y + 28 * s, tright - x0 - 62, DIM, e.artist);
+            if (e.fav) star(W - 40, y + rh / 2 - 1, 11 * s, LOOPC);
+            if (e.special == SP_XML) text_r(F_BOLD, 13, W - 24, y + rh / 2 - 8, FAINT, "XML");
+            continue;
+        }
+        if (e.loaded) {
+            for (int d = 0; d < 2; d++) if (e.loaded & (1 << d)) {
+                int bx = x0 + 10 + d * 24; col(DECKC[d]); fill(bx, y + (int)(13 * s), 20, 22);
+                char L[2] = { (char)('A' + d), 0 }; text_c(F_BOLD, 17, bx + 10, y + (int)(14 * s), BG, L);
             }
+        } else if (numbered) {
+            snprintf(b, sizeof b, "%d", i - first_num + 1);
+            text_c(F_BOLD, big ? 20 : 17, x0 + 31, y + (rh - 2) / 2 - (big ? 12 : 10), sel ? TEXT : FAINT, b);
+        } else if (e.played) {
+            tickmark(x0 + 16, y + (int)(16 * s), 3, GOOD);
+            snprintf(b, sizeof b, "#%d", e.played); text_c(F_BOLD, 13, x0 + 27, y + (int)(27 * s), GOOD, b);
         }
-        text_fit(F_SEMI, 20, 62, y + 4, SCREEN_W - 200, played && i != g_ui.sel ? DIM : TEXT, e->title);
-        text_fit(F_SEMI, 15, 62, y + 28, SCREEN_W - 200, played && i != g_ui.sel ? FAINT : DIM, e->artist);
-        if (e->state == 1) { snprintf(b, sizeof b, "%.2f", e->bpm); text_r(F_BOLD, 24, SCREEN_W - 20, y + 4, TEXT, b); }
-        else if (e->state == 0 || e->state == 2) text_r(F_SEMI, 17, SCREEN_W - 20, y + 8, FAINT, "\xE2\x80\xA6");
-        else text_r(F_SEMI, 15, SCREEN_W - 20, y + 8, FAINT, "no tempo");
-        if (e->duration > 0) {
-            snprintf(b, sizeof b, "%d:%02d", (int)(e->duration / 60), (int)e->duration % 60);
-            text_r(F_SEMI, 15, SCREEN_W - 20, y + 30, DIM, b);
+        int bc = g_set.bcols, rb = (bc & (BC_BPM | BC_KEY | BC_TIME)) ? (big ? 150 : 134) : 26;
+        int tmax = W - x0 - 62 - rb - (e.fav ? 26 : 0);
+        text_fit(F_SEMI, f1, x0 + 62, y + 4 * s, tmax, dimmed ? DIM : TEXT, e.title);
+        if (bc & BC_ARTIST) text_fit(F_SEMI, f2, x0 + 62, y + 28 * s, W - x0 - 62 - rb - 70, dimmed ? FAINT : DIM, e.artist);
+        if (e.fav) star(W - rb - 14, y + 17 * s, 9 * s, LOOPC);
+        if (bc & BC_BPM) {
+            if (e.analysed) { snprintf(b, sizeof b, "%.2f", e.bpm); text_r(F_BOLD, fb, W - 20, y + 4 * s, TEXT, b); }
+            else text_r(F_SEMI, 17, W - 20, y + 8 * s, FAINT, e.pending ? "\xE2\x80\xA6" : "no tempo");
         }
-        char kb[48]; key_label(e->key, e->key_det, kb, sizeof kb);
-        if (kb[0]) text_r(F_SEMI, 15, SCREEN_W - 74, y + 30, DIM, kb);
-        float gx = SCREEN_W - 122 - (kb[0] ? text_w(F_SEMI, 15, kb) + 8 : 0);
-        if (e->damaged > 0) { text_r(F_BOLD, 13, gx, y + 31, TEXT, "DAMAGED"); gx -= text_w(F_BOLD, 13, "DAMAGED") + 8; }
-        if (e->user_grid) { text_r(F_BOLD, 13, gx, y + 31, HPFC, "GRID"); gx -= text_w(F_BOLD, 13, "GRID") + 8; }
-        if (e->stems) text_r(F_BOLD, 13, gx, y + 31, LOOPC, "STEMS");
+        float lx = W - 20;
+        if ((bc & BC_TIME) && e.dur > 0) { snprintf(b, sizeof b, "%d:%02d", (int)(e.dur / 60), (int)e.dur % 60); text_r(F_SEMI, f2, lx, y + 30 * s, DIM, b); }
+        if (bc & BC_TIME) lx = W - (big ? 80 : 74);
+        if ((bc & BC_KEY) && e.key[0]) { text_r(F_SEMI, f2, lx, y + 30 * s, DIM, e.key); lx -= text_w(F_SEMI, f2, e.key) + 8; }
+        else if (bc & BC_KEY) lx -= 8;
+        if (bc & BC_TAGS) {
+            float gx = lx < W - rb - 2 ? lx : W - rb - 2;
+            if (e.damaged) { text_r(F_BOLD, 13, gx, y + 31 * s, TEXT, "DAMAGED"); gx -= text_w(F_BOLD, 13, "DAMAGED") + 8; }
+            if (e.grid) { text_r(F_BOLD, 13, gx, y + 31 * s, HPFC, "GRID"); gx -= text_w(F_BOLD, 13, "GRID") + 8; }
+            if (e.stems) text_r(F_BOLD, 13, gx, y + 31 * s, LOOPC, "STEMS");
+        }
     }
     /* scrollbar */
-    if (g_lib.n > rows) {
-        int th = g_sh - 44 - top, bh = th * rows / g_lib.n; if (bh < 20) bh = 20;
-        int by = top + (th - bh) * g_ui.scroll / (g_lib.n - rows);
-        col(LINE); fill(SCREEN_W - 6, top, 4, th);
-        col(DIM); fill(SCREEN_W - 6, by, 4, bh);
+    if (n > rows) {
+        int th = bot - top, bh = th * rows / n; if (bh < 20) bh = 20;
+        int by = top + (th - bh) * g_ui.scroll / (n - rows);
+        col(LINE); fill(W - 6, top, 4, th);
+        col(DIM); fill(W - 6, by, 4, bh);
     }
-    draw_hints(g_sh - 44);
+    draw_hints(bot);
+    hit(0, bot, W / 2, 44, HIT_PAGE, 0); hit(W / 2, bot, W - W / 2, 44, HIT_PAGE, 1);
+    if (g_bd.open == BD_KEYS) draw_keys_dlg();
+    else if (g_bd.open) draw_menu_dlg();
 }
 
 /* ---- grid editor ------------------------------------------------------- */

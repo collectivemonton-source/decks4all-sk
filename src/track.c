@@ -234,6 +234,42 @@ static void from_filename(const char *path, char *title, size_t tn, char *artist
     else if (!title[0]) snprintf(title, tn, "%s", tmp);
 }
 
+/* ID3v2 album and genre, for the browser's ALBUM / GENRE columns */
+void library_tags_ext(const char *path, char *album, size_t aln, char *genre, size_t gn) {
+    album[0] = genre[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    unsigned char h[10];
+    if (fread(h, 1, 10, f) == 10 && !memcmp(h, "ID3", 3) && (h[3] == 3 || h[3] == 4)) {
+        int ver = h[3];
+        uint32_t size = (h[6] & 127) << 21 | (h[7] & 127) << 14 | (h[8] & 127) << 7 | (h[9] & 127);
+        if (size > 0 && size < 8 * 1024 * 1024) {
+            unsigned char *buf = malloc(size);
+            if (buf && fread(buf, 1, size, f) == size) {
+                uint32_t p = 0;
+                if (h[5] & 0x40 && size > 4)
+                    p = ver == 4 ? ((buf[0] & 127) << 21 | (buf[1] & 127) << 14 | (buf[2] & 127) << 7 | (buf[3] & 127))
+                                 : (uint32_t)(buf[0] << 24 | buf[1] << 16 | buf[2] << 8 | buf[3]) + 4;
+                while (p + 10 <= size && buf[p]) {
+                    const unsigned char *fr = buf + p;
+                    uint32_t fs = ver == 4 ? ((fr[4] & 127) << 21 | (fr[5] & 127) << 14 | (fr[6] & 127) << 7 | (fr[7] & 127))
+                                           : (uint32_t)(fr[4] << 24 | fr[5] << 16 | fr[6] << 8 | fr[7]);
+                    if (fs == 0 || p + 10 + fs > size) break;
+                    if (!memcmp(fr, "TALB", 4)) id3_text(fr + 10, fs, album, aln);
+                    else if (!memcmp(fr, "TCON", 4)) id3_text(fr + 10, fs, genre, gn);
+                    p += 10 + fs;
+                }
+            }
+            free(buf);
+        }
+    }
+    fclose(f);
+    if (genre[0] == '(') {                         /* "(17)" or "(17)Rock": keep the words */
+        char *e = strchr(genre, ')');
+        if (e && e[1]) memmove(genre, e + 1, strlen(e + 1) + 1);
+    }
+}
+
 void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn) {
     title[0] = artist[0] = key[0] = 0;
     if (!strcasecmp(ext_of(path), "m4a")) {

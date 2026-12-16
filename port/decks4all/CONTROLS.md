@@ -199,7 +199,49 @@ Settings. A single track at the wrong octave is fixed in the grid editor
 with SELECT + L2 / R2 (÷2 / ×2).
 
 **Sorting:** SELECT + UP / DOWN in BROWSE: file name, title, artist, BPM
-(low-high / high-low), key (Camelot), length, not played first.
+(low-high / high-low), key (Camelot), length, not played first. Playlists
+and PREPARE keep your order until you pick a sort.
+
+## Browser tabs, favorites and playlists
+Tabs: **FOLDERS**, **FAVORITES**, **PLAYLISTS**, **PREPARE** (the tracks you
+line up for the set) and **HISTORY** (played this set, in order).
+
+Hold **SELECT** in BROWSE for the second layer (the hints change while held):
+
+| SELECT + | |
+|---|---|
+| L1 / R1 | previous / next tab |
+| UP / DOWN | sort |
+| LEFT / RIGHT | jump to the previous / next letter, BPM or key group |
+| Y | favorite / unfavorite (folder or track) |
+| L2 | add to PREPARE (a folder adds all its tracks) |
+| B | add to a playlist (or a new one) |
+| A | menu: every action for the highlighted row |
+| X | remove from this list (playlist, PREPARE or FAVORITES) |
+| R2 | export this list (JSON + rekordbox XML) |
+
+Without SELECT: **L1 / R1** page up / down, **D-pad LEFT** goes up a folder
+(back to FAVORITES from a favorite folder), **R2** Settings, **L2** grid editor.
+
+**Playlists:** PLAYLISTS > **+ NEW PLAYLIST**, or SELECT + B on a track.
+Names are typed on the on-screen keyboard: D-pad moves, **A** types,
+**Y** space, **X** deletes, **START** done, **B** cancels. The menu on a
+playlist renames, duplicates, moves it up / down, exports and deletes it
+(it asks first; the music files are never touched). The PREPARE menu can
+remove tracks once played. **MOVE** (menu on a track in a
+playlist or PREPARE): UP / DOWN moves the track, L1 / R1 by 10, A drops it.
+Lists are saved as M3U8 in `data/playlists/`, favorites in
+`data/favorites.txt`.
+
+**Columns:** on wide screens the browser is a table. Menu > COLUMNS turns
+artist, BPM, key, length, album, genre, loudness, tags and file name on or
+off (LEFT / RIGHT).
+
+**Mouse and keyboard (desktop):** click selects, double-click loads (left
+half of the screen to deck A, right half to deck B), right-click opens the
+menu, the wheel scrolls, click a column header to sort. `/` or Ctrl+F
+searches, `f` favorites, Delete removes, Page Up / Down, Ctrl+1..5 tabs,
+Esc closes a dialog.
 
 **Played this set:** a track that has been on the master for 30 s (deck
 playing, fader and crossfader open) gets a green tick and its place in the

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.5.5
+
+New library browser.
+
+- **Five tabs:** FOLDERS, FAVORITES, PLAYLISTS, PREPARE and HISTORY.
+  SELECT + L1 / R1 changes tab; on wide screens a sidebar lists them all.
+- **Columns.** On wide screens (900+ px of layout) the browser is a table:
+  title, artist, album, genre, BPM, key, length, loudness, tags, file name.
+  Choose them from the menu (COLUMNS) or with a right-click on the header;
+  click a header to sort. Smaller screens keep two-line rows.
+- **Favorites** for folders and tracks: SELECT + Y (or `f` on a keyboard).
+  A star marks them everywhere. D-pad LEFT at the top of a folder opened
+  from FAVORITES goes back to FAVORITES.
+- **Playlists:** create (on-screen keyboard, named for today by default),
+  rename, duplicate, delete (asks first, music files are never touched),
+  move up / down, add and remove tracks, and reorder tracks (MOVE).
+  Saved as M3U8 in `data/playlists/`, so other players can open them.
+  Files moved inside the music folder are found again by name.
+  Export a list as JSON and rekordbox XML with SELECT + R2.
+- **PREPARE:** a queue for the set. SELECT + L2 adds the highlighted track
+  (or a whole folder). Its menu can drop tracks from it once played
+  (REMOVE TRACKS ONCE PLAYED).
+- **HISTORY:** the tracks played this set, in order. Its menu saves it as a
+  playlist.
+- **Menu** with SELECT + A: every action of the highlighted row, with its
+  shortcut. SELECT + B adds to a playlist. SELECT + X removes from a list.
+- **Search** in any list (menu > SEARCH THIS LIST, or `/` / Ctrl+F).
+- **Jump:** SELECT + LEFT / RIGHT jumps to the previous / next letter
+  (or BPM / key group when sorted by them). L1 / R1 page up / down.
+- **Mouse and keyboard on desktop:** click selects, double-click loads (left
+  half of the screen to deck A, right half to deck B), wheel scrolls,
+  right-click opens the menu. Typing works in the name and search boxes.
+- **Text size** now also makes the browser rows bigger on 640x480 screens.
+- Opened rekordbox XML files are listed under PLAYLISTS.
+- The shared host library (multiplayer) shows BPM, key, length, favorites
+  and tags too. **Every device in a multiplayer session needs 1.5.5**: an
+  older host still works with a 1.5.5 client, but a 1.5.2 client shows no
+  tracks from a 1.5.5 host.
+
 ## 1.5.2
 
 - Fixed multiplayer clients (double-deck and single-deck library sharing)

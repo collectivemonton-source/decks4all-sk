@@ -155,13 +155,51 @@ static float axis(int a) {
 
 /* ---- actions ------------------------------------------------------------- */
 
+/* ---- the browser ------------------------------------------------------------
+ * Tabs FOLDERS / FAVORITES / PLAYLISTS / PREPARE / HISTORY are views of the
+ * library (library.c). The hold-SELECT layer and the row menu (SEL+A) hold
+ * every list action; dialogs are g_bd (drawn by ui.c). */
+BrowserDlg g_bd = { .move = -1 };
+const char *BD_KEYMAP[BD_KEYROWS] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-&." };
+static char g_folder_dir[1024];                 /* where FOLDERS was */
+static char g_bd_target[1024];                  /* the row a menu / picker / keyboard is for */
+static int  g_bd_target_dir, g_bd_pl = -1;
+static const char *TAB_NAMES[5] = { "FOLDERS", "FAVORITES", "PLAYLISTS", "PREPARE", "HISTORY" };
+enum { MA_LOAD_A = 1, MA_LOAD_B, MA_FAV, MA_ADDPL, MA_PREP, MA_GRID, MA_SEARCH, MA_CLEAR_SEARCH, MA_SORT, MA_COLS,
+       MA_REMOVE, MA_MOVE, MA_OPEN, MA_RENAME, MA_PL_UP, MA_PL_DOWN, MA_DUP, MA_EXPORT, MA_DELETE, MA_NEWPL,
+       MA_CLEARPREP, MA_AUTOREMOVE, MA_HIST_SAVE, MA_ADDALL_PREP, MA_KEEP, MA_CONFIRM,
+       MA_PICK_NEW = 90, MA_PICK_PREP = 91, MA_PICK = 100, MA_SORTPICK = 400, MA_COL = 500 };
+enum { KP_NEWPL = 1, KP_RENAME, KP_SEARCH };
+enum { CF_DELETE = 1, CF_CLEARPREP };
+
+static int is_virtual(const char *p) { return !strncmp(p, "@d4a/", 5); }
+static int is_xml_path(const char *p) { size_t l = strlen(p); return l > 4 && !strcasecmp(p + l - 4, ".xml"); }
+static LibEntry *cur_row(void) { return g_lib.n > 0 && g_ui.sel >= 0 && g_ui.sel < g_lib.n ? &g_lib.e[g_ui.sel] : NULL; }
+static int tab_of_view(void) {
+    switch (library_view()) {
+    case VIEW_FAV: return 1;
+    case VIEW_PLS: case VIEW_PL: return 2;
+    case VIEW_PREP: return 3;
+    case VIEW_HIST: return 4;
+    }
+    return g_ui.fav_base[0] ? 1 : 0;
+}
+
 static void browse_to(const char *dir, const char *select_path);
+/* open the same view again (lists changed), keeping a row under the cursor */
+static void reopen_keep(const char *path) {
+    char r[1024], p[1024]; snprintf(r, sizeof r, "%s", g_lib.root); snprintf(p, sizeof p, "%s", path ? path : "");
+    browse_to(r, p[0] ? p : NULL);
+}
+static void open_keyboard(int purpose, const char *text);
 static void load_to(int k) {
     int reference=g_set.single==1 && k==1;
     if (layout_single_deck()) k = 0;
     if (g_lib.n == 0) return;
-    if (g_lib.e[g_ui.sel].kind != LIB_TRACK) {         /* a folder: open it */
+    if (g_lib.e[g_ui.sel].kind != LIB_TRACK) {         /* a folder (or a list): open it */
         char p[1024]; snprintf(p, sizeof p, "%s", g_lib.e[g_ui.sel].path);
+        if (!strcmp(p, VROOT_NEW)) { g_bd_target[0] = 0; open_keyboard(KP_NEWPL, NULL); return; }
+        if (library_view() == VIEW_FAV && !is_virtual(p)) snprintf(g_ui.fav_base, sizeof g_ui.fav_base, "%s", p);
         browse_to(p, NULL); return;
     }
     if (reference) {
@@ -184,6 +222,7 @@ static void service_remote_library_request(void) {
     if(g_lib.e[ix].kind!=LIB_TRACK) {
         char dir[1024];
         snprintf(dir,sizeof dir,"%s",g_lib.e[ix].path);
+        if (!strcmp(dir, VROOT_NEW)) return;           /* making a playlist needs the host's keyboard */
         browse_to(dir,NULL);
         return;
     }
@@ -196,6 +235,8 @@ void remote_grid_open(int row) {
     editor_open(g_lib.e[row].path,g_cache);
 }
 
+static int list_view(void) { int v = library_view(); return v == VIEW_PL || v == VIEW_PREP || v == VIEW_HIST; }
+
 /* re-sort the folder, keeping the highlighted entry under the cursor */
 static void browser_sort(int mode) {
     char keep[1024] = "";
@@ -204,13 +245,465 @@ static void browser_sort(int mode) {
     library_sort(mode);
     for (int i = 0; i < g_lib.n; i++) if (!strcmp(g_lib.e[i].path, keep)) { g_ui.sel = i; break; }
 }
+/* inside a playlist / PREPARE / HISTORY: 0 = the list's own order */
+static void browser_sort_list(int ls) {
+    LibEntry *e = cur_row();
+    char keep[1024] = ""; if (e) snprintf(keep, sizeof keep, "%s", e->path);
+    g_set.list_sort = ls;
+    if (!ls) { reopen_keep(keep); return; }
+    library_sort(ls - 1);
+    for (int i = 0; i < g_lib.n; i++) if (!strcmp(g_lib.e[i].path, keep)) { g_ui.sel = i; break; }
+}
+static const char *sort_label(void) {
+    if (list_view()) return g_set.list_sort ? SORT_NAMES[g_set.list_sort - 1] : "LIST ORDER";
+    if (library_view() == VIEW_PLS) return "YOUR ORDER";
+    return SORT_NAMES[g_set.sort];
+}
 
 /* sorts by analysis results (BPM, length) settle once the folder is analysed */
 static void browser_resort_when_analysed(void) {
     static int was_done = 1;
     int done = atomic_load(&g_lib.done);
-    if (done && !was_done && (g_set.sort == SORT_BPM || g_set.sort == SORT_BPM_DESC || g_set.sort == SORT_LENGTH)) browser_sort(g_set.sort);
+    if (done && !was_done && !g_lib_filter[0] && g_bd.move < 0) {
+        int m = list_view() ? g_set.list_sort - 1 : library_view() == VIEW_PLS ? -1 : g_set.sort;
+        if (m == SORT_BPM || m == SORT_BPM_DESC || m == SORT_LENGTH) { if (list_view()) browser_sort_list(g_set.list_sort); else browser_sort(m); }
+    }
     was_done = done;
+}
+
+static void browser_tab(int t) {
+    t = (t + 5) % 5;
+    g_ui.fav_base[0] = 0;
+    g_bd.open = BD_NONE; g_bd.move = -1;
+    static const char *R[5] = { NULL, VROOT_FAV, VROOT_PLS, VROOT_PREP, VROOT_HIST };
+    if (t == 0) browse_to(g_folder_dir[0] ? g_folder_dir : g_music, NULL);
+    else browse_to(R[t], NULL);
+    g_ui.tab = t;
+}
+
+/* SEL + LEFT / RIGHT: the previous / next group of rows -- a first letter, or
+ * 5 BPM when sorted by BPM, or a Camelot number when sorted by key */
+static int jump_group(int i, int mode) {
+    const LibEntry *e = &g_lib.e[i];
+    if (e->kind != LIB_TRACK) return -1000 - e->kind;
+    if (mode == SORT_BPM || mode == SORT_BPM_DESC) return e->state == 1 ? (int)(e->bpm / 5) : 9999;
+    if (mode == SORT_KEY) { int k = key_resolve(e->key, e->key_det); return k < 0 ? 999 : key_camelot(k); }
+    const char *s = mode == SORT_ARTIST ? e->artist : mode == SORT_NAME ? e->rel : e->title;
+    unsigned char c = (unsigned char)s[0];
+    return c >= 'a' && c <= 'z' ? c - 32 : c;
+}
+static void browser_jump(int dir) {
+    if (g_lib.n < 2) return;
+    int mode = list_view() ? g_set.list_sort - 1 : g_set.sort;
+    if (mode < 0 || mode == SORT_LENGTH || mode == SORT_UNPLAYED) mode = SORT_TITLE;
+    int i = g_ui.sel, g = jump_group(i, mode);
+    if (dir > 0) { while (i < g_lib.n - 1 && jump_group(i, mode) == g) i++; }
+    else if (i > 0) {
+        i--; int t = jump_group(i, mode);
+        if (t == g) { while (i > 0 && jump_group(i, mode) == g) i--; t = jump_group(i, mode); }
+        while (i > 0 && jump_group(i - 1, mode) == t) i--;
+    }
+    g_ui.sel = i;
+    const LibEntry *e = &g_lib.e[i];
+    if (e->kind == LIB_TRACK) {
+        if ((mode == SORT_BPM || mode == SORT_BPM_DESC) && e->state == 1) ui_toast("%d BPM", (int)(e->bpm / 5) * 5);
+        else if (mode == SORT_KEY) { char kb[48]; key_label(e->key, e->key_det, kb, sizeof kb); ui_toast("%s", kb[0] ? kb : "NO KEY"); }
+        else { int c = jump_group(i, mode); if (c > 32 && c < 127) ui_toast("%c", c); }
+    }
+}
+
+static void browser_fav(void) {
+    LibEntry *e = cur_row();
+    if (!e || e->kind == LIB_UP || is_virtual(e->path) || is_xml_path(e->path)) { ui_toast("FOLDERS AND TRACKS CAN BE FAVORITES"); return; }
+    int on = fav_toggle(e->path, e->kind == LIB_DIR);
+    ui_toast(on ? "FAVORITE: %s" : "NOT A FAVORITE ANY MORE: %s", e->title[0] ? e->title : e->rel);
+}
+static void browser_prepare(void) {
+    LibEntry *e = cur_row();
+    if (!e || e->kind != LIB_TRACK) { ui_toast("PICK A TRACK TO ADD TO PREPARE"); return; }
+    int r = list_add(PREP_LIST, e->path);
+    ui_toast(r > 0 ? "ADDED TO PREPARE" : r == 0 ? "ALREADY IN PREPARE" : "COULD NOT SAVE PREPARE");
+}
+static void browser_remove(void) {
+    LibEntry *e = cur_row();
+    int v = library_view();
+    if (!e || e->kind == LIB_UP || (e->kind != LIB_TRACK && v != VIEW_FAV)) return;
+    if (v == VIEW_PL || v == VIEW_PREP) {
+        const char *l = library_list_name();
+        if (list_remove(l, e->path)) { ui_toast("REMOVED FROM %s", v == VIEW_PREP ? "PREPARE" : l); library_remove_row(g_ui.sel); }
+    } else if (v == VIEW_FAV) {
+        if (fav_is(e->path)) fav_toggle(e->path, e->kind == LIB_DIR);
+        ui_toast("REMOVED FROM FAVORITES"); library_remove_row(g_ui.sel);
+    } else if (v == VIEW_HIST) ui_toast("HISTORY IS THIS SET'S PLAY ORDER -- SAVE IT AS A PLAYLIST TO EDIT IT");
+    else { ui_toast("SEL+X REMOVES FROM PLAYLISTS, PREPARE AND FAVORITES"); return; }
+    if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
+}
+static const char *row_list_name(const LibEntry *e) {          /* a playlist row in PLAYLISTS */
+    if (!e) return NULL;
+    if (!strncmp(e->path, VROOT_PL, strlen(VROOT_PL))) return e->path + strlen(VROOT_PL);
+    if (!strcmp(e->path, VROOT_PREP)) return PREP_LIST;
+    return NULL;
+}
+static void browser_export(void) {
+    const char *l = library_list_name();
+    if (!l && library_view() == VIEW_PLS) l = row_list_name(cur_row());
+    if (!l) l = PREP_LIST;
+    if (playlist_export(l)) ui_toast("EXPORTED %s: JSON + REKORDBOX XML (data/playlists)", strcmp(l, PREP_LIST) ? l : "PREPARE");
+    else ui_toast("EXPORT FAILED");
+}
+
+/* ---- dialogs ---- */
+static void bd_clear(const char *title, const char *sub) {
+    memset(g_bd.it, 0, sizeof g_bd.it);
+    g_bd.n = 0; g_bd.sel = 0; g_bd.scroll = 0;
+    snprintf(g_bd.title, sizeof g_bd.title, "%s", title ? title : "");
+    snprintf(g_bd.sub, sizeof g_bd.sub, "%s", sub ? sub : "");
+}
+static void bd_add(const char *label, const char *hint, int act, int flag) {
+    if (g_bd.n >= (int)(sizeof g_bd.it / sizeof g_bd.it[0])) return;
+    BdItem *it = &g_bd.it[g_bd.n++];
+    snprintf(it->label, sizeof it->label, "%s", label); snprintf(it->hint, sizeof it->hint, "%s", hint ? hint : "");
+    it->act = act; it->flag = flag;
+}
+static void bd_close(void) { g_bd.open = BD_NONE; }
+
+static void open_keyboard(int purpose, const char *text) {
+    g_bd.open = BD_KEYS; g_bd.purpose = purpose; g_bd.kr = 1; g_bd.kc = 0;
+    if (text) snprintf(g_bd.text, sizeof g_bd.text, "%s", text);
+    else {
+        time_t now = time(NULL); struct tm *tm = localtime(&now);
+        char d[32]; strftime(d, sizeof d, "%d %b", tm);
+        for (char *c = d; *c; c++) if (*c >= 'a' && *c <= 'z') *c -= 32;
+        snprintf(g_bd.text, sizeof g_bd.text, "SET %s", d[0] == '0' ? d + 1 : d);
+    }
+    snprintf(g_bd.title, sizeof g_bd.title, "%s", purpose == KP_SEARCH ? "SEARCH THIS LIST" : purpose == KP_RENAME ? "RENAME PLAYLIST" : "NEW PLAYLIST");
+}
+static void open_picker(void) {
+    LibEntry *e = cur_row();
+    if (!e || (e->kind != LIB_TRACK && (e->kind != LIB_DIR || is_virtual(e->path) || is_xml_path(e->path)))) { ui_toast("PICK A TRACK OR A FOLDER TO ADD"); return; }
+    snprintf(g_bd_target, sizeof g_bd_target, "%s", e->path); g_bd_target_dir = e->kind == LIB_DIR;
+    char t[160]; snprintf(t, sizeof t, "ADD %s%.80s TO", g_bd_target_dir ? "ALL OF " : "", e->title[0] ? e->title : e->rel);
+    bd_clear(t, g_bd_target_dir ? "every track in the folder (not its sub-folders)" : NULL);
+    bd_add("+ NEW PLAYLIST", NULL, MA_PICK_NEW, BDF_GOOD);
+    for (int i = 0; i < plist_count(); i++) {
+        bd_add(plist_name(i), NULL, MA_PICK + i, !g_bd_target_dir && list_contains(plist_name(i), e->path) ? BDF_CHECK : 0);
+        if (!strcmp(plist_name(i), plist_last())) g_bd.sel = g_bd.n - 1;
+    }
+    bd_add("PREPARE", NULL, MA_PICK_PREP, !g_bd_target_dir && list_contains(PREP_LIST, e->path) ? BDF_CHECK : 0);
+    g_bd.open = BD_PICK;
+}
+static void open_cols(void) {
+    static const char *N[NBCOLS] = { "ARTIST", "BPM", "KEY", "TIME (LENGTH)", "ALBUM", "GENRE", "LOUDNESS (LUFS)", "TAGS (STEMS, GRID)", "FILE NAME" };
+    bd_clear("COLUMNS", "LEFT / RIGHT turns a column on or off");
+    bd_add("TITLE  (always)", NULL, 0, BDF_OFF);
+    for (int i = 0; i < NBCOLS; i++) bd_add(N[i], NULL, MA_COL + i, BDF_ONOFF | (g_set.bcols & (1 << i) ? BDF_ON : 0));
+    g_bd.sel = 1;
+    g_bd.open = BD_COLS;
+}
+static void open_sort(void) {
+    bd_clear("SORT", list_view() ? "LIST ORDER is the playlist's own order" : NULL);
+    if (list_view()) bd_add("LIST ORDER", NULL, MA_SORTPICK, g_set.list_sort == 0 ? BDF_CHECK : 0);
+    for (int i = 0; i < NSORT; i++) {
+        int on = list_view() ? g_set.list_sort == i + 1 : g_set.sort == i;
+        bd_add(SORT_NAMES[i], NULL, MA_SORTPICK + 1 + i, on ? BDF_CHECK : 0);
+        if (on) g_bd.sel = g_bd.n - 1;
+    }
+    g_bd.open = BD_SORT;
+}
+static void open_confirm(int purpose, const char *title, const char *sub, const char *yes) {
+    bd_clear(title, sub);
+    bd_add("KEEP IT", NULL, MA_KEEP, 0);
+    bd_add(yes, NULL, MA_CONFIRM, BDF_DANGER);
+    g_bd.purpose = purpose; g_bd.open = BD_CONFIRM;
+}
+static void open_menu(void) {
+    LibEntry *e = cur_row();
+    int v = library_view();
+    char sub[160] = "";
+    if (e) {
+        snprintf(g_bd_target, sizeof g_bd_target, "%s", e->path); g_bd_target_dir = e->kind == LIB_DIR;
+        if (e->kind == LIB_TRACK) {
+            char kb[48]; key_label(e->key, e->key_det, kb, sizeof kb);
+            if (e->state == 1) snprintf(sub, sizeof sub, "%.60s  \xC2\xB7  %.2f  %s", e->artist, e->bpm, kb);
+            else snprintf(sub, sizeof sub, "%.100s", e->artist);
+        } else snprintf(sub, sizeof sub, "%.140s", e->artist);
+    }
+    bd_clear(e ? (e->title[0] ? e->title : e->rel) : "BROWSER", sub);
+    int single = layout_single_deck();
+    if (e && e->kind == LIB_TRACK) {
+        if (single) bd_add("LOAD", BNAME[B_Y], MA_LOAD_A, 0);
+        else { bd_add("LOAD ON DECK A", BNAME[B_Y], MA_LOAD_A, 0); bd_add("LOAD ON DECK B", BNAME[B_B], MA_LOAD_B, 0); }
+        bd_add(fav_is(e->path) ? "REMOVE FROM FAVORITES" : "FAVORITE", "SEL+Y", MA_FAV, 0);
+        bd_add("ADD TO PLAYLIST", "SEL+B", MA_ADDPL, BDF_SUB);
+        if (v != VIEW_PREP) bd_add("ADD TO PREPARE", "SEL+L2", MA_PREP, 0);
+        if (v == VIEW_PL || v == VIEW_PREP) {
+            bd_add("MOVE (CHANGE ITS PLACE)", NULL, MA_MOVE, 0);
+            bd_add(v == VIEW_PREP ? "REMOVE FROM PREPARE" : "REMOVE FROM THIS PLAYLIST", "SEL+X", MA_REMOVE, 0);
+        }
+        if (v == VIEW_FAV) bd_add("REMOVE FROM FAVORITES LIST", "SEL+X", MA_REMOVE, 0);
+        bd_add("GRID EDITOR", BNAME[B_L2], MA_GRID, 0);
+    } else if (e && e->kind == LIB_DIR && v == VIEW_PLS) {
+        const char *l = row_list_name(e);
+        if (!strcmp(e->path, VROOT_NEW)) bd_add("NEW PLAYLIST", NULL, MA_NEWPL, BDF_GOOD);
+        else {
+            bd_add("OPEN", BNAME[B_RIGHT], MA_OPEN, 0);
+            if (!strcmp(e->path, VROOT_HIST)) bd_add("SAVE AS A PLAYLIST", NULL, MA_HIST_SAVE, 0);
+            else if (l && !strcmp(l, PREP_LIST)) {
+                bd_add("REMOVE TRACKS ONCE PLAYED", NULL, MA_AUTOREMOVE, BDF_ONOFF | (g_set.prep_autoremove ? BDF_ON : 0));
+                bd_add("EXPORT (JSON + REKORDBOX XML)", "SEL+R2", MA_EXPORT, 0);
+                bd_add("CLEAR PREPARE", NULL, MA_CLEARPREP, BDF_DANGER);
+            } else if (l) {
+                g_bd_pl = plist_find(l);
+                bd_add("RENAME", NULL, MA_RENAME, 0);
+                bd_add("MOVE UP IN THE LIST", NULL, MA_PL_UP, 0);
+                bd_add("MOVE DOWN IN THE LIST", NULL, MA_PL_DOWN, 0);
+                bd_add("DUPLICATE", NULL, MA_DUP, 0);
+                bd_add("EXPORT (JSON + REKORDBOX XML)", "SEL+R2", MA_EXPORT, 0);
+                bd_add("DELETE", NULL, MA_DELETE, BDF_DANGER);
+            }
+        }
+        bd_add("NEW PLAYLIST", NULL, MA_NEWPL, 0);
+    } else if (e && e->kind == LIB_DIR && !is_virtual(e->path) && !is_xml_path(e->path)) {
+        bd_add("OPEN", BNAME[B_RIGHT], MA_OPEN, 0);
+        bd_add(fav_is(e->path) ? "REMOVE FROM FAVORITES" : "FAVORITE FOLDER", "SEL+Y", MA_FAV, 0);
+        bd_add("ADD ALL ITS TRACKS TO A PLAYLIST", "SEL+B", MA_ADDPL, BDF_SUB);
+        bd_add("ADD ALL ITS TRACKS TO PREPARE", NULL, MA_ADDALL_PREP, 0);
+        if (v == VIEW_FAV) bd_add("REMOVE FROM FAVORITES LIST", "SEL+X", MA_REMOVE, 0);
+    } else if (e && e->kind == LIB_DIR) bd_add("OPEN", BNAME[B_RIGHT], MA_OPEN, 0);
+    if (v == VIEW_PREP) {
+        bd_add("REMOVE TRACKS ONCE PLAYED", NULL, MA_AUTOREMOVE, BDF_ONOFF | (g_set.prep_autoremove ? BDF_ON : 0));
+        bd_add("CLEAR PREPARE", NULL, MA_CLEARPREP, BDF_DANGER);
+    }
+    if (v == VIEW_HIST) bd_add("SAVE HISTORY AS A PLAYLIST", NULL, MA_HIST_SAVE, 0);
+    if (v != VIEW_PLS) {
+        if (g_lib_filter[0]) bd_add("CLEAR THE SEARCH", NULL, MA_CLEAR_SEARCH, 0);
+        bd_add("SEARCH THIS LIST", g_desktop ? "/" : NULL, MA_SEARCH, BDF_SUB);
+        bd_add("SORT", "SEL+UP/DOWN", MA_SORT, BDF_SUB);
+    }
+    bd_add("COLUMNS", NULL, MA_COLS, BDF_SUB);
+    g_bd.open = BD_MENU;
+}
+
+static void add_target_to(const char *list) {
+    const char *shown = strcmp(list, PREP_LIST) ? list : "PREPARE";
+    if (g_bd_target_dir) {
+        char **p; int n = library_folder_tracks(g_bd_target, &p), added = 0;
+        for (int i = 0; i < n; i++) if (list_add(list, p[i]) > 0) added++;
+        list_free(p, n);
+        ui_toast("%d TRACK%s ADDED TO %s", added, added == 1 ? "" : "S", shown);
+    } else {
+        int r = list_add(list, g_bd_target);
+        ui_toast(r > 0 ? "ADDED TO %s" : r == 0 ? "ALREADY IN %s" : "COULD NOT SAVE %s", shown);
+    }
+}
+static void history_to_playlist(void) {
+    char name[64];
+    if (plist_create(NULL, name, sizeof name) < 0) { ui_toast("COULD NOT MAKE A PLAYLIST"); return; }
+    open_keyboard(KP_NEWPL, NULL);                     /* only for its dated name */
+    g_bd.open = BD_NONE;
+    if (!plist_rename(plist_find(name), g_bd.text)) snprintf(g_bd.text, sizeof g_bd.text, "%s", name);
+    else snprintf(name, sizeof name, "%s", g_bd.text);
+    /* HISTORY's rows are the played tracks in order */
+    char **p = calloc((size_t)(g_lib.n + 1), sizeof *p); int c = 0;
+    if (library_view() == VIEW_HIST) for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK) p[c++] = g_lib.e[i].path;
+    list_write(name, p, c);
+    free(p);
+    ui_toast("HISTORY SAVED AS PLAYLIST %s (%d TRACKS)", name, c);
+}
+
+static void start_move(void) {
+    LibEntry *e = cur_row();
+    int v = library_view();
+    if (!e || e->kind != LIB_TRACK || (v != VIEW_PL && v != VIEW_PREP)) return;
+    if (g_lib_filter[0]) { ui_toast("CLEAR THE SEARCH FIRST"); return; }
+    char keep[1024]; snprintf(keep, sizeof keep, "%s", e->path);
+    if (g_set.list_sort) { g_set.list_sort = 0; settings_save(); reopen_keep(keep); ui_toast("BACK IN LIST ORDER TO MOVE"); }
+    g_bd.move = g_ui.sel; snprintf(g_bd.move_path, sizeof g_bd.move_path, "%s", keep);
+}
+static void move_by(int d) {
+    int step = d > 0 ? 1 : -1, first = g_lib.n && g_lib.e[0].kind == LIB_UP ? 1 : 0;
+    for (int k = 0; k != d; k += step) {
+        int j = g_bd.move + step;
+        if (j < first || j >= g_lib.n) break;
+        library_swap_rows(g_bd.move, j); g_bd.move = j;
+    }
+    g_ui.sel = g_bd.move;
+}
+static void move_press(int b) {
+    switch (b) {
+    case B_UP: move_by(-1); break;
+    case B_DOWN: move_by(1); break;
+    case B_L1: move_by(-10); break;
+    case B_R1: move_by(10); break;
+    case B_A: case B_START: {
+        const char *l = library_list_name();
+        char **p = calloc((size_t)g_lib.n + 1, sizeof *p); int c = 0;
+        for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK) p[c++] = g_lib.e[i].path;
+        int ok = l && list_write(l, p, c);
+        free(p);
+        g_bd.move = -1;
+        ui_toast(ok ? "NEW ORDER SAVED" : "COULD NOT SAVE THE LIST");
+        break;
+    }
+    case B_B: g_bd.move = -1; reopen_keep(g_bd.move_path); ui_toast("MOVE CANCELLED"); break;
+    }
+}
+
+static void run_act(int act) {
+    LibEntry *e = cur_row();
+    if (act >= MA_COL && act < MA_COL + NBCOLS) {
+        g_set.bcols ^= 1 << (act - MA_COL);
+        for (int i = 0; i < g_bd.n; i++) if (g_bd.it[i].act == act) g_bd.it[i].flag ^= BDF_ON;
+        return;                                        /* stays open */
+    }
+    if (act >= MA_SORTPICK && act <= MA_SORTPICK + NSORT) {
+        int k = act - MA_SORTPICK;
+        bd_close();
+        if (list_view()) browser_sort_list(k); else if (k > 0) browser_sort(k - 1);
+        settings_save();
+        ui_toast("SORT: %s", sort_label());
+        return;
+    }
+    if (act >= MA_PICK && act < MA_PICK + plist_count()) { bd_close(); add_target_to(plist_name(act - MA_PICK)); return; }
+    bd_close();
+    switch (act) {
+    case MA_PICK_NEW: open_keyboard(KP_NEWPL, NULL); break;
+    case MA_PICK_PREP: add_target_to(PREP_LIST); break;
+    case MA_LOAD_A: load_to(0); break;
+    case MA_LOAD_B: load_to(1); break;
+    case MA_FAV: browser_fav(); break;
+    case MA_ADDPL: open_picker(); break;
+    case MA_PREP: browser_prepare(); break;
+    case MA_ADDALL_PREP: if (e) { snprintf(g_bd_target, sizeof g_bd_target, "%s", e->path); g_bd_target_dir = 1; add_target_to(PREP_LIST); } break;
+    case MA_GRID: if (e && e->kind == LIB_TRACK) editor_open(e->path, g_cache); break;
+    case MA_SEARCH: open_keyboard(KP_SEARCH, g_lib_filter); break;
+    case MA_CLEAR_SEARCH: reopen_keep(e ? e->path : NULL); break;
+    case MA_SORT: open_sort(); break;
+    case MA_COLS: open_cols(); break;
+    case MA_REMOVE: browser_remove(); break;
+    case MA_MOVE: start_move(); break;
+    case MA_OPEN: load_to(0); break;
+    case MA_NEWPL: g_bd_target[0] = 0; open_keyboard(KP_NEWPL, NULL); break;
+    case MA_RENAME: if (g_bd_pl >= 0) open_keyboard(KP_RENAME, plist_name(g_bd_pl)); break;
+    case MA_PL_UP: case MA_PL_DOWN:
+        if (g_bd_pl >= 0) {
+            char keep[1024]; snprintf(keep, sizeof keep, "%s", e ? e->path : "");
+            plist_move(g_bd_pl, act == MA_PL_UP ? -1 : 1); reopen_keep(keep);
+        }
+        break;
+    case MA_DUP: {
+        int k = plist_duplicate(g_bd_pl);
+        if (k >= 0) { char p[1024]; snprintf(p, sizeof p, "%s%s", VROOT_PL, plist_name(k)); reopen_keep(p); ui_toast("COPY MADE: %s", plist_name(k)); }
+        break;
+    }
+    case MA_EXPORT: browser_export(); break;
+    case MA_DELETE:
+        if (g_bd_pl >= 0) {
+            char t[160], s[160]; int n = list_count(plist_name(g_bd_pl));
+            snprintf(t, sizeof t, "DELETE \"%.60s\"?", plist_name(g_bd_pl));
+            snprintf(s, sizeof s, "%d track%s. The music files are not touched.", n, n == 1 ? "" : "s");
+            open_confirm(CF_DELETE, t, s, "DELETE PLAYLIST");
+        }
+        break;
+    case MA_CLEARPREP: {
+        char s[80]; int n = list_count(PREP_LIST);
+        snprintf(s, sizeof s, "%d track%s. The music files are not touched.", n, n == 1 ? "" : "s");
+        open_confirm(CF_CLEARPREP, "CLEAR PREPARE?", s, "CLEAR PREPARE");
+        break;
+    }
+    case MA_AUTOREMOVE:
+        g_set.prep_autoremove = !g_set.prep_autoremove; settings_save();
+        ui_toast(g_set.prep_autoremove ? "PREPARE: PLAYED TRACKS LEAVE IT" : "PREPARE: PLAYED TRACKS STAY");
+        break;
+    case MA_HIST_SAVE: if (library_view() != VIEW_HIST) browse_to(VROOT_HIST, NULL); history_to_playlist(); break;
+    case MA_CONFIRM:
+        if (g_bd.purpose == CF_DELETE && g_bd_pl >= 0) {
+            char nm[64]; snprintf(nm, sizeof nm, "%s", plist_name(g_bd_pl));
+            if (plist_delete(g_bd_pl)) { ui_toast("PLAYLIST %s DELETED", nm); reopen_keep(NULL); }
+            g_bd_pl = -1;
+        } else if (g_bd.purpose == CF_CLEARPREP) {
+            list_write(PREP_LIST, NULL, 0); ui_toast("PREPARE CLEARED");
+            if (library_view() == VIEW_PREP || library_view() == VIEW_PLS) reopen_keep(NULL);
+        }
+        break;
+    }
+}
+
+static void keyboard_done(void) {
+    bd_close();
+    char t[64]; snprintf(t, sizeof t, "%s", g_bd.text);
+    if (g_bd.purpose == KP_SEARCH) {
+        char keep[1024] = ""; LibEntry *e = cur_row(); if (e) snprintf(keep, sizeof keep, "%s", e->path);
+        if (g_lib_filter[0]) reopen_keep(keep);       /* a new search starts from the whole list */
+        if (!t[0]) return;
+        library_filter(t);
+        g_ui.sel = g_lib.n > 1 && g_lib.e[0].kind == LIB_UP ? 1 : 0; g_ui.scroll = 0;
+        ui_toast("%d FOUND", g_lib.ntracks + g_lib.ndirs);
+    } else if (g_bd.purpose == KP_RENAME) {
+        if (plist_rename(g_bd_pl, t)) { char p[1024]; snprintf(p, sizeof p, "%s%s", VROOT_PL, plist_name(g_bd_pl)); reopen_keep(p); ui_toast("RENAMED"); }
+        else ui_toast("THAT NAME IS TAKEN OR EMPTY");
+    } else {
+        char name[64];
+        if (plist_create(t, name, sizeof name) < 0) { ui_toast("COULD NOT MAKE THE PLAYLIST"); return; }
+        if (g_bd_target[0]) add_target_to(name); else ui_toast("PLAYLIST %s MADE", name);
+        g_bd_target[0] = 0;
+        if (library_view() == VIEW_PLS) { char p[1024]; snprintf(p, sizeof p, "%s%s", VROOT_PL, name); reopen_keep(p); }
+    }
+}
+static void keyboard_type(const char *s) {
+    size_t l = strlen(g_bd.text);
+    while (*s && l + 1 < 48) g_bd.text[l++] = *s++;
+    g_bd.text[l] = 0;
+}
+static void keyboard_back(void) {
+    size_t l = strlen(g_bd.text);
+    while (l && ((unsigned char)g_bd.text[l - 1] & 0xC0) == 0x80) l--;   /* a whole UTF-8 character */
+    if (l) l--;
+    g_bd.text[l] = 0;
+}
+/* the key row 4 holds SPACE (columns 0-2), DELETE (3-5), DONE (6-9) */
+static void keyboard_press_key(void) {
+    if (g_bd.kr < BD_KEYROWS) { char c[2] = { BD_KEYMAP[g_bd.kr][g_bd.kc], 0 }; keyboard_type(c); }
+    else if (g_bd.kc < 3) keyboard_type(" ");
+    else if (g_bd.kc < 6) keyboard_back();
+    else keyboard_done();
+}
+static void keyboard_press(int b) {
+    switch (b) {
+    case B_UP: g_bd.kr = (g_bd.kr + BD_KEYROWS) % (BD_KEYROWS + 1); break;
+    case B_DOWN: g_bd.kr = (g_bd.kr + 1) % (BD_KEYROWS + 1); break;
+    case B_LEFT: g_bd.kc = (g_bd.kc + BD_KEYCOLS - 1) % BD_KEYCOLS; break;
+    case B_RIGHT: g_bd.kc = (g_bd.kc + 1) % BD_KEYCOLS; break;
+    case B_A: keyboard_press_key(); break;
+    case B_Y: keyboard_type(" "); break;
+    case B_X: keyboard_back(); break;
+    case B_START: keyboard_done(); break;
+    case B_B: bd_close(); g_bd_target[0] = 0; break;
+    }
+}
+static void dlg_press(int b) {
+    if (g_bd.open == BD_KEYS) { keyboard_press(b); return; }
+    if (g_bd.n <= 0) { bd_close(); return; }
+    BdItem *it = &g_bd.it[g_bd.sel];
+    switch (b) {
+    case B_UP: g_bd.sel = (g_bd.sel + g_bd.n - 1) % g_bd.n; break;
+    case B_DOWN: g_bd.sel = (g_bd.sel + 1) % g_bd.n; break;
+    case B_L1: g_bd.sel = g_bd.sel > 5 ? g_bd.sel - 5 : 0; break;
+    case B_R1: g_bd.sel = g_bd.sel + 5 < g_bd.n ? g_bd.sel + 5 : g_bd.n - 1; break;
+    case B_LEFT: case B_RIGHT:
+        if (g_bd.open == BD_COLS) { if (!(it->flag & BDF_OFF)) run_act(it->act); }
+        else if (b == B_RIGHT && (it->flag & BDF_SUB)) run_act(it->act);
+        else if (b == B_LEFT) bd_close();
+        break;
+    case B_A: if (!(it->flag & BDF_OFF)) run_act(it->act); break;
+    case B_B: case B_START:
+        if (g_bd.open == BD_COLS) {
+            bd_close(); settings_save();
+            LibEntry *e = cur_row();
+            if ((g_set.bcols & (BC_ALBUM | BC_GENRE)) && !g_lib_filter[0]) reopen_keep(e ? e->path : NULL);   /* read the new tags */
+        } else bd_close();
+        break;
+    }
 }
 
 static void browser_press(int b) {
@@ -218,11 +711,11 @@ static void browser_press(int b) {
         int n=link_remote_library_count();
         if (b == B_START) g_ui.browser = 0;
         else if (b == B_R2 && !g_held[B_SELECT]) g_ui.settings = 1;
-        else if (b == B_R2 && g_held[B_SELECT]) { playlist_export_json(); playlist_export_rekordbox(); ui_toast("PLAYLIST EXPORTED (JSON + REKORDBOX)"); }
+        else if (g_held[B_SELECT]) ui_toast("LISTS AND FAVORITES ARE EDITED ON THE HOST");
         else if (b == B_UP) g_ui.sel--;
         else if (b == B_DOWN) g_ui.sel++;
-        else if (b == B_L1) g_ui.sel-=10;
-        else if (b == B_R1) g_ui.sel+=10;
+        else if (b == B_L1) g_ui.sel-=ui_browser_rows();
+        else if (b == B_R1) g_ui.sel+=ui_browser_rows();
         else if (b == B_L2 && g_ui.sel>=0 && g_ui.sel<n &&
                  link_remote_library_entry(g_ui.sel)->kind==LIB_TRACK) {
             link_remote_command(LINK_CMD_GRID_OPEN,(float)g_ui.sel);
@@ -238,43 +731,128 @@ static void browser_press(int b) {
         if (g_ui.sel<0) g_ui.sel=0; if (g_ui.sel>=n && n) g_ui.sel=n-1;
         return;
     }
-    if (g_held[B_SELECT] && (b == B_UP || b == B_DOWN)) {
-        browser_sort((g_set.sort + (b == B_DOWN ? 1 : NSORT - 1)) % NSORT);
-        ui_toast("SORT: %s", SORT_NAMES[g_set.sort]);
-        settings_save();
+    if (g_bd.open) { dlg_press(b); return; }
+    if (g_bd.move >= 0) { move_press(b); return; }
+    if (g_held[B_SELECT]) {
+        switch (b) {
+        case B_UP: case B_DOWN:
+            if (library_view() == VIEW_PLS) { ui_toast("PLAYLISTS KEEP YOUR ORDER -- SEL+A TO MOVE ONE"); break; }
+            if (list_view()) browser_sort_list((g_set.list_sort + (b == B_DOWN ? 1 : NSORT)) % (NSORT + 1));
+            else browser_sort((g_set.sort + (b == B_DOWN ? 1 : NSORT - 1)) % NSORT);
+            ui_toast("SORT: %s", sort_label());
+            settings_save();
+            break;
+        case B_L1: case B_R1: browser_tab(tab_of_view() + (b == B_R1 ? 1 : -1)); ui_toast("%s", TAB_NAMES[g_ui.tab]); break;
+        case B_LEFT: case B_RIGHT: browser_jump(b == B_RIGHT ? 1 : -1); break;
+        case B_Y: browser_fav(); break;
+        case B_L2: browser_prepare(); break;
+        case B_B: open_picker(); break;
+        case B_A: open_menu(); break;
+        case B_X: browser_remove(); break;
+        case B_R2: browser_export(); break;
+        }
+        if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
+        if (g_ui.sel < 0) g_ui.sel = 0;
         return;
     }
     switch (b) {
     case B_RIGHT: if (g_lib.n > 0 && g_lib.e[g_ui.sel].kind != LIB_TRACK) load_to(0); break;
     case B_LEFT:
-        if (g_lib.n > 0 && g_lib.e[0].kind == LIB_UP) {   /* up a folder, keeping the one we came from selected */
+        if (g_ui.fav_base[0] && !strcmp(g_lib.root, g_ui.fav_base)) {      /* back to FAVORITES */
+            char from[1024]; snprintf(from, sizeof from, "%s", g_ui.fav_base);
+            g_ui.fav_base[0] = 0;
+            browse_to(VROOT_FAV, from);
+        } else if (g_lib.n > 0 && g_lib.e[0].kind == LIB_UP) {   /* up a folder, keeping the one we came from selected */
             char up[1024], from[1024];
             snprintf(up, sizeof up, "%s", g_lib.e[0].path); snprintf(from, sizeof from, "%s", g_lib.root);
+            if (is_xml_path(from) && library_view_of(up) == VIEW_FOLDER && xml_count() && tab_of_view() == 2) { browse_to(VROOT_PLS, from); break; }
             browse_to(up, from);
-        }
+        } else if (library_view() == VIEW_FOLDER && g_lib_filter[0]) reopen_keep(NULL);
         break;
     case B_UP:    g_ui.sel--; break;
     case B_DOWN:  g_ui.sel++; break;
-    case B_L1:    g_ui.sel -= 10; break;
-    case B_R1:    g_ui.sel += 10; break;
+    case B_L1:    g_ui.sel -= ui_browser_rows(); break;
+    case B_R1:    g_ui.sel += ui_browser_rows(); break;
     case B_Y:     load_to(0); break;
     case B_B:     load_to(1); break;
     case B_X:     deck_play(&g_eng.deck[0]); break;
     case B_A:     deck_play(&g_eng.deck[!layout_single_deck()]); break;
     case B_START: g_ui.browser = 0; break;
-    case B_R2:
-        if (g_held[B_SELECT]) { playlist_export_json(); playlist_export_rekordbox(); ui_toast("PLAYLIST EXPORTED (JSON + REKORDBOX)"); }
-        else g_ui.settings = 1;
-        break;
+    case B_R2:    g_ui.settings = 1; break;
     case B_L2:
-        if (g_lib.n > 0 && g_lib.e[g_ui.sel].kind == LIB_TRACK) {
-            if (g_held[B_SELECT]) { if (playlist_add(g_lib.e[g_ui.sel].path,g_lib.e[g_ui.sel].title)) ui_toast("ADDED TO QUICK PLAYLIST"); else ui_toast("ALREADY IN QUICK PLAYLIST"); }
-            else editor_open(g_lib.e[g_ui.sel].path, g_cache);
-        }
+        if (g_lib.n > 0 && g_lib.e[g_ui.sel].kind == LIB_TRACK) editor_open(g_lib.e[g_ui.sel].path, g_cache);
         break;
     }
     if (g_ui.sel < 0) g_ui.sel = 0;
     if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
+}
+/* held D-pad: rows repeat; in a dialog or MOVE the press repeats */
+static void browser_repeat(int b) {
+    if (!remote_library_client() && (g_bd.open || g_bd.move >= 0)) { browser_press(b); return; }
+    g_ui.sel += b == B_UP ? -1 : 1;
+}
+
+/* ---- mouse / touch in the browser ---- */
+static void browser_click(int x, int y, int button, int clicks) {
+    int arg = 0, h = ui_browser_hit(x, y, &arg);
+    if (remote_library_client()) {
+        int n = link_remote_library_count();
+        if (h == HIT_CLOSE) g_ui.browser = 0;
+        else if (h == HIT_SETTINGS) g_ui.settings = 1;
+        else if (h == HIT_PAGE) browser_press(arg ? B_R1 : B_L1);
+        else if (h == HIT_ROW && arg >= 0 && arg < n) {
+            g_ui.sel = arg;
+            if (clicks >= 2 || link_remote_library_entry(arg)->kind != LIB_TRACK) {
+                int deck = x >= SCREEN_W / 2 ? 1 : 0;
+                if (!layout_double_multiplayer()) deck = assigned_deck_b();
+                link_remote_library_request(g_ui.sel, deck);
+            }
+        }
+        return;
+    }
+    if (g_bd.open) {
+        if (h == HIT_ITEM && arg >= 0 && arg < g_bd.n) {
+            g_bd.sel = arg;
+            if (!(g_bd.it[arg].flag & BDF_OFF)) run_act(g_bd.it[arg].act);
+        } else if (h == HIT_KEY) { g_bd.kr = arg / 16; g_bd.kc = arg % 16; keyboard_press_key(); }
+        else if (h == HIT_KEYACT) { g_bd.kr = BD_KEYROWS; g_bd.kc = arg == 0 ? 0 : arg == 1 ? 3 : 6; keyboard_press_key(); }
+        else if (h == HIT_OUTSIDE) dlg_press(B_B);
+        return;
+    }
+    if (g_bd.move >= 0) { if (h == HIT_ROW) move_by(arg - g_bd.move); return; }
+    switch (h) {
+    case HIT_TAB: browser_tab(arg); break;
+    case HIT_CLOSE: g_ui.browser = 0; break;
+    case HIT_SETTINGS: g_ui.settings = 1; break;
+    case HIT_PAGE: browser_press(arg ? B_R1 : B_L1); break;
+    case HIT_SIDE: {
+        const char *p = ui_browser_side_path(arg);
+        if (!p || !p[0]) break;
+        g_ui.fav_base[0] = 0;
+        if (!strcmp(p, VROOT_NEW)) { g_bd_target[0] = 0; open_keyboard(KP_NEWPL, NULL); break; }
+        if (!strcmp(p, "@d4a/folders")) { browser_tab(0); break; }
+        if (!is_virtual(p) && fav_is(p)) {
+            char q[1024]; snprintf(q, sizeof q, "%s", p);
+            browse_to(q, NULL); snprintf(g_ui.fav_base, sizeof g_ui.fav_base, "%s", q); g_ui.tab = 1;
+        } else { char q[1024]; snprintf(q, sizeof q, "%s", p); browse_to(q, NULL); }
+        break;
+    }
+    case HIT_HDR:
+        if (button == 3) { open_cols(); break; }
+        if (arg == -2) { if (list_view()) browser_sort_list(0); }
+        else if (arg >= 0) {
+            int m = arg == SORT_BPM && (list_view() ? g_set.list_sort - 1 : g_set.sort) == SORT_BPM ? SORT_BPM_DESC : arg;
+            if (list_view()) browser_sort_list(m + 1); else if (library_view() != VIEW_PLS) browser_sort(m);
+        }
+        settings_save();
+        break;
+    case HIT_ROW:
+        if (arg < 0 || arg >= g_lib.n) break;
+        g_ui.sel = arg;
+        if (button == 3) open_menu();
+        else if (clicks >= 2 || g_lib.e[arg].kind != LIB_TRACK) load_to(g_lib.e[arg].kind == LIB_TRACK && x >= SCREEN_W / 2);
+        break;
+    }
 }
 
 /* ---- settings submenus ------------------------------------------------------- */
@@ -776,7 +1354,7 @@ static void continuous(float dt) {
         if (g_ui.settings || g_ed.open) { d->jog = 0; }
         else if (g_ui.browser) {
             d->jog = 0;
-            if (k == 0 && fabsf(y) > 0.2f) {
+            if (k == 0 && fabsf(y) > 0.2f && !g_bd.open && g_bd.move < 0) {
                 static float acc; acc += y * dt * 14;
                 while (acc >= 1) { g_ui.sel++; acc -= 1; }
                 while (acc <= -1) { g_ui.sel--; acc += 1; }
@@ -867,7 +1445,7 @@ static void continuous(float dt) {
     } else if (g_ui.browser) {
         for (int b = B_UP; b <= B_DOWN; b++)
             if (g_held[b] && !g_held[B_SELECT] && now - g_down_at[b] > 300 && now - g_repeat_at[b] > 55) {
-                g_repeat_at[b] = now; g_ui.sel += b == B_UP ? -1 : 1;
+                g_repeat_at[b] = now; browser_repeat(b);
             }
         if (g_ui.sel < 0) g_ui.sel = 0;
         int bn = (remote_library_client()) ? link_remote_library_count() : g_lib.n;
@@ -953,9 +1531,16 @@ static void setup_paths(const char *arg_music) {
 
 /* the browser moves to another folder (remembered for next time) */
 static void browse_to(const char *dir, const char *select_path) {
-    library_reopen(dir);
-    snprintf(g_music, sizeof g_music, "%s", dir);
-    if (!getenv("OD2_TEST")) save_music_dir();
+    char d[1024]; snprintf(d, sizeof d, "%s", dir);         /* dir may point into g_lib */
+    g_bd.move = -1;
+    library_reopen(d);
+    if (!is_virtual(d)) {                               /* a real folder: remembered for next time */
+        snprintf(g_music, sizeof g_music, "%s", d);
+        snprintf(g_folder_dir, sizeof g_folder_dir, "%s", d);
+        if (!getenv("OD2_TEST")) save_music_dir();
+        if (g_ui.fav_base[0] && strncmp(d, g_ui.fav_base, strlen(g_ui.fav_base))) g_ui.fav_base[0] = 0;
+    } else g_ui.fav_base[0] = 0;
+    g_ui.tab = tab_of_view();
     g_ui.sel = 0; g_ui.scroll = 0;
     if (select_path) {
         for (int i = 0; i < g_lib.n; i++) if (!strcmp(g_lib.e[i].path, select_path)) { g_ui.sel = i; break; }
@@ -1117,6 +1702,24 @@ static void run_cmd(const char *c) {
     else if (IS("waitlib")) { for (int i = 0; i < 1500 && !atomic_load(&g_lib.done); i++) SDL_Delay(20); }
     else if (IS("bpmrange")) { folder_range_set(g_lib.root, (int)v); g_ui.reanalyse = 1; }
     else if (IS("sort")) browser_sort((int)v);
+    /* browser tests: press=<button>, hold / unhold=<button>, tab=n, search=text, plnew=name,
+     * pladd=name (the highlighted row), fav, bmenu, bpick, bcols, bkeys=text, bmove, dsel=n */
+    else if (IS("press") && eq && eq[1] >= '0' && eq[1] <= '9') {
+        int b = (int)v; if (b >= 0 && b < B_COUNT) { press(b); release(b); }
+    } /* named buttons use the press/release handler below */
+    else if (IS("hold")) { int b = (int)v; if (b >= 0 && b < B_COUNT) { g_held[b] = 1; g_ui.select_held = g_held[B_SELECT]; } }
+    else if (IS("unhold")) { int b = (int)v; if (b >= 0 && b < B_COUNT) { g_held[b] = 0; g_ui.select_held = g_held[B_SELECT]; } }
+    else if (IS("tab")) browser_tab((int)v);
+    else if (IS("search")) library_filter(eq ? eq + 1 : "");
+    else if (IS("plnew")) plist_create(eq ? eq + 1 : "TEST", NULL, 0);
+    else if (IS("pladd")) { LibEntry *r = cur_row(); if (r && r->kind == LIB_TRACK) list_add(eq ? eq + 1 : PREP_LIST, r->path); }
+    else if (IS("fav")) browser_fav();
+    else if (IS("bmenu")) open_menu();
+    else if (IS("bpick")) open_picker();
+    else if (IS("bcols")) open_cols();
+    else if (IS("bkeys")) open_keyboard(KP_NEWPL, eq ? eq + 1 : NULL);
+    else if (IS("bmove")) start_move();
+    else if (IS("dsel")) g_bd.sel = (int)v;
     else if (IS("played")) { for (int i = 0, c = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && c++ == (int)v) library_mark_played(g_lib.e[i].path); }
     else if (IS("setsel")) g_ui.set_sel = (int)v;
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
@@ -1235,7 +1838,7 @@ static void run_cmd(const char *c) {
 /* per-folder data (BPM ranges, played marks); a 1.0 global BPM range becomes the music folder's */
 static void library_setup(void) {
     library_data_dir(g_data);
-    playlist_init(g_data);
+    playlist_init(g_data, g_music);
     if (g_set.bpm_range && !folder_range(g_music, NULL, 0)) folder_range_set(g_music, g_set.bpm_range);
     g_set.bpm_range = 0;
 }
@@ -1265,7 +1868,10 @@ static void played_update(float dt) {
         if (!d->track || marked[k] || !d->playing) continue;
         if (d->volume * d->volume * (k ? pb : pa) < 0.1f) continue;
         aired[k] += dt;
-        if (aired[k] >= 30) { marked[k] = 1; library_mark_played(d->track->path); }
+        if (aired[k] >= 30) {
+            marked[k] = 1; library_mark_played(d->track->path);
+            if (g_set.prep_autoremove) list_remove(PREP_LIST, d->track->path);
+        }
     }
 }
 
@@ -1692,7 +2298,11 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
-                if (e.button.button == SDL_BUTTON_LEFT) {
+                if (e.button.button == SDL_BUTTON_RIGHT && e.type == SDL_MOUSEBUTTONDOWN && g_ui.browser && !g_ui.settings && !g_ed.open &&
+                    e.button.windowID == SDL_GetWindowID(win)) {
+                    browser_click(e.button.x, e.button.y, 3, 1);
+                    g_last_input = now_seconds();
+                } else if (e.button.button == SDL_BUTTON_LEFT) {
                     int second=e.button.windowID==0xf0de || (secondary && e.button.windowID==SDL_GetWindowID(secondary));
                     ui_screen(second);
                     int x=e.button.x,y=e.button.y,down=e.type==SDL_MOUSEBUTTONDOWN;
@@ -1727,23 +2337,7 @@ int main(int argc, char **argv) {
                             editor_hotcue(slot);
                         }
                     } else if (((!second && g_ui.browser) || (second && g_set.dual==2)) && !g_ed.open && down) {
-                        if (!second && remote_library_client()) {
-                            int n=link_remote_library_count();
-                            if (y>=54 && y<SCREEN_H-46 && n) {
-                                g_ui.sel=g_ui.scroll+(y-54)/50;
-                                if(g_ui.sel<n) {
-                                    int deck = x>=SCREEN_W*3/4 ? 1 : 0;
-                                    if (!layout_double_multiplayer()) deck=assigned_deck_b();
-                                    link_remote_library_request(g_ui.sel, deck);
-                                }
-                            }
-                        } else
-                        if (y<52) browser_press(x>SCREEN_W/2?B_R2:B_START);
-                        else if (y>=SCREEN_H-46) browser_press(x<SCREEN_W/2?B_L1:B_R1);
-                        else {
-                            int i=g_ui.scroll+(y-54)/50;
-                            if (i>=0 && i<g_lib.n) { g_ui.sel=i; load_to(x>=SCREEN_W*3/4); }
-                        }
+                        browser_click(x, y, 1, e.button.clicks);
                     } else player_click(x,y,down);
                     ui_screen(0);
                     g_last_input = now_seconds();
@@ -1754,14 +2348,56 @@ int main(int argc, char **argv) {
                     ui_settings_hover(e.motion.y);
                 break;
             case SDL_MOUSEWHEEL:
-                if (g_ui.settings && !g_ui.sub && e.wheel.y) {
+                if (g_ui.browser && !g_ui.settings && !g_ed.open && e.wheel.y) {
+                    if (g_bd.open == BD_KEYS) break;
+                    if (g_bd.open) { for (int i = 0; i < 2; i++) dlg_press(e.wheel.y > 0 ? B_UP : B_DOWN); }
+                    else if (g_bd.move >= 0) move_by(e.wheel.y > 0 ? -1 : 1);
+                    else {
+                        g_ui.sel -= e.wheel.y * 3;
+                        int bn = remote_library_client() ? link_remote_library_count() : g_lib.n;
+                        if (g_ui.sel >= bn) g_ui.sel = bn - 1;
+                        if (g_ui.sel < 0) g_ui.sel = 0;
+                    }
+                    g_last_input = now_seconds();
+                } else if (g_ui.settings && !g_ui.sub && e.wheel.y) {
                     int n = settings_visible_count();
                     g_ui.set_sel = (g_ui.set_sel - (e.wheel.y > 0 ? 1 : -1) + n) % n;
                     g_last_input = now_seconds();
                 }
                 break;
+            case SDL_TEXTINPUT:
+                if (g_ui.browser && g_bd.open == BD_KEYS) {
+                    char t[40]; size_t k = 0;
+                    for (const char *c = e.text.text; *c && k + 1 < sizeof t; c++) if ((unsigned char)*c >= 32) t[k++] = *c;
+                    t[k] = 0; keyboard_type(t);
+                }
+                break;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
+                SDL_Keycode ks = e.key.keysym.sym;
+                int ctrl = (e.key.keysym.mod & (KMOD_CTRL | KMOD_GUI)) != 0;
+                /* the browser's text box takes the keyboard: letters arrive as SDL_TEXTINPUT */
+                if (g_ui.browser && !g_ui.settings && g_bd.open == BD_KEYS && ks != SDLK_LSHIFT && ks != SDLK_TAB) {
+                    if (e.type == SDL_KEYDOWN) {
+                        g_ui.kb_hints = 1; g_last_input = now_seconds();
+                        if (ks == SDLK_BACKSPACE) keyboard_back();
+                        else if (ks == SDLK_RETURN || ks == SDLK_KP_ENTER) keyboard_done();
+                        else if (ks == SDLK_ESCAPE) { bd_close(); g_bd_target[0] = 0; }
+                    }
+                    break;
+                }
+                if (g_ui.browser && !g_ui.settings && !g_ed.open && !remote_library_client() && e.type == SDL_KEYDOWN && !e.key.repeat) {
+                    int done = 1;
+                    if (g_bd.open && ks == SDLK_ESCAPE) dlg_press(B_B);
+                    else if (g_bd.open || g_bd.move >= 0) done = 0;
+                    else if (ks == SDLK_SLASH || (ctrl && ks == SDLK_f)) open_keyboard(KP_SEARCH, g_lib_filter);
+                    else if (ks == SDLK_f) browser_fav();
+                    else if (ks == SDLK_DELETE || ks == SDLK_BACKSPACE) browser_remove();
+                    else if (ks == SDLK_PAGEUP || ks == SDLK_PAGEDOWN) browser_press(ks == SDLK_PAGEUP ? B_L1 : B_R1);
+                    else if (ctrl && ks >= SDLK_1 && ks <= SDLK_5) browser_tab(ks - SDLK_1);
+                    else done = 0;
+                    if (done) { g_ui.kb_hints = 1; g_last_input = now_seconds(); break; }
+                }
                 if (e.key.repeat) break;
                 if (e.type == SDL_KEYDOWN) g_ui.kb_hints = 1;  /* hint bar: show keys */
                 int b = -1;
