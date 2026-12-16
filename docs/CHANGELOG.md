@@ -6,6 +6,11 @@
   250. A bass note on every off-beat no longer counts as a kick: doubling to
   233 BPM or more now also needs real kick-band energy on the off-beat.
   Refreshed the analysis cache.
+- Fixed SELECT doing nothing on EmuELEC-style firmware (stock system of the
+  R36 Ultra X): its controller mapping puts the hotkey ("guide") and SELECT
+  ("back") on one button and SDL then reports only guide, which was ignored.
+  Guide is read as SELECT when both share a button, so the SELECT layer and
+  SELECT + START work there. Other pads are unchanged.
 
 ## 1.43
 
