@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5
 
 - Fixed tempo analysis reading some 125 BPM house and indie dance tracks at
   250. A bass note on every off-beat no longer counts as a kick: doubling to

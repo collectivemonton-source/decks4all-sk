@@ -1,4 +1,4 @@
-# decks4all 1.43 -- a DJ player (C11 + SDL2)
+# decks4all 1.5 -- a DJ player (C11 + SDL2)
 # Made for 720x720 Linux handhelds (PortMaster); also runs on Linux, Windows
 # and macOS desktops. See BUILDING.md for the long version.
 #
@@ -18,7 +18,7 @@
 #   make dist       port + linux + windows + source
 #   make clean
 
-VERSION = 1.43
+VERSION = 1.5
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c \

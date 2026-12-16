@@ -425,6 +425,9 @@ void check_mark_save(const char *dir, const char *path, int bad) {
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     fprintf(f, "# decks4all decode check of %s\ndamaged = %d\n", path, bad != 0);
+    if (fclose(f) == 0) plat_replace_file(tmp, fn); else remove(tmp);
+}
+
 /* a track's hot cues, seconds ("hotcue_3 = 61.234"); the file goes when all are cleared */
 static void hotcue_file(const char *dir, const char *path, char *out, size_t n) {
     cache_file(dir, path, out, n);

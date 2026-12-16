@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.43"
+#define OD2_VERSION "1.5"
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs

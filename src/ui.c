@@ -1614,10 +1614,10 @@ static void draw_overview(const Deck *d, int y0) {
     }
     for (int i = 0; i < NHOTCUES; i++) {
         if (d->hotcue[i] < 0) continue;
-        int hx = x0 + (int)(d->hotcue[i] / len * o->ov_w);
+        int hx = x0 + (int)(d->hotcue[i] / len * OVW);
         col(HCC[i]); fill(hx - 1, y0 + h - 9, 3, 9);
     }
-    int cx = x0 + (int)(d->cue / t->rate / len * o->ov_w);
+    int cx = x0 + (int)(d->cue / t->rate / len * OVW);
     tri(cx - 4, y0, cx + 4, y0, cx, y0 + 6, CUEC);
     col(TEXT); fill(x0 + play_x - 1, y0, 2, h);
 }
