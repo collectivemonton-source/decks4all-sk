@@ -18,7 +18,6 @@ static int total=-1;
 static double updated[3];
 static Track mirrors[3];
 Deck remote_decks[3];
-unsigned remote_revision[3];
 static unsigned identity[3];
 static Track *observed[3];
 static unsigned loaded[3];
@@ -29,7 +28,6 @@ static void clear_view(int k) {
     free(mirrors[k].wave);
     mirrors[k]=(Track){0};
     remote_decks[k]=(Deck){0};
-    remote_revision[k]++;
     stamp[k]=0;
 }
 static void reset_cache(void) {
@@ -165,7 +163,7 @@ static void accept_cache(CachePacket *p,double now) {
         if(!t->wave) {
             t->wave=malloc(MAX_WAVE_COLS*NBANDS);
             if(!t->wave) return;
-            d->track=t; d->id=k; t->rate=1000;
+            d->track=t; d->id=k; t->rate=1000; t->serial=track_next_serial();
             memcpy(t->title,v.title,sizeof v.title-1); memcpy(t->artist,v.artist,sizeof v.artist-1);
             memcpy(t->key,v.key,sizeof v.key-1);
         }

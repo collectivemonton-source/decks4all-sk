@@ -791,9 +791,15 @@ static int loader_main(void *p) {
     return 0;
 }
 
+unsigned track_next_serial(void) {
+    static atomic_uint n;
+    return atomic_fetch_add(&n, 1) + 1;
+}
+
 Track *track_load(const char *path, int rate, const char *cache_dir, int want_stems) {
     snprintf(g_cache_dir, sizeof g_cache_dir, "%s", cache_dir);
     Track *t = calloc(1, sizeof *t);
+    t->serial = track_next_serial();
     snprintf(t->path, sizeof t->path, "%s", path);
     t->want_stems = want_stems;
     char sp[NSTEMS][1024];                           /* shown as STEMS at once, before they load */

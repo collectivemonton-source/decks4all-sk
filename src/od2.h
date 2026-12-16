@@ -24,7 +24,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define OD2_VERSION "1.5.1"
+#define OD2_VERSION "1.5.2"
 
 /* ---- fast math for the audio callback ----------------------------------
  * Inline replacements for libm transcendentals: each library call costs
@@ -113,6 +113,7 @@ typedef struct Track {
     char     title[256];
     char     artist[256];
     char     key[16];
+    unsigned serial;                    /* new for every loaded track; caches key on it, not on the address */
 
     int      rate;                      /* == engine output rate */
     int16_t *chunk[MAX_CHUNKS];
@@ -222,6 +223,7 @@ void     read_tags(const char *path, char *title, size_t tn, char *artist, size_
 void     library_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn);
 
 Track   *track_load(const char *path, int rate, const char *cache_dir, int want_stems);   /* async */
+unsigned track_next_serial(void);
 void     track_retain(Track *t);
 void     track_release(Track *t);
 
@@ -535,7 +537,6 @@ typedef struct {
 extern Library g_lib;
 typedef struct { char title[96], artist[96], rel[256]; int kind; } RemoteLibEntry;
 extern Deck remote_decks[3];
-extern unsigned remote_revision[3];
 extern unsigned library_revision;
 double remote_seconds(int side);
 int link_remote_total(void);

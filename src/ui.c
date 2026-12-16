@@ -1289,7 +1289,7 @@ typedef struct {
     int64_t tag[RING_MAX];
     int     comp[RING_MAX];      /* wave columns available when computed */
     uint8_t dirty[RING_MAX];
-    const Track *t; const void *wave; float zoom; int gen;
+    const Track *t; unsigned serial; float zoom; int gen;
     int lanes;                   /* -1 the 3-band waveform, else stem lanes (bits: muted stems) */
 } WaveRing;
 static WaveRing rings[2][3];
@@ -1298,7 +1298,7 @@ static WaveRing rings[2][3];
 typedef struct {
     SDL_Texture *tex;
     Uint32 px[32 * OVMAX];
-    const Track *t; int cols, key, gen; Uint32 at;
+    const Track *t; unsigned serial; int cols, key, gen; Uint32 at;
 } OvTex;
 static OvTex strips[2][3];
 typedef struct { SDL_Texture *texture; CoverArt last; } CoverTexture;
@@ -1372,10 +1372,9 @@ static void ring_draw(WaveRing *w, const Track *t, double pos, float zoom, doubl
     int cols = lanes >= 0 ? atomic_load_explicit(&((Track *)t)->swave_cols, memory_order_acquire)
                           : atomic_load_explicit(&((Track *)t)->wave_cols, memory_order_acquire);
     float gain = t->wave_gain;
-    const void *cur_wave = lanes >= 0 ? (const void*)t->swave : (const void*)t->wave;
-    if (w->t != t || w->wave != cur_wave || w->zoom != zoom || w->gen != g_skin_gen || w->lanes != lanes) {
+    if (w->t != t || w->serial != t->serial || w->zoom != zoom || w->gen != g_skin_gen || w->lanes != lanes) {
         for (int s = 0; s < RING; s++) w->tag[s] = INT64_MIN;
-        w->t = t; w->wave = cur_wave; w->zoom = zoom; w->gen = g_skin_gen; w->lanes = lanes;
+        w->t = t; w->serial = t->serial; w->zoom = zoom; w->gen = g_skin_gen; w->lanes = lanes;
     }
     double P = pos * pps;                              /* playhead, absolute source pixels */
     int64_t X0 = (int64_t)floor(P - cx * speed);
@@ -1548,8 +1547,9 @@ static double overview_strip(int slot, const Track *t, double len, int y0) {
     OvTex *ot = &g_ovt[slot];
     int cols = atomic_load_explicit(&((Track *)t)->wave_cols, memory_order_acquire), key = (int)(len * 4);
     Uint32 now = SDL_GetTicks();
-    int changed = ot->t != t || ot->gen != g_skin_gen || ot->cols != cols || ot->key != key;
-    if (changed && (ot->t != t || ot->gen != g_skin_gen || now - ot->at > 200)) {
+    int fresh = ot->t != t || ot->serial != t->serial;
+    int changed = fresh || ot->gen != g_skin_gen || ot->cols != cols || ot->key != key;
+    if (changed && (fresh || ot->gen != g_skin_gen || now - ot->at > 200)) {
         /* Bin directly into the current renderer's texture. Reusing peaks
          * computed at the old width shifts every transient after a resize. */
         double per = len * WAVE_CPS / OVW;
@@ -1563,7 +1563,7 @@ static double overview_strip(int slot, const Track *t, double len, int y0) {
             wave_column(ot->px+x,OVW,h,half,half-1,peak,t->wave_gain);
         }
         if (ot->tex) SDL_UpdateTexture(ot->tex, NULL, ot->px, OVW * 4);
-        ot->t = t; ot->gen = g_skin_gen; ot->cols = cols; ot->key = key; ot->at = now;
+        ot->t = t; ot->serial = t->serial; ot->gen = g_skin_gen; ot->cols = cols; ot->key = key; ot->at = now;
     }
     SDL_Rect dst = { x0, y0, OVW, h };
     if (ot->tex) SDL_RenderCopy(R, ot->tex, NULL, &dst);
@@ -2425,7 +2425,7 @@ static void draw_browser(void) {
 #define DWMAX 640
 #define DH 120
 #define DSPAN 1.5                 /* seconds across a window */
-typedef struct { SDL_Texture *tex; Uint32 px[DWMAX * DH]; const Track *t; int gen, cols; double c; } DriftTex;
+typedef struct { SDL_Texture *tex; Uint32 px[DWMAX * DH]; const Track *t; unsigned serial; int gen, cols; double c; } DriftTex;
 static DriftTex drift_textures[2][3];
 #define g_dt drift_textures[screen_index]
 static void clear_second_drift(void) { memset(drift_textures[1],0,sizeof drift_textures[1]); }
@@ -2434,11 +2434,11 @@ static void draw_editor_hotcue_row(int y, int h);
 /* Window centres: near 20 / 50 / 80 % of the track, moved (within 20 s) to
  * the stretch with the strongest kick attacks, so a breakdown never fills a
  * window. Low-band rises are summed from the cached waveform columns. */
-static struct { const Track *t; int cols; double len; double c[3]; } g_dc;
+static struct { const Track *t; unsigned serial; int cols; double len; double c[3]; } g_dc;
 static void drift_centres(const Track *t, double len) {
     int cols = atomic_load_explicit(&((Track *)t)->wave_cols, memory_order_acquire);
-    if (g_dc.t == t && g_dc.cols == cols && fabs(g_dc.len - len) < 0.5) return;
-    g_dc.t = t; g_dc.cols = cols; g_dc.len = len;
+    if (g_dc.t == t && g_dc.serial == t->serial && g_dc.cols == cols && fabs(g_dc.len - len) < 0.5) return;
+    g_dc.t = t; g_dc.serial = t->serial; g_dc.cols = cols; g_dc.len = len;
     static const double FR[3] = { 0.2, 0.5, 0.8 };
     const int half = (int)(DSPAN / 2 * WAVE_CPS), reach = (int)(20 * WAVE_CPS);
     static double pre[150 * 42 + 8];             /* 41 s of columns at WAVE_CPS 150 */
@@ -2471,7 +2471,7 @@ static void drift_window(int i, const Track *t, double len, int x0, int y0) {
     }
     double c = g_dc.c[i];
     int cols = atomic_load_explicit(&((Track *)t)->wave_cols, memory_order_acquire);
-    if (w->t != t || w->gen != g_skin_gen || fabs(w->c - c) > 0.01 || (w->cols != cols && cols < (c + DSPAN) * WAVE_CPS + 2)) {
+    if (w->t != t || w->serial != t->serial || w->gen != g_skin_gen || fabs(w->c - c) > 0.01 || (w->cols != cols && cols < (c + DSPAN) * WAVE_CPS + 2)) {
         double spp = DSPAN / DW;
         for (int x = 0; x < DW; x++) {
             double t0 = c + (x - DW / 2) * spp;
@@ -2482,7 +2482,7 @@ static void drift_window(int i, const Track *t, double len, int x0, int y0) {
             wave_column(w->px + x, DW, DH, DH / 2, DH / 2 - 2, m, t->wave_gain);
         }
         if (w->tex) SDL_UpdateTexture(w->tex, NULL, w->px, DW * 4);
-        w->t = t; w->gen = g_skin_gen; w->c = c; w->cols = cols;
+        w->t = t; w->serial = t->serial; w->gen = g_skin_gen; w->c = c; w->cols = cols;
     }
     SDL_Rect dst = { x0, y0, DW, DH };
     if (w->tex) SDL_RenderCopy(R, w->tex, NULL, &dst);
@@ -2504,13 +2504,6 @@ static void drift_window(int i, const Track *t, double len, int x0, int y0) {
 }
 
 static void draw_editor(void) {
-    if(remote_library_client()) {
-        static unsigned seen;
-        if(seen!=remote_revision[2]) {
-            g_wr[2].t=NULL; g_ovt[2].t=NULL; g_dc.t=NULL;
-            seen=remote_revision[2];
-        }
-    }
     Track *t = g_ed.t;
     char b[256], tm[24], tl[24];
     backdrop();
@@ -3387,14 +3380,7 @@ static void draw_player(void) {
     const Deck *status_d=remote?&g_eng.deck[0]:d;
     int status_hpf=remote?remote_decks[side].hpf_lock:d->hpf_lock;
     Track *t=d->track;
-    if(remote) {
-        static unsigned seen[2];
-        if(seen[screen_index]!=remote_revision[side]) {
-            g_wr[side].t=NULL; g_ovt[side].t=NULL;
-            seen[screen_index]=remote_revision[side];
-        }
-        g_disp[side]=remote_seconds(side);
-    }
+    if(remote) g_disp[side]=remote_seconds(side);
     int u = player_unit(), w = SCREEN_W, h = SCREEN_H;
     int top = 2*u+28+guide_height(), bottom = h-3*u;
     int strip = g_set.dual && mixer_visible() ? MIX_H : 0;

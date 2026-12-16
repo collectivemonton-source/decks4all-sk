@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2
+
+- Fixed multiplayer clients (double-deck and single-deck library sharing)
+  showing the previous track's waveform after loading a new track from the
+  host, until the view was scrolled or zoomed. A mirrored track reuses the
+  same slot in memory, and the waveform caches recognised a new track by its
+  address. Every loaded track now carries its own serial number and all
+  waveform caches (scrolling waveform, overview strip, grid editor) key on it,
+  so every layout redraws as soon as a new track arrives.
+
 ## 1.5.1
 
 - Fixed multiplayer library sharing (LIBRARY SHARING mode): loading a new
