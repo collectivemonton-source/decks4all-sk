@@ -772,6 +772,7 @@ typedef struct {
     int pair_swap;
     char deck_dev[2][256], quad_dev[256];
     int text_size;         /* Layout > Text size: 0 normal, 1 large, 2 largest (screen_pick) */
+    int lay_mirror;        /* Layout: deck B's EQ / stem faders mirror deck A's (HI next to GAIN on both sides) */
 } Settings;
 int settings_row_height(int n);
 #define DVS_ROWS 6
