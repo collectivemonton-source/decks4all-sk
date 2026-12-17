@@ -12,6 +12,8 @@ set -e
 cd "$(dirname "$0")/../.."
 ROOT="$PWD"
 APP="build/mac/decks4all.app"
+V=${OD2_BUILD_VERSION:-$(sed -n 's/^#define OD2_VERSION "\(.*\)"/\1/p' src/od2.h)}
+[[ "$V" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "Invalid build version"; exit 1; }
 
 if ! xcode-select -p >/dev/null 2>&1; then
   echo "Installing the Xcode Command Line Tools (a window will open). Run this script again when it is done."
@@ -59,7 +61,7 @@ if ! iconutil -c icns "$ICONSET" -o build/mac/decks4all.icns; then
   cp "$ROOT/platform/icons/decks4all.icns" build/mac/decks4all.icns
 fi
 build() {
-  clang $CFLAGS $SDL_CFLAGS "$@" -o build/mac/decks4all $SRC $SDL_LIBS \
+  clang $CFLAGS $SDL_CFLAGS "-DOD2_VERSION=\"$V\"" "$@" -o build/mac/decks4all $SRC $SDL_LIBS \
         -framework CoreMIDI -framework CoreFoundation -lm
 }
 if ! build; then
@@ -73,6 +75,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp build/mac/decks4all "$APP/Contents/MacOS/"
 cp platform/macos/Info.plist "$APP/Contents/"
+plutil -replace CFBundleShortVersionString -string "$V" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$V" "$APP/Contents/Info.plist"
 cp build/mac/decks4all.icns "$APP/Contents/Resources/"
 cp port/decks4all/CONTROLS.md LICENSE THIRD_PARTY.md assets/decks4all-splash.png "$APP/Contents/Resources/" 2>/dev/null || true
 # Homebrew's sdl2-compat dynamically loads SDL3 beside its own library.
@@ -93,7 +97,6 @@ if [ -n "$SDL_DYLIB" ]; then
   fi
 fi
 codesign --force --deep -s - "$APP"      # ad-hoc signature
-V=$(sed -n 's/^#define OD2_VERSION "\(.*\)"/\1/p' src/od2.h)      # the version, from the source
 (cd build/mac && rm -f "decks4all-$V-macOS-$(uname -m).zip" && \
   ditto -c -k --keepParent "decks4all.app" "decks4all-$V-macOS-$(uname -m).zip")
 

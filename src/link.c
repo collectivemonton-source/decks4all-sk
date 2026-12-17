@@ -47,6 +47,13 @@ static int lib_request_in[2] = {-1,-1};
 static int request_deck, request_deck_in[2];
 static int queued=-1;
 static unsigned queued_revision,request_revision[2];
+static unsigned identity[3], loaded[3];
+static int requested_tab=-1;
+int link_take_tab_request(void) {
+    int tab=requested_tab;
+    requested_tab=-1;
+    return tab;
+}
 /* UI thread only. Repeat recent edges so fast cue taps survive a missed poll.
  * Jog and FX are sampled independently and expire if the controller goes away. */
 static uint32_t commands[EVENTS][2],command_sequence,received_command[2],sender[2],last_input_seq[2];
@@ -59,6 +66,12 @@ void link_remote_command(int command, float argument) {
     if (!remote_library_client() || !link_connected() || command<=0) return;
     uint32_t *event=commands[command_sequence++%EVENTS];
     event[0]=command; memcpy(event+1,&argument,sizeof argument);
+}
+void link_remote_seek(int side, double seconds) {
+    /* Keep the track generation on each repeated command. A late packet
+     * from an old drag must not seek a replacement track. */
+    unsigned tag=loaded[side]&0x3fffff;
+    link_remote_command(LINK_CMD_SEEK | (side<<8) | (tag<<9),(float)seconds);
 }
 void link_sticks(int k,float *jog,float fx[2]) {
     /* Restore local choices after the release ramp or on local takeover.
@@ -121,7 +134,17 @@ static void receive_controls(const uint32_t *packet,int k) {
         uint32_t cmd=event[0];
         /* Bit 8: double-deck multiplayer client targets deck B */
         if(cmd&0x100) { d=&g_eng.deck[1]; cmd&=~0x100u; } else d=&g_eng.deck[dual?0:k];
+        if ((cmd&255)==LINK_CMD_SEEK) {
+            int side=d==&g_eng.deck[1];
+            if (d->track && !d->playing && (cmd>>9)==(identity[side]&0x3fffff) &&
+                v>=0 && v<=deck_length(d)+.001)
+                deck_seek_seconds(d,fmin(v,fmax(0,deck_length(d)-1.0/d->track->rate)));
+            continue;
+        }
         switch(cmd) {
+        case LINK_CMD_TAB:
+            if (v>=0 && v<5 && (int)v==v) requested_tab=(int)v;
+            break;
         case LINK_CMD_PLAY: deck_play(d); break;
         case LINK_CMD_CUE_DOWN: deck_cue_down(d); break;
         case LINK_CMD_CUE_UP: deck_cue_up(d); break;
@@ -250,9 +273,14 @@ static unsigned track_serial,peer_track,local_track;
 static Track *last_track;
 
 static int role,wireless,session,sharing;
+static uint32_t discovery_ip; /* IPv4 in network byte order, fixed until link_stop */
 static const int sharing_order[4]={3,0,1,2};
 static int three_instance(void) { return sharing==3 && g_set.wifi_topology>0; }
 static int host_instance(void) { return three_instance() && g_set.wifi_topology==1; }
+#if defined(__APPLE__) && !defined(OD2_LOOPBACK_TEST)
+#define OD2_BONJOUR
+#include "link_bonjour.inc"
+#endif
 static void send_link(const void *buf, int n, const struct sockaddr_in *peer_addr) {
     if (host_instance()) {
         for (int i=0;i<2;i++) {
@@ -394,7 +422,14 @@ static int SDLCALL network(void *unused) {
     Control to={0};
     ArtPacket art={0};
     unsigned gen=0;
+#ifdef OD2_BONJOUR
+    Bonjour bonjour={0};
+    const int automatic=!external && (!discovery_ip || discovery_ip==htonl(INADDR_BROADCAST));
+#endif
     while (!atomic_load(&quit)) {
+#ifdef OD2_BONJOUR
+        if (automatic) bonjour_tick(&bonjour);
+#endif
         SDL_LockMutex(mail);
         if (outbox.p[ID]) { to=outbox; outbox.p[ID]=0; gen=destination; art=art_out; }
         SDL_UnlockMutex(mail);
@@ -412,16 +447,21 @@ static int SDLCALL network(void *unused) {
                     p[ACK]=c->p[ID];
                     p[ECHO]=c->p[SENT];
                     p[HELD]=ms-c->when;
+                    add_browser_row(p,i);
                     for (int j=0;j<WORDS;j++) p[j]=htonl(p[j]);
                     sendto(fd,(const char *)p,sizeof p,0,(struct sockaddr *)&c->addr,sizeof c->addr);
 
                 }
             } else {
+#ifdef OD2_BONJOUR
+                if (!to.p[ACK] && bonjour.ip) to.addr.sin_addr.s_addr=bonjour.ip;
+#endif
                 memcpy(p,to.p,sizeof p);
                 p[SENT]=ms; p[FRAME]=atomic_load(&clock_frame); p[AGE]=ms-to.when;
                 if (p[ECHO]) p[HELD]=ms-p[HELD];
+                if (sharing==3 && !role) add_browser_row(p,1);
                 for (int i=0;i<WORDS;i++) p[i]=htonl(p[i]);
-                send_link(p,sizeof p,&to.addr);
+                if (to.addr.sin_addr.s_addr) send_link(p,sizeof p,&to.addr);
             }
             if (art.magic)
                 send_link(&art,sizeof art,&to.addr);
@@ -450,7 +490,9 @@ static int SDLCALL network(void *unused) {
             }
             if (host_instance()) {
                 if (from.sin_port!=htons(PORT+1) && from.sin_port!=htons(PORT+2)) continue;
-            } else if (from.sin_port!=htons(PORT+!role)) continue;
+            } else if (from.sin_port!=htons(PORT+!role) ||
+                       (discovery_ip && discovery_ip!=htonl(INADDR_BROADCAST) &&
+                        from.sin_addr.s_addr!=discovery_ip)) continue;
             if(sharing==3 && role && n>=(int)offsetof(CachePacket,bytes) &&
                n<=(int)sizeof(CachePacket) && ntohl(pkt.p[0])==CACHE_MAGIC) {
                 CachePacket cp={0}; memcpy(&cp,&pkt,n);
@@ -462,11 +504,9 @@ static int SDLCALL network(void *unused) {
                         memset(cp.bytes+offsetof(RemoteLibEntry,key),0xff,sizeof(uint32_t));
                     else if (len!=sizeof(RemoteLibEntry)) continue;
                 }
-                /* The control ACK/address can lag one packet behind the cache
-                 * stream. The authenticated session id and target are enough
-                 * on the trusted LAN; rejecting on the stale outbox address
-                 * made a connected client lose its host waveform/editor. */
-                if(ntohl(cp.target)!=id || ntohl(cp.source)!=peer ||
+                /* accept_cache checks the sender on the UI thread, which
+                 * owns peer and can finish the handshake in the same tick. */
+                if(ntohl(cp.target)!=id ||
                    (ntohl(cp.type)==STATE && len!=sizeof(View)) ||
                    (ntohl(cp.type)==PEAKS && len!=NBANDS*ntohl(cp.count))) continue;
                 SDL_LockMutex(mail);
@@ -536,6 +576,9 @@ static int SDLCALL network(void *unused) {
 #endif
         }
     }
+#ifdef OD2_BONJOUR
+    bonjour_close(&bonjour);
+#endif
     return 0;
 }
 
@@ -607,7 +650,12 @@ static void reset_mix(void) {
         version[i]=owner?2+role:0;
     }
 }
-static void start(void) {
+static void start(uint32_t ip) {
+    if (link_active()) return;
+    discovery_ip=ip;
+#ifdef OD2_BONJOUR
+    atomic_store(&bonjour_error,0);
+#endif
     configure_host_layout();
     external=g_set.dj_player;
     role=g_set.role; session=g_set.session; sharing=g_set.sharing;
@@ -646,7 +694,8 @@ static void start(void) {
 #else
     int err=fcntl(fd,F_SETFL,O_NONBLOCK);
 #endif
-    if (err || (!external && setsockopt(fd,SOL_SOCKET,SO_BROADCAST,(const char *)&yes,sizeof yes)) ||
+    if (err || (!external && discovery_ip==htonl(INADDR_BROADCAST) &&
+                setsockopt(fd,SOL_SOCKET,SO_BROADCAST,(const char *)&yes,sizeof yes)) ||
         bind(fd,(struct sockaddr *)&local,sizeof local)) {
         link_stop(); ui_toast("WiFi port unavailable"); return;
     }
@@ -755,6 +804,7 @@ void link_tick(double now) {
         if (external || (p[ACK]==id && p[ECHO] && rtt<=1500)) {
             int first=!linked;
             linked=1; last_seen=now;
+            if (sharing==3 && role) read_browser_row(p,now);
             if (sharing==3 && !role) { serve_cache(&c,1); receive_controls(p,1); }
             if (!external && rtt<400) delay=delay?.85*delay+.15*rtt*.0005:rtt*.0005;
             if (first && wireless) {
@@ -833,11 +883,7 @@ void link_tick(double now) {
     }
     out.addr.sin_family=AF_INET;
     out.addr.sin_port=htons(PORT+!role);
-#ifdef OD2_LOOPBACK_TEST
-    out.addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-#else
-    out.addr.sin_addr.s_addr=htonl(INADDR_BROADCAST);
-#endif
+    out.addr.sin_addr.s_addr=discovery_ip;
     if (peer && (linked || sequence%5!=1)) out.addr=addr;
     for (int i=0;i<PARAMS;i++) {
         out.p[MIX+2*i]=version[i]; out.p[MIX+2*i+1]=cached[i];
@@ -851,6 +897,7 @@ void link_tick(double now) {
         q[9]=loaded[2]; q[10]=mirrors[2].wave_cols;
         uint32_t *input=out.p+CTRL_INPUT;
         input[0]=INPUT_MAGIC;
+        input[DUAL+6]=BROWSER_MAGIC;
         encode_stick(input+1,d);
         if(layout_double_multiplayer()) {
             input[DUAL]=DUAL_MAGIC;
@@ -899,6 +946,18 @@ void link_value(int i,char *b,size_t n) {
         if (linked && external) snprintf(b,n,"%.2f BPM",g_eng.peer_bpm);
         else if (linked && host_instance()) snprintf(b,n,"CONNECTED  %s",client_mask==3?"A + B":client_mask==1?"A":"B");
         else if (linked) snprintf(b,n,"%s   %.1f ms RTT",inet_ntoa(addr.sin_addr),delay*2000);
+#ifdef OD2_BONJOUR
+        else if (link_active() && atomic_load(&bonjour_error)==kDNSServiceErr_PolicyDenied)
+            snprintf(b,n,"ALLOW LOCAL NETWORK ACCESS");
+#if defined(__IPHONEOS__)
+        else if (link_active() && !external && !discovery_ip && !host_instance())
+            snprintf(b,n,"%s / TAP FOR IP",role?"BONJOUR SEARCH":"WAITING");
+#endif
+        else if (link_active() && atomic_load(&bonjour_error))
+            snprintf(b,n,"BONJOUR UNAVAILABLE");
+        else if (link_active() && !external && !role)
+            snprintf(b,n,"WAITING FOR PLAYERS");
+#endif
         else snprintf(b,n,"%s",link_active()?"SEARCHING":"OFFLINE");
     }
     if (i==5) {
@@ -917,13 +976,36 @@ void link_value(int i,char *b,size_t n) {
     }
     if (i==8) snprintf(b,n,"%u / %u",atomic_load(&gaps),atomic_load(&overflows));
 }
+#ifdef __IPHONEOS__
+extern void ios_request_peer(void (*connect_to)(uint32_t));
+static void manual_connect(uint32_t ip) {
+    link_stop();
+    start(ip);
+}
+#endif
 void link_change(int i,int dir) {
+#ifdef __IPHONEOS__
+    if (i==4 && link_active() && !linked && !external && !host_instance()) {
+        ios_request_peer(manual_connect);
+        return;
+    }
+#endif
     if (i==4 || i==8) return;
     if ((g_set.single==3 || g_set.single==4) && (i==2 || i==5 || i==7)) {
         ui_toast("Double Deck Host uses library sharing and host audio"); return;
     }
     if (i==6) { link_toggle_master(); return; }
-    if (i==3) { if (link_active()) link_stop(); else start(); return; }
+    if (i==3) {
+        if (link_active()) { link_stop(); return; }
+#ifdef OD2_LOOPBACK_TEST
+        start(htonl(INADDR_LOOPBACK));
+#elif defined(__IPHONEOS__) || defined(OD2_BONJOUR_TEST)
+        start(0); /* Bonjour alone, no UDP broadcast */
+#else
+        start(htonl(INADDR_BROADCAST));
+#endif
+        return;
+    }
     link_stop();
     if (i==7) g_set.dj_player=(g_set.dj_player+dir+7)%7;
     if (i==5) {
@@ -934,7 +1016,9 @@ void link_change(int i,int dir) {
     }
     if (i==0) {
         engine_lock();
-        if (g_set.sharing==3) g_set.wifi_topology = g_set.wifi_topology ? (g_set.wifi_topology%3)+1 : 1;
+        if (g_set.sharing==3 && g_touch && g_set.single>=3)
+            g_set.wifi_topology = g_set.wifi_topology==2 ? 3 : 2;
+        else if (g_set.sharing==3) g_set.wifi_topology = g_set.wifi_topology ? (g_set.wifi_topology%3)+1 : 1;
         else g_set.role^=1;
         engine_unlock();
     }

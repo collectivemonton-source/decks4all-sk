@@ -191,6 +191,7 @@ static int tab_of_view(void) {
 }
 
 static void browse_to(const char *dir, const char *select_path);
+static void browser_tab(int t);
 /* open the same view again (lists changed), keeping a row under the cursor */
 static void reopen_keep(const char *path) {
     char r[1024], p[1024]; snprintf(r, sizeof r, "%s", g_lib.root); snprintf(p, sizeof p, "%s", path ? path : "");
@@ -222,12 +223,20 @@ static void load_to(int k) {
 }
 static void service_remote_library_request(void) {
     if (g_set.sharing != 3 || remote_library_client()) return;
+    int tab=link_take_tab_request();
+    if (tab>=0) {
+        if (g_bd.open || g_bd.move>=0) return;
+        browser_tab(tab);
+        return;
+    }
     int ix=link_remote_library_take_request(); if (ix<0) return;
     if(ix>=g_lib.n) return;
     if(g_lib.e[ix].kind!=LIB_TRACK) {
         char dir[1024];
         snprintf(dir,sizeof dir,"%s",g_lib.e[ix].path);
         if (!strcmp(dir, VROOT_NEW)) return;           /* making a playlist needs the host's keyboard */
+        if (library_view()==VIEW_FAV && !is_virtual(dir))
+            snprintf(g_ui.fav_base,sizeof g_ui.fav_base,"%s",dir);
         browse_to(dir,NULL);
         return;
     }
@@ -716,6 +725,8 @@ static void browser_press(int b) {
         int n=link_remote_library_count();
         if (b == B_START) g_ui.browser = 0;
         else if (b == B_R2 && !g_held[B_SELECT]) g_ui.settings = 1;
+        else if ((g_fn_held || g_held[B_SELECT]) && (b==B_L1 || b==B_R1))
+            link_remote_command(LINK_CMD_TAB,(link_remote_tab()+(b==B_R1?1:4))%5);
         else if (g_held[B_SELECT]) ui_toast("LISTS AND FAVORITES ARE EDITED ON THE HOST");
         else if (b == B_UP) g_ui.sel--;
         else if (b == B_DOWN) g_ui.sel++;
@@ -812,13 +823,21 @@ static void browser_click(int x, int y, int button, int clicks) {
         int n = link_remote_library_count();
         if (h == HIT_CLOSE) g_ui.browser = 0;
         else if (h == HIT_SETTINGS) g_ui.settings = 1;
+        else if (h == HIT_TAB) link_remote_command(LINK_CMD_TAB,arg);
         else if (h == HIT_PAGE) browser_press(arg ? B_R1 : B_L1);
         else if (h == HIT_ROW && arg >= 0 && arg < n) {
             g_ui.sel = arg;
             if (g_touch || clicks >= 2 || link_remote_library_entry(arg)->kind != LIB_TRACK) {
                 int deck = x >= SCREEN_W / 2 ? 1 : 0;
                 if (!layout_double_multiplayer()) deck = assigned_deck_b();
+                const RemoteLibEntry *entry=link_remote_library_entry(arg);
+                if (entry->kind==LIB_TRACK && remote_decks[deck].playing) {
+                    ui_toast("Pause Deck %c to load",'A'+deck);
+                    return;
+                }
+                if (entry->flags & RL_NEW) { ui_toast("Create playlists on the host"); return; }
                 link_remote_library_request(g_ui.sel, deck);
+                if (entry->kind==LIB_TRACK) ui_toast("Loading on Deck %c",'A'+deck);
             }
         }
         return;
@@ -1359,14 +1378,17 @@ typedef struct {
     unsigned serial;
     float x, jog;
     Uint32 at;
-    double span;
+    double span, position;
+    int remote, side;
 } WaveDrag;
 static WaveDrag drags[2];
 
 static int wave_active(int k) {
     WaveDrag *w = &drags[k];
-    const Deck *d = &g_eng.deck[k];
-    if (g_ui.browser || g_ui.settings || g_ed.open || remote_library_client() ||
+    if (!w->active) return 0;
+    const Deck *d = w->remote ? &remote_decks[w->side] : &g_eng.deck[k];
+    if (g_ui.browser || g_ui.settings || g_ed.open || w->remote != remote_library_client() ||
+        (w->remote && (!link_connected() || w->side != (layout_single_deck() ? assigned_deck_b() : k))) ||
         (layout_single_deck() && (k || (g_ui.mixer_open && !g_set.hide_mixer))) ||
         !d->track || d->track->serial != w->serial || d->playing != w->playing)
         w->active = 0;
@@ -1378,9 +1400,11 @@ static void wave_touch(const SDL_TouchFingerEvent *e) {
         double span;
         int k = ui_wave_hit((int)(e->x * SCREEN_W), (int)(e->y * SCREEN_H), &span);
         if (k < 0 || wave_active(k)) return;
-        Deck *d = &g_eng.deck[k];
-        if (!deck_ready(d) || g_ui.browser || g_ui.settings || g_ed.open) return;
+        int remote = remote_library_client(), side = layout_single_deck() ? assigned_deck_b() : k;
+        Deck *d = remote ? &remote_decks[side] : &g_eng.deck[k];
+        if ((remote && !link_connected()) || !deck_ready(d) || g_ui.browser || g_ui.settings || g_ed.open) return;
         drags[k] = (WaveDrag){.active=1, .playing=d->playing, .device=e->touchId,
+            .remote=remote, .side=side, .position=deck_seconds(d),
             .finger=e->fingerId, .serial=d->track->serial, .x=e->x, .at=e->timestamp, .span=span};
         return;
     }
@@ -1390,15 +1414,21 @@ static void wave_touch(const SDL_TouchFingerEvent *e) {
         if (e->type == SDL_FINGERUP) { w->active = 0; return; }
         float dx = w->x - e->x;  /* dragging the waveform left advances the playhead */
         if (!dx || (!w->moved && fabsf(dx)*SCREEN_W < 4)) return;
-        Deck *d = &g_eng.deck[k];
-        if (d->playing) {
+        Deck *d = w->remote ? &remote_decks[w->side] : &g_eng.deck[k];
+        if (w->playing) {
             /* Full bend at 1.5 screen widths/s. Bound coalesced event bursts. */
             float ms = fmaxf(8, e->timestamp - w->at);
             w->jog = fminf(1, fmaxf(-1, dx * 1000 / (1.5f * ms)));
         } else {
-            g_pending_cue[k] = 0;
             double end = fmax(0, deck_length(d) - 1.0/d->track->rate);
-            deck_seek_seconds(d, fmin(end, fmax(0, deck_seconds(d) + dx*w->span)));
+            /* Integrate on the finger. Host position updates can be several
+             * movements behind, and the newest absolute seek can stand alone. */
+            w->position = fmin(end, fmax(0, w->position + dx*w->span));
+            if (w->remote) link_remote_seek(w->side, w->position);
+            else {
+                g_pending_cue[k] = 0;
+                deck_seek_seconds(d, w->position);
+            }
         }
         w->moved = 1;
         w->at = e->timestamp;
@@ -1474,7 +1504,7 @@ static void continuous(float dt) {
         float tg[2] = { ftarget > 0 ? ftarget : 0, ftarget < 0 ? -ftarget : 0 };
         for (int i = 0; i < 2; i++) if (g_ui.fx_lock[k][i]) tg[i] = g_ui.fx_lock_val[k][i];
         float jog=d->jog;
-        if (dragging && drags[k].moved && d->playing && now - drags[k].at < 80)
+        if (dragging && drags[k].moved && drags[k].playing && now - drags[k].at < 80)
             jog = drags[k].jog;
         link_sticks(k,&jog,tg);
         d->jog=jog;
@@ -1529,7 +1559,7 @@ static void continuous(float dt) {
             }
         if (g_ui.sel < 0) g_ui.sel = 0;
         int bn = (remote_library_client()) ? link_remote_library_count() : g_lib.n;
-        if (g_ui.sel >= bn) g_ui.sel = bn - 1;
+        if (g_ui.sel >= bn) g_ui.sel = bn ? bn - 1 : 0;
     } else {
         if (g_ui.mixer_open && layout_single_deck() && !g_set.hide_mixer && !g_held[B_SELECT] && !g_fn_held)
             for (int b=B_UP;b<=B_DOWN;b++) if (g_held[b] && now-g_down_at[b]>250) {

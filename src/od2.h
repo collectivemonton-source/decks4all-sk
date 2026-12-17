@@ -544,11 +544,14 @@ extern Library g_lib;
  * key index (-1 none, sent as 0xffffffff), dur = seconds, flags = RL_* | played index << 8.
  * All four are sent in network byte order. */
 typedef struct { char title[96], artist[96], rel[256]; int kind; uint32_t bpm100, key, dur, flags; } RemoteLibEntry;
-enum { RL_FAV = 1, RL_STEMS = 2, RL_GRID = 4, RL_DAMAGED = 8 };
+enum { RL_FAV = 1, RL_STEMS = 2, RL_GRID = 4, RL_DAMAGED = 8, RL_NEW = 16 };
 extern Deck remote_decks[3];
 extern unsigned library_revision;
 double remote_seconds(int side);
 int link_remote_total(void);
+int link_remote_tab(void);
+int link_take_tab_request(void);
+void link_remote_seek(int side, double seconds);
 int  link_remote_library_count(void);
 const RemoteLibEntry *link_remote_library_entry(int i);
 void link_remote_library_request(int i, int deck);
@@ -559,7 +562,8 @@ enum { LINK_CMD_PLAY=1, LINK_CMD_CUE_DOWN, LINK_CMD_CUE_UP, LINK_CMD_JUMP,
        LINK_CMD_SYNC, LINK_CMD_RESET, LINK_CMD_PFL, LINK_CMD_MT, LINK_CMD_HPF, LINK_CMD_HOT,
        LINK_CMD_SCALE, LINK_CMD_TEMPO, LINK_CMD_QUANTIZE, LINK_CMD_LOOP,
        LINK_CMD_GRID_OPEN, LINK_CMD_GRID_BUTTON, LINK_CMD_GRID_CLOSE,
-       LINK_CMD_GRID_SEEK, LINK_CMD_GRID_HOT_SET, LINK_CMD_GRID_HOT_DELETE };
+       LINK_CMD_GRID_SEEK, LINK_CMD_GRID_HOT_SET, LINK_CMD_GRID_HOT_DELETE,
+       LINK_CMD_SEEK, LINK_CMD_TAB };
 void remote_grid_open(int row);
 void remote_grid_button(int encoded);
 float mapping_jog(int k);
@@ -981,7 +985,7 @@ enum {
 };
 /* stems and layout submenu rows (settings.c) */
 #define NSTEMROWS 3
-#define NLAYOUTROWS 13
+#define NLAYOUTROWS 14
 const char *stem_row_name(int i);
 void        stem_row_value(int i, char *buf, size_t n);
 void        stem_row_change(int i, int dir);

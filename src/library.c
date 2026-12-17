@@ -36,6 +36,10 @@ void library_parent(const char *dir, char *out, size_t n) {
     char p[1024]; snprintf(p, sizeof p, "%s", dir);
     size_t l = strlen(p);
     while (l > 1 && (p[l - 1] == '/' || p[l - 1] == '\\')) p[--l] = 0;          /* trailing slashes */
+#ifdef __IPHONEOS__
+    const char *music = getenv("OD2_MUSIC");
+    if (music && !strcmp(p, music)) { out[0] = 0; return; }
+#endif
     if (!l || !strcmp(p, "/") || (l == 2 && p[1] == ':')) { out[0] = 0; return; }   /* "/" or "C:" */
     char *a = strrchr(p, '/'), *b = strrchr(p, '\\'), *s = a > b ? a : b;
     if (!s) { out[0] = 0; return; }

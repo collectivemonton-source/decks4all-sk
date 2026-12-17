@@ -183,7 +183,7 @@ macos:
 # Everything needed to build, without build output or downloaded SDL2 for Windows.
 source:
 	rm -rf build/src && mkdir -p build/src/$(NAME) dist
-	tar --exclude=./.git --exclude=./build --exclude=./dist --exclude=./cross/windows --exclude=./cross/lib/libSDL2.so -cf - . | (cd build/src/$(NAME) && tar xf -)
+	tar --exclude=./.git --exclude=./build --exclude=./dist --exclude=./data --exclude=./output --exclude=.DS_Store --exclude='._*' --exclude=./cross/windows --exclude=./cross/lib/libSDL2.so -cf - . | (cd build/src/$(NAME) && tar xf -)
 	cd build/src && rm -f ../../dist/$(NAME)-source.tar.gz ../../dist/$(NAME)-source.zip ../../dist/$(NAME)-macOS.zip && \
 	  tar --owner=0 --group=0 -czf ../../dist/$(NAME)-source.tar.gz $(NAME) && \
 	  zip -qrX ../../dist/$(NAME)-source.zip $(NAME) && \
@@ -213,6 +213,7 @@ checks: host tempo-test
 	sh test/features.sh
 	sh test/cover_test.sh
 	sh test/sync_test.sh
+	sh test/remote_touch.sh
 	sh test/fn_layer.sh
 	sh test/mixer_mode.sh
 

@@ -1599,7 +1599,7 @@ static void draw_cue_regions(const CueBank *c, double len, int y0) {
 static void draw_overview(const Deck *d, int y0) {
     const int x0 = 8, h = 32;
     const Track *t = d->track;
-    double len = overview_strip(d->id, t, deck_length(d), y0);
+    double len = overview_strip(layout_single_deck() ? 0 : d->id, t, deck_length(d), y0);
     if (len <= 0) return;
     double pos = g_disp[d->id];
     int play_x = (int)fmin(OVW-1, fmax(0,pos / len * OVW));
@@ -1623,6 +1623,20 @@ static void draw_overview(const Deck *d, int y0) {
     col(TEXT); fill(x0 + play_x - 1, y0, 2, h);
 }
 
+/* Only the scrolling audio actually visible on the main screen is draggable. */
+static SDL_Rect wave_area[2];
+static double wave_span[2];
+int ui_wave_hit(int x, int y, double *span) {
+    SDL_Point p = {x,y};
+    for (int k = 0; k < 2; k++) {
+        if (SDL_PointInRect(&p, &wave_area[k])) {
+            *span = wave_span[k];
+            return k;
+        }
+    }
+    return -1;
+}
+
 static void draw_wave(const Deck *d, int y0, int h) {
     const int cx = SCREEN_W / 2, cy = y0 + h / 2;
     const Track *t = d->track;
@@ -1631,6 +1645,12 @@ static void draw_wave(const Deck *d, int y0, int h) {
     Col dc = DECKC[display_id];
     char L[2] = { (char)('A' + display_id), 0 };
     if (!t) { text(F_BOLD, 20, 8, y0 + 4, FAINT, L); return; }
+    /* A single-deck controller always sends stick zero, even on Deck B. */
+    int slot = layout_single_deck() ? 0 : d->id;
+    if (!screen_index) {
+        wave_area[slot] = (SDL_Rect){0, y0, SCREEN_W, h};
+        wave_span[slot] = g_ui.zoom * deck_view_speed(d);
+    }
 
     if (fabsf(lum(dc)-lum(BG))<.24f) dc=mixc(dc,lum(BG)<.5f?WHITE_:BLACK_,.6f);
     double pos = g_disp[d->id];
@@ -1643,7 +1663,7 @@ static void draw_wave(const Deck *d, int y0, int h) {
         lanes = 0;
         for (int st = 0; st < NSTEMS; st++) if (d->stem_mute[st] || !(t->stem_mask >> st & 1)) lanes |= 1 << st;
     }
-    ring_draw(&g_wr[d->id], t, pos, g_ui.zoom, speed, y0, lanes);
+    ring_draw(&g_wr[slot], t, pos, g_ui.zoom, speed, y0, lanes);
 
     /* beat grid */
     if (deck_has_grid(d)) {
@@ -1881,6 +1901,8 @@ static int mixmode_label(int k, const Deck *d, char *nm, size_t nn, char *val, s
  * give up the room): faders half as big again with bigger labels, and the
  * selected controls' names and values large over the crossfader, in place of
  * the FX / LOOP / KEY LOCK and QUANTIZE lines. */
+static SDL_Rect cross_area;
+static int cross_drag;
 static void draw_mixer(int y0) {
     const int h = MIX_H, cp = g_compact, big = g_ui.mixmode;
     surface(0, y0, SCREEN_W, h);
@@ -1998,6 +2020,8 @@ static void draw_mixer(int y0) {
         xy = y0 + (cp ? 74 : 110);
     }
     int xx = (SCREEN_W - xw) / 2;
+    if (g_touch && !screen_index && !g_set.dual && !layout_single_deck())
+        cross_area = (SDL_Rect){xx, xy-28, xw, 56};
     if (!big || !cp) {
         snprintf(b, sizeof b, "CROSSFADER \xC2\xB7 %s", XCURVE_NAMES[g_eng.xcurve]);
         text_c(F_SEMI, 13, SCREEN_W / 2, big ? y0 + 78 : y0 + (cp ? 4 : 8), FAINT, b);
@@ -2421,10 +2445,10 @@ static void brow_get(int remote, int i, BRow *r) {
 static const char *TAB_LABELS[5] = { "FOLDERS", "FAVORITES", "PLAYLISTS", "PREPARE", "HISTORY" };
 static void browser_tabs(int x0, int remote) {
     int fs = SCREEN_W < 680 ? 15 : 17, gap = SCREEN_W < 680 ? 12 : 18, x = x0 + 12;
-    if (remote) { text(F_BOLD, 24, 14, 10, TEXT, "HOST LIBRARY"); return; }
+    if (remote && !link_connected()) { text(F_BOLD, 24, 14, 10, TEXT, "HOST LIBRARY"); return; }
     for (int t = 0; t < 5; t++) {
         float w = text_w(F_BOLD, fs, TAB_LABELS[t]);
-        int on = t == g_ui.tab;
+        int on = t == (remote ? link_remote_tab() : g_ui.tab);
         text(F_BOLD, fs, x, fs == 17 ? 14 : 16, on ? TEXT : DIM, TAB_LABELS[t]);
         if (on) { col(TEXT); fill(x, 44, (int)w, 3); }
         hit(x - gap / 2, 0, (int)w + gap, 50, HIT_TAB, t);
@@ -2542,7 +2566,11 @@ static void draw_empty(int remote, int y) {
         case VIEW_PL: a = "This playlist is empty"; b = "Hold SELECT and press B on a track (or a folder) to add it"; break;
         default:
             a = "No music found";
+#ifdef __IPHONEOS__
+            b = "In Files, copy tracks to On My iPhone / decks4all / Music";
+#else
             snprintf(buf, sizeof buf, "Copy MP3, FLAC or WAV files into %s", g_lib.root[0] ? g_lib.root : "a folder"); b = buf;
+#endif
     }
     text_c(F_SEMI, 20, SCREEN_W / 2, y, TEXT, a);
     if (b[0]) text_c(F_SEMI, 15, SCREEN_W / 2, y + 34, DIM, b);
@@ -2558,6 +2586,10 @@ static void view_path(char *o, size_t n) {
     }
     /* a folder: its last three parts */
     const char *r = g_lib.root, *p = r + strlen(r); int parts = 0;
+#ifdef __IPHONEOS__
+    const char *music = getenv("OD2_MUSIC");
+    if (music && !strncmp(r, music, strlen(music))) r += strlen(music) - strlen("Music");
+#endif
     while (p > r) { p--; if ((*p == '/' || *p == '\\') && p[1] && ++parts == 3) { p++; break; } }
     char b[1024]; size_t k = 0;
     for (const char *s = p; *s && k + 6 < sizeof b; s++) {
@@ -2656,25 +2688,23 @@ static void draw_browser(void) {
     g_nhits[screen_index] = 0;
     int remote = remote_library_client();
     int W = SCREEN_W, H = g_sh;
-    int table = W >= 900, side = W >= 1200 && !remote;
+    int table = !g_touch && W >= 900, side = !g_touch && W >= 1200 && !remote;
     int x0 = side ? 236 : 0;
     char b[512];
     /* top bar */
     surface(0, 0, W, 50);
     if (side) text(F_BOLD, 24, 14, 10, TEXT, "BROWSE"); else browser_tabs(0, remote);
     int right = W - 14;
-    if (g_desktop || remote) {                                /* a mouse close button */
+    if (g_desktop || remote || g_touch) {                     /* a mouse / touch close button */
         col(DIM); for (int k = 0; k < 14; k++) { fill(W - 34 + k, 18 + k, 3, 2); fill(W - 34 + k, 31 - k, 3, 2); }
         hit(W - 50, 0, 50, 50, HIT_CLOSE, 0); right = W - 56;
     }
-#ifdef __ANDROID__
-    {
+    if (g_touch) {
         int width = (int)text_w(F_BOLD, 17, "SETTINGS");
         text_r(F_BOLD, 17, right, 15, TEXT, "SETTINGS");
         hit(right - width - 8, 0, width + 16, 50, HIT_SETTINGS, 0);
         right -= width + 20;
     }
-#endif
     if (!remote) {
         int pending = 0;
         for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && (g_lib.e[i].state == 0 || g_lib.e[i].state == 2)) pending++;
@@ -2698,14 +2728,20 @@ static void draw_browser(void) {
         float sw = text_w(F_BOLD, 13, rs);
         text_r(F_BOLD, 13, W - 14, 57, rc, rs);
         text_fit(F_SEMI, 15, x0 + 14, 55, W - x0 - 40 - sw, FAINT, b);
-    } else text_r(F_SEMI, 15, W - 14, 55, DIM, "LEFT  UP A FOLDER    RIGHT  OPEN / LOAD");
+    } else {
+        int total=link_remote_total();
+        if (total>=0) snprintf(b,sizeof b,"HOST LIBRARY   %d / %d",link_remote_library_count(),total);
+        else snprintf(b,sizeof b,"HOST LIBRARY");
+        text(F_BOLD,15,14,55,DIM,b);
+        if (!g_touch) text_r(F_SEMI, 15, W - 14, 55, DIM, "LEFT  UP A FOLDER    RIGHT  OPEN / LOAD");
+    }
     int n = brow_count(remote);
-    if (n == 0) { draw_empty(remote, H / 2 - 60); draw_hints(bot); if (g_bd.open == BD_KEYS) draw_keys_dlg(); else if (g_bd.open) draw_menu_dlg(); return; }
+    if (n == 0) { draw_empty(remote, H / 2 - 60); if (!g_touch) draw_hints(bot); if (g_bd.open == BD_KEYS) draw_keys_dlg(); else if (g_bd.open) draw_menu_dlg(); return; }
     int v = remote ? VIEW_FOLDER : library_view();
     int numbered = v == VIEW_PL || v == VIEW_PREP;
     int first_num = !remote && g_lib.n && g_lib.e[0].kind == LIB_UP ? 1 : 0;
     /* big rows: Text size on a screen too short to scale */
-    int big = !table && g_set.text_size > 0 && screen_text_pct(g_set.text_size) <= 100 ? g_set.text_size : 0;
+    int big = g_touch ? 2 : !table && g_set.text_size > 0 && screen_text_pct(g_set.text_size) <= 100 ? g_set.text_size : 0;
     int top, rh;
     Colm cols[NCO]; int nc = 0;
     if (table) {
@@ -2856,7 +2892,14 @@ static void draw_browser(void) {
         col(LINE); fill(W - 6, top, 4, th);
         col(DIM); fill(W - 6, by, 4, bh);
     }
-    draw_hints(bot);
+    if (g_touch) {
+        surface(0,bot,W,44);
+        text(F_BOLD,17,14,bot+12,DIM,"PREV");
+        text_r(F_BOLD,17,W-14,bot+12,DIM,"NEXT");
+        text_c(F_SEMI,17,W/2,bot+12,TEXT,layout_single_deck()
+            ? (g_set.single==1 ? "Tap left to load   /   Tap right for reference" : "Tap a track to load")
+            : "Tap left to load A   /   Tap right to load B");
+    } else draw_hints(bot);
     hit(0, bot, W / 2, 44, HIT_PAGE, 0); hit(W / 2, bot, W - W / 2, 44, HIT_PAGE, 1);
     if (g_bd.open == BD_KEYS) draw_keys_dlg();
     else if (g_bd.open) draw_menu_dlg();
@@ -3427,9 +3470,9 @@ static void draw_settings(void) {
     }
     if (g_ui.sub == 7) {
         const char *info[] = {"Use the same WiFi network and session on every device.",
-            g_set.single==3 ? "Choose HOST on the computer, DECK A and DECK B on the controllers." :
+            g_set.single>=3 ? "Choose HOST on the computer, DECK A and DECK B on the controllers." :
                 "Choose different players and matching mixer settings.",
-            g_set.single==3 ? "Select CONNECT on all three. The host plays both decks." :
+            g_set.single>=3 ? "Select CONNECT on the host and each controller. The host plays both decks." :
                 "Select CONNECT on both players."};
         draw_rows_page("SYNC OVER WIFI",LINK_ROWS,link_name,link_value,info,3); return;
     }
@@ -3592,14 +3635,26 @@ static void draw_editor_hotcue_row(int y, int h) {
     }
 }
 
+void player_drag(int x) {
+    if (!cross_drag || !cross_area.w || g_ui.browser || g_ui.settings || g_ed.open) return;
+    float v = (float)(x - cross_area.x) / cross_area.w;
+    g_eng.xfade = fabsf(v - .5f) < .02f ? .5f : fminf(1, fmaxf(0,v));
+}
+
 void player_click(int x, int y, int down) {
     if (!down) {
+        if (!screen_index) cross_drag = 0;
         if (pointer_action) mapping_action(pointer_action,0);
         pointer_action = 0;
         return;
     }
-    if ((!layout_single_deck() && g_set.dual!=1) || (!screen_index && (g_ui.settings || g_ui.browser || g_ed.open))) return;
+    if ((!g_touch && !layout_single_deck() && g_set.dual!=1) || (!screen_index && (g_ui.settings || g_ui.browser || g_ed.open))) return;
     SDL_Point pt = {x,y};
+    if (g_touch && !screen_index && SDL_PointInRect(&pt, &cross_area)) {
+        cross_drag = 1;
+        player_drag(x);
+        return;
+    }
     for (int i=0; i<player_count; i++) {
         SDL_Rect r = player_keys[i].rect;
         if (!SDL_PointInRect(&pt,&r)) continue;
@@ -3951,6 +4006,8 @@ static void draw_player(void) {
     }
 }
 
+static int touch_bar(void) { return g_touch && !g_set.dual; }
+#define TOUCH_BAR_H 60
 static void draw_double_deck(void) {
     int dm = layout_double_multiplayer();
     Deck *da = dm ? &remote_decks[0] : &g_eng.deck[0];
@@ -3966,11 +4023,26 @@ static void draw_double_deck(void) {
     draw_header(db, yo + 34);
     int mix = mixer_visible() ? MIX_H : 0;
     if (mix) draw_mixer(yo + 34 + HDR_H + 4);
-    if (g_hints_on) draw_pane_hints(yo + 34 + HDR_H + 4 + mix + 2, 0);
+    if (touch_bar()) {
+        int y = SCREEN_H - TOUCH_BAR_H;
+        const char *titles[] = {"CUE A", da->playing ? "PAUSE A" : "PLAY A", "SYNC A",
+                                "BROWSE", "SYNC B", db->playing ? "PAUSE B" : "PLAY B", "CUE B"};
+        const int actions[] = {ACT_A_CUE, ACT_A_PLAY, ACT_A_SYNC, ACT_BROWSER, ACT_B_SYNC, ACT_B_PLAY, ACT_B_CUE};
+        Col accents[] = {CUEC, DECKC[0], da->sync ? GOOD : LINE, TEXT, db->sync ? GOOD : LINE, DECKC[1], CUEC};
+        for (int i=0; i<7; i++) {
+            int x = SCREEN_W*i/7;
+            player_key(x, y, SCREEN_W*(i+1)/7-x, TOUCH_BAR_H, titles[i], NULL, accents[i], actions[i]);
+        }
+    } else if (g_hints_on) draw_pane_hints(yo + 34 + HDR_H + 4 + mix + 2, 0);
 }
 
 void ui_draw(SDL_Renderer *r) {
     if (R != r) { R = r; }
+    if (!screen_index) {
+        memset(wave_area, 0, sizeof wave_area);
+        cross_area = (SDL_Rect){0};
+    }
+    player_count = 0;
     if (draw_splash()) return;
     double now = now_seconds();
     for (int k = 0; k < 2; k++) {
@@ -3984,8 +4056,9 @@ void ui_draw(SDL_Renderer *r) {
     g_hints_on = g_set.lay_hints;
     int mix = mixer_visible() ? MIX_H : 0;
     int player = layout_single_deck() || g_set.dual==1;
+    int footer = touch_bar() ? TOUCH_BAR_H : g_hints_on ? 46 : 0;
     int height = player ? SCREEN_H - 5*player_unit() - 64 - guide_height() - (g_set.dual ? mix : 0) :
-        (SCREEN_H - (HDR_H + 2) - 36 - 2 - 28 - 4 - 34 - (HDR_H + 4) - mix - (g_hints_on ? 46 : 0)) / 2;
+        (SCREEN_H - (HDR_H + 2) - 36 - 2 - 28 - 4 - 34 - (HDR_H + 4) - mix - footer) / 2;
     if (height != g_wave_h || (!layout_single_deck() && !g_wr[1].px)) {
         g_wave_h = height; textures_reset();
     }

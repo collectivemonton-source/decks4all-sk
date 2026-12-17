@@ -18,9 +18,29 @@ static int total=-1;
 static double updated[3];
 static Track mirrors[3];
 Deck remote_decks[3];
-static unsigned identity[3];
 static Track *observed[3];
-static unsigned loaded[3];
+
+/* The normal bulk transfer is supplemented by the first unacknowledged
+ * row in each sync reply. This keeps the browser moving even when Wi-Fi
+ * drops an entire burst of library packets. Old clients keep their guide. */
+enum { BROWSER_MAGIC=0x44344237 };
+typedef struct {
+    uint32_t marker, target, revision, index, count, tab;
+    RemoteLibEntry row;
+} BrowserRow;
+_Static_assert(sizeof(BrowserRow)<=(WORDS-GUIDE-1)*4 && CTRL_INPUT+DUAL+6<WORDS,"browser control payload");
+static BrowserRow browser_rows[2];
+static int remote_tab;
+int link_remote_tab(void) { return remote_tab; }
+static void add_browser_row(uint32_t *p,int owner) {
+    SDL_LockMutex(mail);
+    const BrowserRow *b=&browser_rows[owner];
+    if (b->marker==BROWSER_MAGIC && b->target==p[ACK]) {
+        p[GUIDE]=0;
+        memcpy(p+GUIDE+1,b,sizeof *b);
+    }
+    SDL_UnlockMutex(mail);
+}
 
 int link_remote_total(void) { return total; }
 static void clear_view(int k) {
@@ -37,6 +57,10 @@ static void reset_cache(void) {
     }
     free(g_remote_lib); g_remote_lib=NULL;
     g_remote_lib_n=folder=0; total=queued=-1;
+    remote_tab=0; requested_tab=-1;
+    if (mail) SDL_LockMutex(mail);
+    memset(browser_rows,0,sizeof browser_rows);
+    if (mail) SDL_UnlockMutex(mail);
 }
 double remote_seconds(int k) {
     Deck *d=&remote_decks[k];
@@ -44,6 +68,9 @@ double remote_seconds(int k) {
     return d->pos/1000.+age*d->cur_speed;
 }
 static void transmit(CachePacket *p,const Control *to,int n) {
+#ifdef OD2_TEST_DROP_ROWS
+    if (ntohl(p->type)==ROW) return;
+#endif
     sendto(fd,(const char *)p,offsetof(CachePacket,bytes)+n,0,
            (const struct sockaddr *)&to->addr,sizeof to->addr);
 }
@@ -55,6 +82,8 @@ static void serve_cache(const Control *to,int owner) {
     CachePacket p={htonl(CACHE_MAGIC),htonl(id),htonl(to->p[ID]),htonl(ROW),
                    htonl(library_revision),0,htonl(g_lib.n),0,htonl(to->p[SEQ]),{0}};
     unsigned row=q[1]==library_revision?q[2]:0;
+    BrowserRow b={.marker=to->p[CTRL_INPUT+DUAL+6],.target=to->p[ID],
+        .revision=library_revision,.index=row,.count=g_lib.n,.tab=g_ui.tab};
     if(!g_lib.n) transmit(&p,to,0);
     for(int i=0;i<6 && row<(unsigned)g_lib.n;i++,row++) {
         const LibEntry *e=&g_lib.e[row];
@@ -70,9 +99,16 @@ static void serve_cache(const Control *to,int owner) {
             r.dur=htonl(e->duration>0?(uint32_t)e->duration:0);
             r.flags=htonl((fav_is(e->path)?RL_FAV:0)|(e->stems?RL_STEMS:0)|(e->user_grid?RL_GRID:0)|
                           (e->damaged>0?RL_DAMAGED:0)|((uint32_t)(library_played(e->path)&0xfff)<<8));
-        } else r.key=htonl(0xffffffffu);
+        } else {
+            r.key=htonl(0xffffffffu);
+            if (!strcmp(e->path,VROOT_NEW)) r.flags=htonl(RL_NEW);
+        }
+        if (!i) b.row=r;
         p.index=htonl(row); memcpy(p.bytes,&r,sizeof r); transmit(&p,to,sizeof r);
     }
+    SDL_LockMutex(mail);
+    browser_rows[owner]=b;
+    SDL_UnlockMutex(mail);
     { unsigned ri=q[8]&0xFFFF, rd=(q[8]>>16)&1;
     if(q[1]==library_revision && q[7] && ri<(unsigned)g_lib.n &&
        (served_id[owner]!=to->p[ID] || (int32_t)(q[7]-served[owner])>0)) {
@@ -215,6 +251,17 @@ static void accept_cache(CachePacket *p,double now) {
               ix==(unsigned)atomic_load(&t->wave_cols) && n<=CHUNK && ix+n<=MAX_WAVE_COLS) {
         memcpy(t->wave+ix*NBANDS,p->bytes,n*NBANDS); t->wave_cols=ix+n;
     }
+}
+static void read_browser_row(const uint32_t *p,double now) {
+    if (p[GUIDE] || p[GUIDE+1]!=BROWSER_MAGIC) return;
+    BrowserRow b;
+    memcpy(&b,p+GUIDE+1,sizeof b);
+    if (b.target!=id || b.tab>=5 || b.index>b.count || b.count>65536) return;
+    CachePacket row={htonl(CACHE_MAGIC),htonl(p[ID]),htonl(id),htonl(ROW),
+                     htonl(b.revision),htonl(b.index),htonl(b.count),0,0,{0}};
+    memcpy(row.bytes,&b.row,sizeof b.row);
+    accept_cache(&row,now);
+    if (folder==b.revision) remote_tab=b.tab;
 }
 static void drain_cache(double now) {
     for(int i=0;i<DEPTH;i++) {

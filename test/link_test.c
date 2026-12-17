@@ -10,12 +10,12 @@ unsigned library_revision=1;
 double now_seconds(void) { return SDL_GetTicks()*.001; }
 double deck_length(const Deck *d) { return 60; }
 Library g_lib;
-int g_desktop;
+int g_desktop, g_touch;
 Settings g_set;
+unsigned track_next_serial(void) { static unsigned serial; return ++serial; }
 int key_resolve(const char *tag,int detected) { return detected; }
 int fav_is(const char *path) { return 0; }
 int library_played(const char *path) { return 0; }
-unsigned track_next_serial(void) { static unsigned serial; return ++serial; }
 /* No physical MIDI clock in the loopback harness. */
 double midi_clock_bpm(void) { return 0; }
 int midi_clock_running(void) { return 0; }
@@ -34,6 +34,7 @@ void ui_toast(const char *s,...) { fprintf(stderr,"%s\n",s); }
 void master_manual(float v) { g_eng.master_db=v; }
 void deck_trim(Deck *d,float v) { d->trim_db=v; }
 void deck_play(Deck *d) { d->playing=!d->playing; }
+void deck_seek_seconds(Deck *d,double s) { d->pos=s*d->track->rate; }
 void deck_cue_down(Deck *d) { d->cue_preview=1; }
 void deck_cue_up(Deck *d) { d->cue_preview=0; }
 void deck_beat_jump(Deck *d,double beats) { d->pos+=beats*24000; }
@@ -55,9 +56,18 @@ static int host_test(void) {
         if (pid<0) return 1;
         if (!pid) { who=j; break; }
     }
-    g_desktop=!who;
+    /* Both Mac and iPhone use the desktop window path. Only the phones
+     * have the touch UI. Exercise the previous iPhone HOST setting. */
+    g_desktop=1; g_touch=who!=0;
     g_set.single=3; g_set.role=who==2; g_set.dj_player=2;
-    g_set.sharing=3; g_set.session=0; g_set.wifi_topology=who ? who+1 : 1;
+    g_set.sharing=3; g_set.session=0; g_set.wifi_topology=who ? 1 : 0;
+    configure_host_layout();
+    if (g_set.wifi_topology!=who+1 || library_host()!=!who || remote_library_client()!=!!who) return 1;
+    if (who) {
+        link_change(0,1);
+        if (g_set.wifi_topology!=4-who) return 1;
+        link_change(0,1);
+    }
     g_eng.rate=48000;
     static LibEntry entries[270];
     static Track tracks[2];
@@ -74,8 +84,19 @@ static int host_test(void) {
     entries[0].kind=LIB_DIR;
     g_lib.mu=SDL_CreateMutex(); g_lib.e=entries; g_lib.n=!who;
     link_change(3,1);
+    char player[16];
+    link_value(0,player,sizeof player);
     int requests=0;
-    int ok=link_active() && g_set.wifi_topology==who+1;
+    int ok=link_active() && g_set.wifi_topology==who+1 && assigned_deck_b()==(who==2)
+        && !strcmp(player,who==0?"HOST":who==1?"DECK A":"DECK B");
+#ifdef OD2_BONJOUR_TEST
+    /* Allow time for DNS-SD registration before exercising timed inputs. */
+    for (int i=0;i<800 && !link_connected();i++) {
+        link_tick(now_seconds());
+        SDL_Delay(10);
+    }
+    ok &= link_connected();
+#endif
     for (int i=0;i<410;i++) {
         link_tick(SDL_GetTicks()/1000.);
         if(i==120 && who) {
@@ -148,13 +169,18 @@ static int host_test(void) {
 static int double_test(int slot) {
     pid_t child=fork();
     if(child<0) return 1;
-    g_desktop=child!=0;
     g_set.single=4;
     g_set.wifi_topology=child?1:slot+2;
+    /* The same explicit assignment must survive on a handheld and phone. */
+    g_desktop=child!=0; g_touch=0;
+    configure_host_layout();
+    if (g_set.wifi_topology!=(child?1:slot+2)) return 1;
+    g_desktop=1; g_touch=child==0;
     g_eng.rate=48000;
     g_lib.mu=SDL_CreateMutex();
     link_change(3,1);
-    int ok=link_active();
+    int ok=link_active() && library_host()==!!child && remote_library_client()==!child &&
+           g_set.wifi_topology==(child?1:slot+2);
     for(int i=0;i<170;i++) {
         link_tick(now_seconds());
         if(!child && i==65) {
