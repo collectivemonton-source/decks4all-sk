@@ -25,7 +25,7 @@
 #include <stdatomic.h>
 
 #ifndef OD2_VERSION
-#define OD2_VERSION "1.5.6"
+#define OD2_VERSION "1.5.7"
 #endif
 
 /* ---- fast math for the audio callback ----------------------------------

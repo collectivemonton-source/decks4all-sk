@@ -18,7 +18,7 @@
 #   make dist       port + linux + windows + source
 #   make clean
 
-VERSION = 1.5.6
+VERSION = 1.5.7
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c \
@@ -182,13 +182,11 @@ macos:
 # ---- source archives + the Mac build kit ----------------------------------------
 # Everything needed to build, without build output or downloaded SDL2 for Windows.
 source:
-	rm -rf build/src && mkdir -p build/src/$(NAME) dist
-	tar --exclude=./.git --exclude=./build --exclude=./dist --exclude=./data --exclude=./output --exclude=.DS_Store --exclude='._*' --exclude=./cross/windows --exclude=./cross/lib/libSDL2.so -cf - . | (cd build/src/$(NAME) && tar xf -)
-	cd build/src && rm -f ../../dist/$(NAME)-source.tar.gz ../../dist/$(NAME)-source.zip ../../dist/$(NAME)-macOS.zip && \
-	  tar --owner=0 --group=0 -czf ../../dist/$(NAME)-source.tar.gz $(NAME) && \
-	  zip -qrX ../../dist/$(NAME)-source.zip $(NAME) && \
-	  mv $(NAME) $(NAME)-macOS && zip -qrX ../../dist/$(NAME)-macOS.zip $(NAME)-macOS
-	@echo "dist/$(NAME)-source.tar.gz, dist/$(NAME)-source.zip, dist/$(NAME)-macOS.zip"
+	@test "$$(git rev-parse refs/tags/$(VERSION))" = "$$(git rev-parse HEAD)" || { echo "Check out tag $(VERSION) first"; exit 1; }
+	mkdir -p dist
+	git archive --prefix=$(NAME)/ -o dist/$(NAME)-source.tar.gz refs/tags/$(VERSION)
+	git archive --prefix=$(NAME)/ -o dist/$(NAME)-source.zip refs/tags/$(VERSION)
+	git archive --prefix=$(NAME)-macOS/ -o dist/$(NAME)-macOS.zip refs/tags/$(VERSION)
 
 dist: port linux windows source
 

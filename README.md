@@ -1,4 +1,7 @@
-# decks4all 1.420
+# decks4all 1.5.7
+
+Use 1.5.7 on the host and controllers for the shared five-tab browser,
+remote waveform seeking and jog controls. See the [multiplayer setup](platform/ios/README.md#connect-to-a-mac-host).
 
 A single- or double-deck DJ player written in C11 on SDL2.
 
@@ -10,6 +13,9 @@ Use a trusted private LAN. Control and library metadata are unencrypted; audio a
 Build Android on Apple Silicon with `make android-tools` followed by
 `make android`. Both ABIs use the same engine and SDL2. See
 [Android packaging](platform/android/README.md).
+
+For the iPhone developer build, run `make ios-project` on a Mac and follow
+the [iPhone setup and touch controls](platform/ios/README.md).
 
 - Made for 720x720 (should adapt to others) Linux handhelds and tuned on the Anbernic R36 Ultra
   (RK3326, 4x Cortex-A35, Mali-G31, ROCKNIX). Packaged for PortMaster.
@@ -79,15 +85,17 @@ Ideas and feature wishes are welcome too. Thank you for playing with it!
   - streaming decode, so playback starts right away
 
 ## Get it running
-| Platform | Download | How to start |
+The [release archive](https://github.com/kimschultzdev/decks4all/releases) contains published versions. For a local 1.5.7 build, use the matching files in the release folder.
+
+| Platform | Package | How to start |
 |---|---|---|
-| Handheld | [PortMaster ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-PortMaster.zip) | Extract into `roms/ports/` |
-| Mac with Apple Silicon | [Mac app ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-macOS-arm64.zip) | Extract and open decks4all.app. The app is ad hoc signed and unnotarized. |
-| Windows x64 | [Windows ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-Windows.zip) | Extract and run decks4all.exe |
-| Linux x86_64 | [Linux archive](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-Linux-x86_64.tar.gz) | Extract and run decks4all.sh |
-| Android | [Debug APK](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-Android-debug.apk) | Test build for arm64-v8a and x86_64 |
-| Mac build kit | [Source and build script](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-macOS.zip) | Extract and open Build on Mac.command |
-| Source | [ZIP](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-source.zip) or [tar.gz](https://github.com/kimschultzdev/decks4all/releases/download/1.420/decks4all-1.420-source.tar.gz) | Build instructions are in docs/BUILDING.md |
+| Handheld | PortMaster ZIP | Extract into `roms/ports/` |
+| Mac | macOS universal, arm64 or x86_64 ZIP | Open decks4all.app. The universal app supports Intel and Apple Silicon on macOS 11 or later. Builds are ad hoc signed and unnotarized. |
+| Windows x64 | Windows ZIP | Extract and run decks4all.exe |
+| Linux x86_64 | Linux tar.gz | Extract and run decks4all.sh with SDL2 installed |
+| Android | Debug APK | Install on arm64-v8a or x86_64 |
+| iPhone | Development build | Use a provisioned device or [sign in Xcode](platform/ios/README.md) |
+| Source | Source ZIP or tar.gz | See [build instructions](docs/BUILDING.md) |
 
 On EmuELEC-based firmware (the stock system of the R36 Ultra X, for one) the
 Ports menu lists launchers from their own folder: keep the `decks4all` folder

@@ -4,6 +4,18 @@ Everything builds from one `Makefile`. The handheld, Linux and Windows
 packages are made on Linux (Debian/Ubuntu commands shown); the macOS app is
 made on a Mac.
 
+## iPhone (device build on a Mac)
+
+Run `make ios-project` with CMake and Xcode installed. Open
+`build/ios/decks4all.xcodeproj` to sign and run on a phone. Use `make ios`
+for an unsigned Release build. See [iPhone setup](../platform/ios/README.md).
+
+To label a paired Mac and iPhone test build, set `OD2_BUILD_VERSION` to the
+same three-part version when running `make macos` and `make ios-project`.
+This overrides the bundle versions and the in-app version for those builds.
+Run `sh test/bonjour.sh` on a Mac to check automatic discovery, library
+transfer and controls with a host and two simulated phones.
+
 ## Quick desktop build (any Linux, for development)
 
     sudo apt install build-essential libsdl2-dev
@@ -54,6 +66,13 @@ STRIP_WIN=strip`.
 
 ## macOS (on a Mac, Apple Silicon or Intel)
 
+For native Intel, Apple Silicon and universal apps, run
+`bash platform/macos/build_universal.sh` with Xcode and CMake on a Mac.
+The script builds SDL2 for both architectures, then signs each app locally
+and writes its ZIP to `dist/`. The universal build targets macOS 11 or later.
+
+For the current Mac architecture with Homebrew SDL2, run
+
     bash ./platform/macos/build_macos.sh   # or double-click "Build on Mac.command"
 
 Needs the Xcode Command Line Tools (the script offers to install them) and
@@ -81,3 +100,20 @@ Package names: `decks4all-<version>-<platform>`. The PortMaster zip keeps
 
 The fonts are embedded in `src/fonts.c`, generated from `assets/` with
 `tools/embed.py`.
+
+## Publishing a release
+
+1. Commit and push build inputs to main. Run `./release.sh check`. It stops
+   for local changes, then builds and tests a new clone without local files.
+2. Update the version, platform metadata and changelog. Commit and push.
+3. Run `./release.sh tag 1.5.7` with the new version. It repeats the checks
+   and pushes a new tag at the tested commit. Never replace a published tag.
+4. In the printed checkout, run `make fetch-sdl-windows`, `make dist` and
+   `bash platform/macos/build_universal.sh`. Source and Mac kit archives
+   use the Git tag. Both `make source` and `make dist` require that tag at HEAD.
+5. Run `./release.sh guard 1.5.7` immediately before publishing. Chain it
+   with `&& gh release create 1.5.7 --verify-tag dist/* --notes-file ...`
+   using a notes file with this version's changelog entry.
+6. Run `./release.sh verify 1.5.7`. It downloads both source packages,
+   builds them and compares them with a fresh tag clone. The script leaves
+   its temporary directory available for inspection.
