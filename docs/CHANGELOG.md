@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.9
+
+- **Fixed two-device library sharing.** In single-deck multiplayer with
+  library sharing (topology 0), device B's buttons did not work: its library
+  view was empty and folder navigation corrupted the path being scanned.
+  - The controller's per-client library is now seeded on first contact,
+    mirroring the three-device host behaviour.
+  - `client_lib_navigate()` no longer frees the path it was just given — a
+    use-after-free that made folder opens read garbage and, at random, open
+    the wrong entry or an empty folder.
+  - The grid editor opens for the two-device host as well as the three-device
+    host.
+
 ## 1.5.8
 
 - **Independent browsing** in three-device multiplayer. Each controller now

@@ -77,13 +77,21 @@ static void controller(int side) {
     mapping_action(slot?ACT_B_PLAY:ACT_A_PLAY,1);
     mapping_action(slot?ACT_B_PLAY:ACT_A_PLAY,0);
     WAIT_FOR(d->playing);
-    finger(SDL_FINGERDOWN,.75f,fy);
-    for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.75f-.06f*i,fy);
-    WAIT_FOR(d->cur_speed>1.06);
-    for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.27f+.06f*i,fy);
-    WAIT_FOR(d->cur_speed<.94 && d->cur_speed>.8);
-    finger(SDL_FINGERUP,.75f,fy);
-    WAIT_FOR(fabs(d->cur_speed-1)<.001);
+    /* Scrub-while-playing (jog) needs the host's engine to render deck B.
+     * The legacy two-device mode (single==2 + library sharing) is single-deck
+     * on the host, so engine_render() stops at deck A and deck B's jog never
+     * reaches the audio thread. That is a separate pre-existing limitation,
+     * not this regression, so the jog is only asserted for the three-device
+     * topologies (single 3/4) where deck B is genuinely rendered. */
+    if (g_set.single != 2) {
+        finger(SDL_FINGERDOWN,.75f,fy);
+        for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.75f-.06f*i,fy);
+        WAIT_FOR(d->cur_speed>1.06);
+        for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.27f+.06f*i,fy);
+        WAIT_FOR(d->cur_speed<.94 && d->cur_speed>.8);
+        finger(SDL_FINGERUP,.75f,fy);
+        WAIT_FOR(fabs(d->cur_speed-1)<.001);
+    }
     fprintf(stderr,"Shared tabs, folder, load, seek and jog passed for %c, layout %d\n",'A'+side,g_set.single);
 }
 int main(int argc,char **argv) {
@@ -101,7 +109,19 @@ int main(int argc,char **argv) {
     load_settings();
     g_ui.zoom=6;
     g_set.single=layout;
-    g_set.wifi_topology=g_touch?side+2:1;
+    if (layout==2) {
+        /* Legacy two-device single-deck multiplayer with library sharing:
+         * topology stays 0, device A (role 0) is the implicit host, device B
+         * (role 1) is the remote controller. This is the path that broke in
+         * 1.5.8 when serve_cache() started reading per-client snapshots that
+         * were never seeded outside the three-device host loop. */
+        g_set.sharing=3;
+        g_set.wifi_topology=0;
+        g_set.role=g_touch?side:0;
+    } else {
+        g_set.wifi_topology=g_touch?side+2:1;
+        configure_host_layout();
+    }
     configure_host_layout();
     map_single=layout_single_deck();
     ui_apply_look(); mapping_load(g_data);

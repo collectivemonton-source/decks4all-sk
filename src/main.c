@@ -251,7 +251,7 @@ static void service_remote_library_request(void) {
 }
 const char *od2_music_dir(void) { return g_music; }
 void remote_grid_open(const char *path) {
-    if (!library_host() || !path) return;
+    if (!serves_library() || !path) return;
     editor_open(path,g_cache);
     g_ed.remote=1;
 }
@@ -1105,7 +1105,7 @@ static void editor_press(int b) {
     }
 }
 void remote_grid_button(int encoded) {
-    if (!library_host() || !g_ed.open) return;
+    if (!serves_library() || !g_ed.open) return;
     int b=encoded&255;
     if (b<0 || b>=B_COUNT) return;
     int sel=g_held[B_SELECT], start=g_held[B_START];

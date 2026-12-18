@@ -958,6 +958,14 @@ static inline int remote_library_client(void) {
     return g_set.sharing==3 && !library_host() &&
            (g_set.wifi_topology>=2 || ((!g_desktop || g_touch) && g_set.role));
 }
+/* True on any device that owns and serves the shared library: the
+ * three-device host (topology 1) or, in the legacy two-device mode, the
+ * role-0 player (device A).  library_host() alone misses the two-device
+ * case, where wifi_topology stays 0 and the deck B device is the only
+ * remote client. */
+static inline int serves_library(void) {
+    return g_set.sharing==3 && !remote_library_client();
+}
 static inline int layout_single_deck(void) {
     return g_set.single==1 || g_set.single==2 ||
            (g_set.single==3 && g_set.wifi_topology!=1);

@@ -83,11 +83,16 @@ double remote_seconds(int k) {
 void client_lib_navigate(int j, const char *path) {
     if (j < 0 || j > 1 || !path) return;
     ClientLib *cl = &client_libs[j];
+    /* Copy the path up front: callers pass client_lib_path(j,i), which points
+     * into cl->paths. Freeing cl->paths below would leave `path` dangling and
+     * library_scan_remote would read freed memory (use-after-free). */
+    char root_copy[1024];
+    snprintf(root_copy, sizeof root_copy, "%s", path);
     free(cl->entries); cl->entries = NULL;
     free(cl->paths);   cl->paths   = NULL;
     cl->count = 0;
-    snprintf(cl->root, sizeof cl->root, "%s", path);
-    library_scan_remote(path, g_lib.cache, g_lib.rate,
+    snprintf(cl->root, sizeof cl->root, "%s", root_copy);
+    library_scan_remote(root_copy, g_lib.cache, g_lib.rate,
                         &cl->entries, &cl->paths, &cl->count);
     cl->revision++;
 }
