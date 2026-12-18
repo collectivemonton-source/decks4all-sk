@@ -3,8 +3,10 @@
 ## 1.5.9
 
 - **Fixed two-device library sharing.** In single-deck multiplayer with
-  library sharing (topology 0), device B's buttons did not work: its library
-  view was empty and folder navigation corrupted the path being scanned.
+  library sharing, device B's buttons did not work: its library view was
+  empty, folder navigation corrupted the path being scanned, and — most
+  visibly — its transport and jog controls did nothing because the host's
+  engine never rendered deck B.
   - The controller's per-client library is now seeded on first contact,
     mirroring the three-device host behaviour.
   - `client_lib_navigate()` no longer frees the path it was just given — a
@@ -12,6 +14,9 @@
     the wrong entry or an empty folder.
   - The grid editor opens for the two-device host as well as the three-device
     host.
+  - A single-deck library host now renders deck B (audio, crossfader, sync
+    and the controller's jog/FX) even though its screen shows only deck A.
+    Deck B's play, cue, sync, jog and FX now actually reach the audio thread.
 
 ## 1.5.8
 

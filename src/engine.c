@@ -696,7 +696,10 @@ static void sync_update(Deck *d, Deck *lead) {
     d->pll = 1.0;
     d->phase_err = 0;
     if (!d->sync || d->reverse || d->slipping) return;
-    int remote = layout_single_deck();
+    /* In single-deck mode only deck A follows the remote peer; a library
+     * host rendering deck B in the background still syncs deck B to deck A
+     * locally. So "remote" applies to deck 0, never to deck 1. */
+    int remote = layout_single_deck() && d == &g_eng.deck[0];
     if (!analysed(d->track) || (remote ? g_eng.peer_bpm<=0 : !analysed(lead->track))) return;
     double lead_bpm = remote ? g_eng.peer_bpm : lead->track->bpm * (1 + lead->tempo);
     double r = lead_bpm / d->track->bpm, best = r, mult = 1;
@@ -899,13 +902,15 @@ void engine_render(float *out, int frames) {
      * D-pad steps and fast cuts glide instead of stepping */
     float sa = 1.f - fast_expf(-(float)SUB / (0.012f * g_eng.rate));
     float pa, pb; xfade_gains(g_eng.xcurve, g_eng.xf_s, &pa, &pb);
-    if (layout_single_deck()) { pa = 1; pb = 0; }
+    /* A library host renders both decks even with a single-deck layout, so it
+     * keeps the crossfader instead of forcing deck A only. */
+    if (layout_single_deck() && !serves_library()) { pa = 1; pb = 0; }
     for (int off = 0; off < frames; off += SUB) {
         int n = frames - off < SUB ? frames - off : SUB;
         g_eng.xf_s += (g_eng.xfade - g_eng.xf_s) * sa;
         if (fabsf(g_eng.xfade - g_eng.xf_s) < 1e-4f) g_eng.xf_s = g_eng.xfade;
         float na, nb; xfade_gains(g_eng.xcurve, g_eng.xf_s, &na, &nb);
-        if (layout_single_deck()) { na = 1; nb = 0; }
+        if (layout_single_deck() && !serves_library()) { na = 1; nb = 0; }
         float *o = out + off * 2, *q = g_cue + off * 2;
         memset(o, 0, sizeof(float) * 2 * n);
         memset(q, 0, sizeof(float) * 2 * n);
@@ -920,6 +925,10 @@ void engine_render(float *out, int frames) {
                 jump_to(&g_eng.deck[0], fmin(total_frames(g_eng.deck[0].track),
                     g_eng.deck[0].pos + g_eng.deck[0].phase_err * beat_frames(&g_eng.deck[0])));
             remote_sync_seen = g_eng.deck[0].sync;
+            /* A library host still renders deck B (below), so sync it to
+             * deck A locally instead of leaving its PLL floating. */
+            if (serves_library())
+                sync_update(&g_eng.deck[1], &g_eng.deck[0]);
         }
         if (!layout_single_deck()) {
             sync_update(&g_eng.deck[0], &g_eng.deck[1]);
@@ -929,7 +938,7 @@ void engine_render(float *out, int frames) {
         for (int k = 0; k < 2; k++) phs[k] = deck_has_grid(&g_eng.deck[k]) ? deck_beat_phase(&g_eng.deck[k]) : -1e9;
         for (int k = 0; k < 2; k++) {
             Deck *d = &g_eng.deck[k];
-            if (k && layout_single_deck()) break;
+            if (k && layout_single_deck() && !serves_library()) break;
             double ph0 = phs[k];
             if (d->play_wait && !d->playing) {
                 double f = quant_start_frames(d, &g_eng.deck[!k], phs[k], phs[!k]);

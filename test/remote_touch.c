@@ -77,21 +77,13 @@ static void controller(int side) {
     mapping_action(slot?ACT_B_PLAY:ACT_A_PLAY,1);
     mapping_action(slot?ACT_B_PLAY:ACT_A_PLAY,0);
     WAIT_FOR(d->playing);
-    /* Scrub-while-playing (jog) needs the host's engine to render deck B.
-     * The legacy two-device mode (single==2 + library sharing) is single-deck
-     * on the host, so engine_render() stops at deck A and deck B's jog never
-     * reaches the audio thread. That is a separate pre-existing limitation,
-     * not this regression, so the jog is only asserted for the three-device
-     * topologies (single 3/4) where deck B is genuinely rendered. */
-    if (g_set.single != 2) {
-        finger(SDL_FINGERDOWN,.75f,fy);
-        for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.75f-.06f*i,fy);
-        WAIT_FOR(d->cur_speed>1.06);
-        for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.27f+.06f*i,fy);
-        WAIT_FOR(d->cur_speed<.94 && d->cur_speed>.8);
-        finger(SDL_FINGERUP,.75f,fy);
-        WAIT_FOR(fabs(d->cur_speed-1)<.001);
-    }
+    finger(SDL_FINGERDOWN,.75f,fy);
+    for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.75f-.06f*i,fy);
+    WAIT_FOR(d->cur_speed>1.06);
+    for(int i=1;i<=8;i++) finger(SDL_FINGERMOTION,.27f+.06f*i,fy);
+    WAIT_FOR(d->cur_speed<.94 && d->cur_speed>.8);
+    finger(SDL_FINGERUP,.75f,fy);
+    WAIT_FOR(fabs(d->cur_speed-1)<.001);
     fprintf(stderr,"Shared tabs, folder, load, seek and jog passed for %c, layout %d\n",'A'+side,g_set.single);
 }
 int main(int argc,char **argv) {
