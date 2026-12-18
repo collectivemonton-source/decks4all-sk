@@ -223,30 +223,37 @@ static void load_to(int k) {
 }
 static void service_remote_library_request(void) {
     if (g_set.sharing != 3 || remote_library_client()) return;
-    int tab=link_take_tab_request();
-    if (tab>=0) {
-        if (g_bd.open || g_bd.move>=0) return;
-        browser_tab(tab);
-        return;
-    }
+    /* tab changes are now handled directly in receive_controls via
+     * client_lib_tab, so link_take_tab_request is no longer polled here. */
     int ix=link_remote_library_take_request(); if (ix<0) return;
-    if(ix>=g_lib.n) return;
-    if(g_lib.e[ix].kind!=LIB_TRACK) {
-        char dir[1024];
-        snprintf(dir,sizeof dir,"%s",g_lib.e[ix].path);
-        if (!strcmp(dir, VROOT_NEW)) return;           /* making a playlist needs the host's keyboard */
-        if (library_view()==VIEW_FAV && !is_virtual(dir))
-            snprintf(g_ui.fav_base,sizeof g_ui.fav_base,"%s",dir);
-        browse_to(dir,NULL);
+    int owner=link_remote_library_request_client();
+    if (owner<0 || owner>1) return;
+    if(ix>=client_lib_count(owner)) return;
+    const RemoteLibEntry *re=client_lib_entry(owner,ix);
+    const char *path=client_lib_path(owner,ix);
+    if(!re || !path) return;
+    if(re->kind!=LIB_TRACK) {
+        if (!strcmp(path, VROOT_NEW)) return;           /* making a playlist needs the host's keyboard */
+        client_lib_navigate(owner,path);
         return;
     }
-    int saved=g_ui.sel, browser=g_ui.browser;
-    g_ui.sel=ix; load_to(link_remote_library_request_deck());
-    g_ui.sel=saved; g_ui.browser=browser;
+    /* load the requested track onto the target deck */
+    int dk=link_remote_library_request_deck();
+    Deck *d=&g_eng.deck[dk];
+    if (d->playing) return;
+    Track *t=track_load(path,g_eng.rate,g_cache,1);
+    if (t) {
+        deck_load(d,t);
+        g_pending_cue[dk]=1;
+        char title[96]; snprintf(title,sizeof title,"%.95s",re->title);
+        ui_toast("DECK %c: %s",'A'+dk,title);
+    }
 }
-void remote_grid_open(int row) {
-    if (!library_host() || row<0 || row>=g_lib.n || g_lib.e[row].kind!=LIB_TRACK) return;
-    editor_open(g_lib.e[row].path,g_cache);
+const char *od2_music_dir(void) { return g_music; }
+void remote_grid_open(const char *path) {
+    if (!library_host() || !path) return;
+    editor_open(path,g_cache);
+    g_ed.remote=1;
 }
 
 static int list_view(void) { int v = library_view(); return v == VIEW_PL || v == VIEW_PREP || v == VIEW_HIST; }

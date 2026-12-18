@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.8
+
+- **Independent browsing** in three-device multiplayer. Each controller now
+  has its own library view: changing a folder or tab on one device no longer
+  affects the other devices. The host's own browser is never disturbed by
+  controller navigation. Supported tabs: FOLDERS, FAVORITES, PLAYLISTS,
+  PREPARE, HISTORY — each fully independent per controller.
+- **Independent grid editor**: opening the grid editor on one controller no
+  longer shows it on the host screen or the other controller.
+
 ## 1.5.7
 
 - **Shared browser** keeps the five tabs and FN shortcuts from 1.5.6. A

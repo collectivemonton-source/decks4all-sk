@@ -73,6 +73,16 @@ and library metadata. Audio is never transported over WiFi: every instance
 renders locally to its selected output. This keeps the audio callback
 independent of network timing and removes the former 250 ms PCM jitter path.
 
+In three-device mode (host + two controllers), each controller has an
+independent library view (`ClientLib` in `link_cache.inc`).  The host builds
+a `RemoteLibEntry` snapshot per controller using `library_scan_remote()` in
+`library.c` — a lightweight folder scan that does not touch `g_lib`.  When a
+controller navigates to a folder or switches tabs, only its own snapshot is
+rebuilt; the host's browser and the other controller are unaffected.  The grid
+editor is similarly scoped: `g_ed.remote` prevents the host from rendering an
+editor opened by a controller, and `grid_owner` limits state packets to the
+requesting controller.
+
 ```
 engine_render (64-frame sub-blocks)
   for each deck:
