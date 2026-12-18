@@ -44,6 +44,16 @@ mkdir -p "$OD2_DATA"
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 
 $ESUDO chmod +x "$GAMEDIR/$BINARY"
+
+# Optional WiFi hotspot for direct device-to-device multiplayer.
+# Set D4A_HOTSPOT=1 in pad.conf (or env) on the HOST device only.
+HOTSPOT_SCRIPT="$GAMEDIR/d4a-hotspot.sh"
+if [ "${D4A_HOTSPOT:-0}" = "1" ] && [ -x "$HOTSPOT_SCRIPT" ]; then
+  echo "[launcher] starting WiFi hotspot"
+  "$HOTSPOT_SCRIPT" start
+  HOTSPOT_STARTED=1
+fi
+
 # gptokeyb only as the Select+Start kill switch; every key is unassigned.
 [ -n "$GPTOKEYB2" ] && $GPTOKEYB2 "$BINARY" -c "$GAMEDIR/decks4all.gptk" > /dev/null 2>&1 &
 pm_platform_helper "$GAMEDIR/$BINARY"
@@ -54,5 +64,7 @@ APP=$!
     r=$(awk '/^VmRSS/{print $2}' /proc/$APP/status 2>/dev/null); a=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)
     [ -n "$r" ] && echo "[mem] decks4all RSS $((r/1024)) MB, MemAvailable $((a/1024)) MB"; done ) &
 wait $APP
+# Tear down the hotspot if we started one.
+[ "${HOTSPOT_STARTED:-0}" = "1" ] && "$HOTSPOT_SCRIPT" stop
 echo "[launcher] exit $?"
 pm_finish

@@ -129,6 +129,37 @@ previewing because audio goes directly to that pair regardless of deck volume.
    a peer. Switching beat master keeps audio output on A. Check Audio gaps / drops on A for remote starvation and queue overflow.
    Counters reset when you reconnect. Monitor your audio on A during this test.
 
+## WiFi hotspot (no router)
+
+Two handhelds can connect directly without a router. One device creates a
+WiFi hotspot and the other joins it. decks4all's UDP broadcast discovery
+works automatically on the hotspot subnet.
+
+**On the HOST device** (the one with the music):
+
+Option A — automatic: add `D4A_HOTSPOT=1` to `pad.conf`. The launcher
+creates the hotspot before starting decks4all and tears it down on exit.
+
+Option B — manual: run the script from a terminal or SSH session:
+```
+./d4a-hotspot.sh start
+```
+
+The default network name is `Decks4All` with password `djset2026`.
+Customise with `D4A_HOTSPOT_SSID` and `D4A_HOTSPOT_PASS` in `pad.conf`.
+
+**On the OTHER device**: connect to the `Decks4All` WiFi network in your
+system settings, then start decks4all normally and select the matching role.
+
+**Requirements**: the host device needs `nmcli` (NetworkManager, used by
+ROCKNIX and ArkOS) or `connmanctl`. Not all WiFi chipsets support AP mode;
+if `d4a-hotspot.sh start` fails, your adapter may not support it.
+
+To stop the hotspot manually:
+```
+./d4a-hotspot.sh stop
+```
+
 ## DVS, XML and external beats
 
 * In Settings → DVS decoder, select the stereo input, timecode format,
