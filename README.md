@@ -1,6 +1,6 @@
-# decks4all 1.5.7
+# decks4all 1.5.8
 
-Use 1.5.7 on the host and controllers for the shared five-tab browser,
+Use 1.5.8 on the host and controllers for independent per-device browsing,
 remote waveform seeking and jog controls. See the [multiplayer setup](platform/ios/README.md#connect-to-a-mac-host).
 
 A single- or double-deck DJ player written in C11 on SDL2.
@@ -85,7 +85,7 @@ Ideas and feature wishes are welcome too. Thank you for playing with it!
   - streaming decode, so playback starts right away
 
 ## Get it running
-The [release archive](https://github.com/kimschultzdev/decks4all/releases) contains published versions. For a local 1.5.7 build, use the matching files in the release folder.
+The [release archive](https://github.com/kimschultzdev/decks4all/releases) contains published versions. For a local 1.5.8 build, use the matching files in the release folder.
 
 | Platform | Package | How to start |
 |---|---|---|
