@@ -101,7 +101,19 @@ int main(int argc,char **argv) {
     load_settings();
     g_ui.zoom=6;
     g_set.single=layout;
-    g_set.wifi_topology=g_touch?side+2:1;
+    if (layout==2) {
+        /* Legacy two-device single-deck multiplayer with library sharing:
+         * topology stays 0, device A (role 0) is the implicit host, device B
+         * (role 1) is the remote controller. This is the path that broke in
+         * 1.5.8 when serve_cache() started reading per-client snapshots that
+         * were never seeded outside the three-device host loop. */
+        g_set.sharing=3;
+        g_set.wifi_topology=0;
+        g_set.role=g_touch?side:0;
+    } else {
+        g_set.wifi_topology=g_touch?side+2:1;
+        configure_host_layout();
+    }
     configure_host_layout();
     map_single=layout_single_deck();
     ui_apply_look(); mapping_load(g_data);

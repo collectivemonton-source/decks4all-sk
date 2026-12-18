@@ -14,6 +14,6 @@ export OD2_TEST=1 SDL_VIDEODRIVER=dummy
 cd "$root"
 mkdir -p music/set empty
 ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:duration=20' music/set/Tone.wav
-for config in '3 0' '3 1' '4 0' '4 1'; do
+for config in '3 0' '3 1' '4 0' '4 1' '2 1'; do
     ./check $config
 done

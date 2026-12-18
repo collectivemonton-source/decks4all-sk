@@ -251,7 +251,7 @@ static void service_remote_library_request(void) {
 }
 const char *od2_music_dir(void) { return g_music; }
 void remote_grid_open(const char *path) {
-    if (!library_host() || !path) return;
+    if (!serves_library() || !path) return;
     editor_open(path,g_cache);
     g_ed.remote=1;
 }
@@ -1105,7 +1105,7 @@ static void editor_press(int b) {
     }
 }
 void remote_grid_button(int encoded) {
-    if (!library_host() || !g_ed.open) return;
+    if (!serves_library() || !g_ed.open) return;
     int b=encoded&255;
     if (b<0 || b>=B_COUNT) return;
     int sel=g_held[B_SELECT], start=g_held[B_START];
@@ -1459,7 +1459,27 @@ static void continuous(float dt) {
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
         int dragging = drags[k].active && wave_active(k);
-        if (k && layout_single_deck()) { d->jog = 0; continue; }
+        if (k && layout_single_deck()) {
+            /* Two-device library sharing: the host's UI is single-deck
+             * (deck A), but deck B still runs its audio and is driven by the
+             * remote controller. There are no local controls for deck B, so
+             * apply the controller's jog and FX (link_sticks) and skip the
+             * local stick handling. */
+            if (serves_library()) {
+                float tg[2] = {0, 0}, jog = 0;
+                link_sticks(k, &jog, tg);
+                d->jog = jog;
+                float a = dt * 18; if (a > 1) a = 1;
+                for (int i = 0; i < 2; i++) {
+                    d->fx_amt[i] += (tg[i] - d->fx_amt[i]) * a;
+                    if (d->fx_amt[i] < 0.002f) d->fx_amt[i] = 0;
+                }
+                d->filter = d->fx_amt[0] - d->fx_amt[1];
+            } else {
+                d->jog = 0;
+            }
+            continue;
+        }
         float x = st[k * 2], y = st[k * 2 + 1];
         float ftarget = 0;                             /* stick FX: + up effect, - down effect */
         if (g_stick_used[k]) {                         /* a gesture was made: wait for the centre */

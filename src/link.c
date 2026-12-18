@@ -814,7 +814,17 @@ void link_tick(double now) {
             int first=!linked;
             linked=1; last_seen=now;
             if (sharing==3 && role) read_browser_row(p,now);
-            if (sharing==3 && !role) { serve_cache(&c,1); receive_controls(p,1); }
+            if (sharing==3 && !role) {
+                /* Legacy two-device library sharing: device A (role 0) is the
+                 * implicit host. The three-device path seeds each client lib
+                 * in the host_instance() loop above; that loop never runs here
+                 * (topology stays 0), so seed the controller's view on first
+                 * contact. Without this, client_libs[1] is empty and the deck
+                 * B device sees an empty library and can load nothing. */
+                if (first && !client_lib_revision(1))
+                    client_lib_navigate(1, od2_music_dir());
+                serve_cache(&c,1); receive_controls(p,1);
+            }
             if (!external && rtt<400) delay=delay?.85*delay+.15*rtt*.0005:rtt*.0005;
             if (first && wireless) {
                 if (!++generation) ++generation;
