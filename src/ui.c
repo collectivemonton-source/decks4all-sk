@@ -4066,7 +4066,7 @@ void ui_draw(SDL_Renderer *r) {
     g_halo = 0;                                     /* backdrop() turns it on for the busy scenes */
     if (!screen_index && g_ui.settings) { draw_settings(); }
     else if (screen_index && g_set.dual==2) {
-        if (g_ed.open) draw_editor();
+        if (g_ed.open && !g_ed.remote) draw_editor();
         else {
             g_sh -= mix;
             draw_browser();
@@ -4074,7 +4074,7 @@ void ui_draw(SDL_Renderer *r) {
             if (mix) draw_mixer(g_sh-mix);
         }
     }
-    else if (!screen_index && g_set.dual!=2 && g_ed.open) { draw_editor(); }
+    else if (!screen_index && g_set.dual!=2 && g_ed.open && !g_ed.remote) { draw_editor(); }
     else if (!screen_index && g_set.dual!=2 && g_ui.browser) { draw_browser(); }
     else if (player) draw_player();
     else draw_double_deck();

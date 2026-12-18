@@ -357,6 +357,7 @@ int library_played(const char *path) {
     return 0;
 }
 int library_played_count(void) { return g_npl; }
+const char *library_played_path(int i) { return (i >= 0 && i < g_npl) ? g_pl[i].path : NULL; }
 
 static void pl_save(void) {
     char p[1100]; snprintf(p, sizeof p, "%s/played_this_set.txt", g_ldata);
@@ -613,4 +614,208 @@ int library_folder_tracks(const char *dir, char ***paths) {
     closedir(d);
     if (n > 1) qsort(*paths, (size_t)n, sizeof **paths, by_path);
     return n;
+}
+
+/* --------------- per-client remote library scan -------------------------
+ * Build a RemoteLibEntry array for a directory (or virtual root) WITHOUT
+ * touching g_lib.  The host calls this to populate a connected client's
+ * independent library view.  The caller owns *out and *out_paths (free
+ * both with free()).  Returns 0 on success. */
+
+/* local entry buffer (not visible outside this function) */
+typedef struct { LibEntry e; } RScan;
+static int rs_cap, rs_n, rs_ntracks, rs_ndirs;
+static RScan *rs_buf;
+
+static LibEntry *rs_add(const char *path, const char *rel, int kind) {
+    if (rs_n % 64 == 0 && rs_n >= rs_cap) {
+        rs_cap = rs_n + 64;
+        rs_buf = realloc(rs_buf, sizeof(RScan) * (size_t)rs_cap);
+    }
+    LibEntry *e = &rs_buf[rs_n].e;
+    memset(e, 0, sizeof *e);
+    snprintf(e->path, sizeof e->path, "%s", path);
+    snprintf(e->rel, sizeof e->rel, "%s", rel);
+    e->kind = kind;
+    if (kind == LIB_TRACK) rs_ntracks++; else if (kind == LIB_DIR) rs_ndirs++;
+    rs_n++;
+    return e;
+}
+
+static void rs_scan_physical(const char *dir) {
+    char up[1024]; library_parent(dir, up, sizeof up);
+    if (dir[0] && up[0]) {
+        LibEntry *e = rs_add(up, "..", LIB_UP);
+        snprintf(e->title, sizeof e->title, "UP A FOLDER");
+        snprintf(e->artist, sizeof e->artist, "%s", up);
+    }
+    { size_t l = strlen(dir); if (l > 4 && !strcasecmp(dir + l - 4, ".xml")) xml_remember(dir); }
+    if (rekordbox_open(dir, rs_add)) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    size_t dlen = strlen(dir); int slash = dlen && (dir[dlen-1]=='/'||dir[dlen-1]=='\\');
+    while ((de = readdir(d))) {
+        if (de->d_name[0]=='.'||de->d_name[0]=='$') continue;
+        char p[1024]; snprintf(p,sizeof p,"%s%s%s",dir,slash?"":"/",de->d_name);
+        struct stat st; if (stat(p,&st)!=0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (stems_is_folder(de->d_name)) { LibEntry *e=rs_add(p,de->d_name,LIB_DIR); e->state=-9; continue; }
+            LibEntry *e=rs_add(p,de->d_name,LIB_DIR);
+            snprintf(e->title,sizeof e->title,"%s",de->d_name);
+            snprintf(e->artist,sizeof e->artist,"folder");
+        } else if (S_ISREG(st.st_mode)&&strlen(p)>4&&!strcasecmp(p+strlen(p)-4,".xml")) {
+            LibEntry *e=rs_add(p,de->d_name,LIB_DIR);
+            snprintf(e->title,sizeof e->title,"%s",de->d_name);
+            snprintf(e->artist,sizeof e->artist,"Open rekordbox XML");
+        } else if (S_ISREG(st.st_mode)&&st.st_size>1024&&is_audio_file(de->d_name))
+            rs_add(p,de->d_name,LIB_TRACK);
+    }
+    closedir(d);
+    /* stems filtering */
+    int *drop = calloc((size_t)rs_n + 1, sizeof(int));
+    for (int i=0;i<rs_n;i++) {
+        LibEntry *e = &rs_buf[i].e; size_t bl=0;
+        if (e->kind==LIB_DIR&&e->state==-9) bl=strlen(e->rel)-6;
+        else if (e->kind!=LIB_TRACK||stems_suffix(e->rel,&bl)<0) continue;
+        for (int j=0;j<rs_n;j++) {
+            LibEntry *o=&rs_buf[j].e;
+            if (j==i||o->kind!=LIB_TRACK) continue;
+            const char *dot=strrchr(o->rel,'.'); size_t ol=dot?(size_t)(dot-o->rel):strlen(o->rel);
+            if (ol==bl&&!strncasecmp(o->rel,e->rel,bl)&&stems_suffix(o->rel,NULL)<0) { drop[i]=1; o->stems=1; }
+        }
+        if (e->kind==LIB_DIR) { e->state=0; if (!drop[i]) drop[i]=1; }
+    }
+    int w=0;
+    for (int i=0;i<rs_n;i++) {
+        if (drop[i]) { if (rs_buf[i].e.kind==LIB_TRACK) rs_ntracks--; else if (rs_buf[i].e.kind==LIB_DIR) rs_ndirs--; continue; }
+        if (w!=i) rs_buf[w]=rs_buf[i]; w++;
+    }
+    rs_n=w; free(drop);
+}
+
+static void rs_add_track_row(const char *path) {
+    struct stat st;
+    LibEntry *e = rs_add(path, base_name(path), LIB_TRACK);
+    if (stat(path, &st) != 0) { e->damaged = 1; e->state = -1; }
+}
+static void rs_add_list_rows(const char *list) {
+    char **p; int nc = list_read(list, &p);
+    for (int i = 0; i < nc; i++) rs_add_track_row(p[i]);
+    list_free(p, nc);
+}
+
+static void rs_scan_virtual(const char *dir) {
+    int v = library_view_of(dir);
+    if (v == VIEW_FAV) {
+        for (int pass=0;pass<2;pass++)
+            for (int i=0;i<fav_count();i++) {
+                int folder; const char *p=fav_get(i,&folder);
+                if (folder!=!pass) continue;
+                if (folder) {
+                    LibEntry *e=rs_add(p,base_name(p),LIB_DIR);
+                    snprintf(e->title,sizeof e->title,"%s",base_name(p));
+                    char up[1024]; library_parent(p,up,sizeof up);
+                    snprintf(e->artist,sizeof e->artist,"%s",up);
+                } else rs_add_track_row(p);
+            }
+    } else if (v == VIEW_PLS) {
+        LibEntry *e=rs_add(VROOT_NEW,"+",LIB_DIR);
+        snprintf(e->title,sizeof e->title,"+ NEW PLAYLIST");
+        snprintf(e->artist,sizeof e->artist,"an empty playlist, named for today");
+        e=rs_add(VROOT_PREP,"PREPARE",LIB_DIR);
+        snprintf(e->title,sizeof e->title,"PREPARE");
+        int nc=list_count(PREP_LIST);
+        snprintf(e->artist,sizeof e->artist,"%d track%s waiting for the set",nc,nc==1?"":"s");
+        e=rs_add(VROOT_HIST,"HISTORY",LIB_DIR);
+        snprintf(e->title,sizeof e->title,"HISTORY");
+        nc=library_played_count();
+        snprintf(e->artist,sizeof e->artist,"%d played this set",nc);
+        for (int i=0;i<plist_count();i++) {
+            char path[1024]; snprintf(path,sizeof path,"%s%s",VROOT_PL,plist_name(i));
+            e=rs_add(path,plist_name(i),LIB_DIR);
+            snprintf(e->title,sizeof e->title,"%s",plist_name(i));
+            nc=list_count(plist_name(i));
+            snprintf(e->artist,sizeof e->artist,"playlist \xC2\xB7 %d track%s",nc,nc==1?"":"s");
+        }
+        for (int i=0;i<xml_count();i++) {
+            e=rs_add(xml_get(i),base_name(xml_get(i)),LIB_DIR);
+            snprintf(e->title,sizeof e->title,"%s",base_name(xml_get(i)));
+            snprintf(e->artist,sizeof e->artist,"rekordbox XML (read-only)");
+        }
+    } else if (v == VIEW_PL) {
+        LibEntry *e=rs_add(VROOT_PLS,"..",LIB_UP);
+        snprintf(e->title,sizeof e->title,"ALL PLAYLISTS");
+        snprintf(e->artist,sizeof e->artist,"PLAYLISTS");
+        rs_add_list_rows(dir + strlen(VROOT_PL));
+    } else if (v == VIEW_PREP) rs_add_list_rows(PREP_LIST);
+    else if (v == VIEW_HIST) {
+        for (int i=0;i<g_npl;i++) rs_add_track_row(g_pl[i].path);
+    }
+}
+
+int library_scan_remote(const char *root, const char *cache, int rate,
+                        RemoteLibEntry **out, char (**out_paths)[1024], int *count)
+{
+    (void)rate;
+    *out = NULL; *out_paths = NULL; *count = 0;
+    rs_cap = 64; rs_n = 0; rs_ntracks = 0; rs_ndirs = 0;
+    rs_buf = calloc((size_t)rs_cap, sizeof(RScan));
+    if (!rs_buf) return -1;
+
+    /* phase 1: collect entries */
+    if (!strncmp(root, "@d4a/", 5)) rs_scan_virtual(root);
+    else rs_scan_physical(root);
+
+    int v = library_view_of(root);
+    if (rs_n && v == VIEW_FOLDER)
+        qsort(rs_buf, (size_t)rs_n, sizeof(RScan), cmp_entry);
+
+    /* phase 2: tags + analysis cache */
+    for (int i = 0; i < rs_n; i++) {
+        LibEntry *e = &rs_buf[i].e;
+        if (e->kind != LIB_TRACK) continue;
+        if (!e->title[0]) read_tags(e->path, e->title, sizeof e->title,
+                                     e->artist, sizeof e->artist, e->key, sizeof e->key);
+        e->key_det = -1;
+        if (e->damaged == 0) e->damaged = check_mark_load(cache, e->path);
+        AnalysisResult r;
+        if (cache_load(cache, e->path, &r) == 0) {
+            e->key_det = r.key; e->bpm = r.bpm; e->duration = r.duration;
+            e->state = r.bpm > 0 ? 1 : -1; e->user_grid = r.user_grid;
+            free(r.wave);
+        }
+    }
+
+    /* phase 3: build output arrays */
+    int n = rs_n;
+    *out = calloc(n ? (size_t)n : 1, sizeof(RemoteLibEntry));
+    *out_paths = calloc(n ? (size_t)n : 1, sizeof(char[1024]));
+    if (!*out || !*out_paths) { free(*out); free(*out_paths); free(rs_buf);
+                                 *out=NULL; *out_paths=NULL; rs_buf=NULL; return -1; }
+    *count = n;
+    for (int i = 0; i < n; i++) {
+        LibEntry *s = &rs_buf[i].e;
+        RemoteLibEntry *r = &(*out)[i];
+        memset(r, 0, sizeof *r);
+        snprintf((*out_paths)[i], 1024, "%s", s->path);
+        r->kind = s->kind;
+        snprintf(r->title, sizeof r->title, "%.95s", s->title[0] ? s->title : s->rel);
+        snprintf(r->artist, sizeof r->artist, "%.95s", s->artist);
+        snprintf(r->rel, sizeof r->rel, "%.255s", s->rel);
+        if (s->kind == LIB_TRACK) {
+            int key = key_resolve(s->key, s->key_det);
+            r->bpm100 = s->state==1 && s->bpm>0 ? (uint32_t)lround(s->bpm*100) : 0;
+            r->key = (uint32_t)(key<0 ? -1 : key);
+            r->dur = s->duration>0 ? (uint32_t)s->duration : 0;
+            r->flags = (fav_is(s->path)?RL_FAV:0)|(s->stems?RL_STEMS:0)|
+                       (s->user_grid?RL_GRID:0)|(s->damaged>0?RL_DAMAGED:0)|
+                       ((uint32_t)(library_played(s->path)&0xfff)<<8);
+        } else {
+            r->key = 0xffffffffu;
+            if (!strcmp(s->path, VROOT_NEW)) r->flags = RL_NEW;
+        }
+    }
+    free(rs_buf); rs_buf = NULL;
+    return 0;
 }

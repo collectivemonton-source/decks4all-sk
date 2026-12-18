@@ -547,6 +547,9 @@ typedef struct { char title[96], artist[96], rel[256]; int kind; uint32_t bpm100
 enum { RL_FAV = 1, RL_STEMS = 2, RL_GRID = 4, RL_DAMAGED = 8, RL_NEW = 16 };
 extern Deck remote_decks[3];
 extern unsigned library_revision;
+int  library_scan_remote(const char *root, const char *cache, int rate,
+                         RemoteLibEntry **out, char (**out_paths)[1024], int *count);
+const char *library_played_path(int i);
 double remote_seconds(int side);
 int link_remote_total(void);
 int link_remote_tab(void);
@@ -558,14 +561,24 @@ void link_remote_library_request(int i, int deck);
 int  link_remote_library_request_deck(void);
 int  link_remote_library_take_request(void);
 void link_remote_command(int command, float argument);
+int  link_remote_library_request_client(void);
 enum { LINK_CMD_PLAY=1, LINK_CMD_CUE_DOWN, LINK_CMD_CUE_UP, LINK_CMD_JUMP,
        LINK_CMD_SYNC, LINK_CMD_RESET, LINK_CMD_PFL, LINK_CMD_MT, LINK_CMD_HPF, LINK_CMD_HOT,
        LINK_CMD_SCALE, LINK_CMD_TEMPO, LINK_CMD_QUANTIZE, LINK_CMD_LOOP,
        LINK_CMD_GRID_OPEN, LINK_CMD_GRID_BUTTON, LINK_CMD_GRID_CLOSE,
        LINK_CMD_GRID_SEEK, LINK_CMD_GRID_HOT_SET, LINK_CMD_GRID_HOT_DELETE,
        LINK_CMD_SEEK, LINK_CMD_TAB };
-void remote_grid_open(int row);
+void remote_grid_open(const char *path);
 void remote_grid_button(int encoded);
+/* per-client library for multiplayer host */
+void client_lib_navigate(int j, const char *path);
+void client_lib_tab(int j, int tab);
+void client_lib_clear_all(void);
+int  client_lib_count(int j);
+unsigned client_lib_revision(int j);
+const RemoteLibEntry *client_lib_entry(int j, int i);
+const char *client_lib_path(int j, int i);
+const char *od2_music_dir(void);
 float mapping_jog(int k);
 void link_sticks(int k, float *jog, float fx[2]);
 void imported_grid_save(const char *,const char *,double,double);
@@ -651,6 +664,7 @@ typedef struct {
     CueBank cues;
     int    cues_dirty;
     Uint32 hot_clear_until;          /* confirmation window for CLEAR ALL */
+    int    remote;                /* opened by a remote client -- hide on host display */
 } Editor;
 extern Editor g_ed;
 void   editor_open(const char *path, const char *cache_dir);
