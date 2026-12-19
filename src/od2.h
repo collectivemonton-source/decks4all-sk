@@ -23,9 +23,10 @@
 #include <SDL2/SDL.h>
 #include <stdint.h>
 #include <stdatomic.h>
+struct sockaddr_in;
 
 #ifndef OD2_VERSION
-#define OD2_VERSION "1.5.8"
+#define OD2_VERSION "1.6.0"
 #endif
 
 /* ---- fast math for the audio callback ----------------------------------
@@ -569,7 +570,14 @@ enum { LINK_CMD_PLAY=1, LINK_CMD_CUE_DOWN, LINK_CMD_CUE_UP, LINK_CMD_JUMP,
        LINK_CMD_GRID_SEEK, LINK_CMD_GRID_HOT_SET, LINK_CMD_GRID_HOT_DELETE,
        LINK_CMD_SEEK, LINK_CMD_TAB };
 void remote_grid_open(const char *path);
+int editor_local_preview_active(void);
 void remote_grid_button(int encoded);
+void remote_copy_start(int host);
+void remote_copy_stop(void);
+void remote_copy_set_cache(const char *cache);
+void remote_copy_request(const struct sockaddr_in *peer,int slot,int index,unsigned revision,int deck);
+int  remote_copy_take(char *path,size_t n,int *deck);
+const char *link_remote_copy_path(int slot,int index,unsigned revision);
 /* per-client library for multiplayer host */
 void client_lib_navigate(int j, const char *path);
 void client_lib_tab(int j, int tab);
@@ -780,6 +788,7 @@ typedef struct {
     int   settings;               /* settings page open (from the browser) */
     int   set_sel;
     int   set_scroll;             /* first visible settings row */
+    int   set_tab;                /* browser-style settings category tab */
     int   mixer_open, hot_open, bank, mix_sel;
     int   mixmode;                /* double deck: mixer mode (shoulders pick, sticks set) */
     int   mixmode_sel[2];         /* each deck's selected strip control, see mixmode_control() */
@@ -879,6 +888,7 @@ typedef struct {
     int bcols;                    /* browser columns, BC_* bits */
     int list_sort;                /* sort inside playlists / PREPARE / HISTORY: 0 list order, else SORT_* + 1 */
     int prep_autoremove;          /* a played track leaves PREPARE */
+    int client_cue_output;        /* library-sharing client sends the temporary cue to its selected physical output */
 } Settings;
 enum { BC_ARTIST = 1, BC_BPM = 2, BC_KEY = 4, BC_TIME = 8, BC_ALBUM = 16, BC_GENRE = 32, BC_LUFS = 64, BC_TAGS = 128, BC_FILE = 256 };
 #define BC_DEFAULT (BC_ARTIST | BC_BPM | BC_KEY | BC_TIME | BC_ALBUM | BC_GENRE | BC_TAGS)
@@ -1021,6 +1031,9 @@ enum { MIXC_HI, MIXC_MID, MIXC_LOW, MIXC_VOC, MIXC_DRM, MIXC_BAS, MIXC_INS, MIXC
 int         mixmode_count(int k);      /* deck k's controls: HI MID LOW (or its stems), then VOL */
 int         mixmode_control(int k, int i);   /* the i-th (clamped), MIXC_* */
 const char *settings_name(int i);
+const char *settings_tab_name(int tab);
+int         settings_tab_count(void);
+int         settings_tab_of(int setting);
 int         settings_visible_count(void);
 int         settings_row_at(int row);
 void        settings_value(int i, char *buf, size_t n);
@@ -1036,7 +1049,7 @@ void        gain_row_value(int i, char *buf, size_t n);
 void        gain_row_change(int i, int dir);
 void        gain_apply(void);
 /* audio routing submenu rows (settings.c) */
-#define NAUDIO 10
+#define NAUDIO 11
 int audio_row_count(void);
 int audio_row_height(void);
 const char *audio_row_name(int i);

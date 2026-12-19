@@ -5,6 +5,15 @@
 #include <winsock2.h>
 typedef SOCKET Socket;
 #define CLOSED INVALID_SOCKET
+#elif defined(__SWITCH__)
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+typedef int Socket;
+#define CLOSED (-1)
+#define closesocket close
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -57,6 +66,9 @@ int link_take_tab_request(void) {
 /* UI thread only. Repeat recent edges so fast cue taps survive a missed poll.
  * Jog and FX are sampled independently and expire if the controller goes away. */
 static uint32_t commands[EVENTS][2],command_sequence,received_command[2],sender[2],last_input_seq[2];
+static struct sockaddr_in addr;
+static int role;
+static unsigned folder;
 static int grid_owner=-1;
 typedef struct { Uint32 at; float jog,fx[2]; unsigned types; } Stick;
 /* Index by sender first so an idle controller cannot erase a live one. */
@@ -194,6 +206,9 @@ const RemoteLibEntry *link_remote_library_entry(int i) { return i >= 0 && i < g_
 void link_remote_library_request(int i, int deck) {
     if (i >= 0 && i < g_remote_lib_n) {
         queued=i | (deck ? 0x10000 : 0); queued_revision++;
+        if (remote_library_client() && link_connected() && g_remote_lib[i].kind==LIB_TRACK) {
+            remote_copy_request(&addr, role, i, folder, deck);
+        }
     }
 }
 static int request_client_slot = -1;
@@ -272,14 +287,13 @@ static void collect_art(unsigned source,unsigned serial) {
 static unsigned destination;
 static uint32_t id, peer, sequence, received, echo, arrival, generation, leader;
 static uint32_t version[PARAMS], cached[PARAMS];
-static struct sockaddr_in addr;
 static double next_send,last_seen,delay,first_seen;
 static atomic_int linked;
 static int previous_play,other_play,rate,external;
 static unsigned track_serial,peer_track,local_track;
 static Track *last_track;
 
-static int role,wireless,session,sharing;
+static int wireless,session,sharing;
 static uint32_t discovery_ip; /* IPv4 in network byte order, fixed until link_stop */
 static const int sharing_order[4]={3,0,1,2};
 static int three_instance(void) { return sharing==3 && g_set.wifi_topology>0; }
@@ -423,6 +437,14 @@ int link_decode_beat(const unsigned char *p,int n,int player,double *bpm) {
 }
 
 #include "link_cache.inc"
+
+const char *link_remote_copy_path(int slot,int index,unsigned revision) {
+    int j=three_instance() ? slot-1 : slot;
+    if (j<0 || j>1 || index<0 || index>=client_lib_count(j)) return NULL;
+    if (revision && revision!=client_lib_revision(j)) return NULL;
+    const RemoteLibEntry *e=client_lib_entry(j,index);
+    return e && e->kind==LIB_TRACK ? client_lib_path(j,index) : NULL;
+}
 
 static int SDLCALL network(void *unused) {
     (void)unused;
@@ -604,6 +626,7 @@ static void forget(void) {
     memset(sender,0,sizeof sender); grid_owner=-1;
 }
 void link_stop(void) {
+    remote_copy_stop();
     if (!link_active()) return;
     atomic_store(&quit,1);
     if (worker) SDL_WaitThread(worker,NULL);
@@ -678,9 +701,11 @@ static void start(uint32_t ip) {
     memset(host_in,0,sizeof host_in);
     client_mask=0;
     rate=g_eng.rate;
-    /* Audio over WiFi was removed. Link is control/library sync only; each
-     * instance always renders to its own locally selected output. */
+    /* Library sharing keeps the host authoritative for master audio. A client
+     * may request a temporary local copy for cue/editor preview. */
     wireless=0;
+    remote_copy_set_cache(g_lib.cache);
+    remote_copy_start(sharing==3 && !role);
 #ifdef _WIN32
     WSADATA data;
     if (WSAStartup(MAKEWORD(2,2),&data)) return;
@@ -947,7 +972,7 @@ void link_tick(double now) {
 }
 
 const char *link_name(int i) {
-    static const char *names[]={"Player","Session","Mixer sharing","Connection","Status","Audio routing","Beat master","Beat source","Audio gaps / drops"};
+    static const char *names[]={"Device role","Session ID","Library sharing","Network connection","Peer status","Audio ownership","Beat master","Beat source","Network drops"};
     return names[i];
 }
 void link_value(int i,char *b,size_t n) {
@@ -981,10 +1006,10 @@ void link_value(int i,char *b,size_t n) {
     }
     if (i==5) {
         if (g_set.sharing == 3) {
-            if (g_set.wifi_topology == 1) snprintf(b,n,"AUDIO FROM HOST");
-            else if (g_set.wifi_topology == 2) snprintf(b,n,"HOST AUDIO / DECK A FALLBACK");
-            else if (g_set.wifi_topology == 3) snprintf(b,n,"HOST AUDIO (DECK B)");
-            else snprintf(b,n,"AUDIO FROM DEVICE A");
+            if (g_set.wifi_topology == 1) snprintf(b,n,"HOST MASTER / CLIENT CUE COPIES");
+            else if (g_set.wifi_topology == 2) snprintf(b,n,"HOST MASTER / DECK A CUE");
+            else if (g_set.wifi_topology == 3) snprintf(b,n,"HOST MASTER / DECK B LOCAL CUE");
+            else snprintf(b,n,"DEVICE A MASTER / CLIENT CUE");
         }
         else snprintf(b,n,"LOCAL OUTPUTS");
     }
