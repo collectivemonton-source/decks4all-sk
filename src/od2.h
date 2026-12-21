@@ -1067,7 +1067,7 @@ void ui_draw(SDL_Renderer *r);
 void ui_toast(const char *fmt, ...);
 void ui_apply_look(void);                 /* g_set.skin / palette / wave */
 void ui_backdrop_lost(void);              /* SDL_RENDER_TARGETS_RESET: repaint the background */
-#define NSKINS 3
+#define NSKINS 4
 #define NWAVESETS 8
 extern const char *SKIN_NAMES[NSKINS];
 int  ui_palette_count(int skin);

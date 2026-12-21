@@ -82,7 +82,7 @@ typedef struct {
 } Skin;
 enum { STYLE_FLAT, STYLE_GLOSS, STYLE_BEVEL };
 #define C(r, g, b) { r, g, b, 255 }
-#define NPAL 17
+#define NPAL 19
 static const Skin PAL[NPAL] = {
     /* CLASSIC: the XDJ night look */
     { C(5,6,9), C(14,17,23), C(34,40,51), C(242,244,246), C(139,149,163), C(74,82,96),
@@ -167,17 +167,26 @@ static const Skin PAL[NPAL] = {
     { C(255,176,218), C(255,234,246), C(240,170,210), C(70,10,60), C(140,60,120), C(196,136,176),
       { C(226,40,150), C(140,80,230) }, C(200,0,120), C(0,140,180), C(120,60,220),
       C(255,120,0), C(214,150,0), C(220,30,90), C(20,150,100), C(210,30,120), C(255,204,234), C(0,140,170),
-      STYLE_GLOSS },
+      STYLE_GLOSS },    /* MONOLITH BG001: near-black violet, burned-orange deck A, ultraviolet deck B */
+    { C(6,4,10), C(16,12,24), C(52,40,72), C(244,240,250), C(160,150,180), C(84,74,104),
+      { C(255,96,24), C(170,90,255) }, C(255,60,20), C(180,80,255), C(255,236,220),
+      C(255,140,0), C(255,210,63), C(255,50,50), C(60,220,120), C(230,40,60), C(60,28,90), C(0,220,200) },
+    /* MONOLITH THERMAL: pure black, heat-map orange and yellow (LIVE_001 "burned thermal") */
+    { C(0,0,0), C(14,10,8), C(60,36,24), C(255,240,225), C(190,150,120), C(100,70,50),
+      { C(255,80,0), C(255,200,40) }, C(200,20,20), C(255,120,0), C(255,240,160),
+      C(255,140,0), C(255,220,80), C(255,40,40), C(80,220,120), C(230,40,40), C(70,30,14), C(0,200,255) },
 };
 static const char *PAL_NAMES[NPAL] = { "CLASSIC", "NEON", "DAYLIGHT", "CANDY", "RETRO", "BOOTH", "SAKURA", "SKY", "TEAL",
-                                       "PLUM", "SLATE", "NEON", "CANDY", "OCEAN", "MEADOW", "NEON NIGHT", "CANDY BUBBLE" };
+                                       "PLUM", "SLATE", "NEON", "CANDY", "OCEAN", "MEADOW", "NEON NIGHT", "CANDY BUBBLE",
+                                       "BG001", "THERMAL" };
 /* each skin's palettes, in Settings order (-1 ends a list) */
 static const int SKIN_PAL[NSKINS][8] = {
     { 0, 1, 2, 3, 4, 5, 6, -1 },          /* REGULAR: the flat ones */
     { 8, 9, 10, 11, 12, -1 },             /* DESKTOP 95 */
     { 7, 13, 14, 15, 16, -1 },            /* FRUTIGER AERO */
+    { 17, 18, -1 },                       /* MONOLITH */
 };
-const char *SKIN_NAMES[NSKINS] = { "REGULAR", "DESKTOP 95", "FRUTIGER AERO" };
+const char *SKIN_NAMES[NSKINS] = { "REGULAR", "DESKTOP 95", "FRUTIGER AERO", "MONOLITH" };
 /* waveform colour sets, chosen apart from the palette: always three
  * clearly different hues for low / mid / high. MATCH = the palette's own. */
 typedef struct { const char *name; Col low, mid, high; } WaveSet;
