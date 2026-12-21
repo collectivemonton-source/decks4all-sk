@@ -1035,4 +1035,20 @@ extern const char *BACKDROP_NAMES[NBACKDROPS];
 double now_seconds(void);
 void   od2_log(const char *fmt, ...);
 
+/* ---- MONOLITH visual engine (monolith.c, MONOLITH_V1) ------------------- */
+typedef struct {                  /* what the visual is doing now, 0..1, for the HUD */
+    float warp, sat, pixel, blur, poster, trails, stutter, mosh, split, tear, kick, xf;
+    int img, nimg, lead;
+} MonoMods;
+typedef struct {
+    int on;                       /* 1: the main screen is the visual (default), 0: classic deck view */
+    MonoMods mods;
+} MonoState;
+extern MonoState g_mono;
+void mono_init(const char *data_dir);
+void mono_update(float dt, double now);
+void mono_draw(SDL_Renderer *r, int x, int y, int w, int h);
+const char *mono_image_dir(void);
+int  mono_image_count(void);
+
 #endif

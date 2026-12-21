@@ -3774,6 +3774,8 @@ static void draw_double_deck(void) {
     if (g_hints_on) draw_pane_hints(yo + 34 + HDR_H + 4 + mix + 2, 0);
 }
 
+#include "monolith_ui.inc"
+
 void ui_draw(SDL_Renderer *r) {
     if (R != r) { R = r; }
     if (draw_splash()) return;
@@ -3788,6 +3790,8 @@ void ui_draw(SDL_Renderer *r) {
     int player = layout_single_deck() || g_set.dual==1;
     int height = player ? SCREEN_H - 5*player_unit() - 64 - guide_height() - (g_set.dual ? mix : 0) :
         (SCREEN_H - (HDR_H + 2) - 36 - 2 - 28 - 4 - 34 - (HDR_H + 4) - mix - (g_hints_on ? 46 : 0)) / 2;
+    int mono_main = g_mono.on && !screen_index && g_set.dual != 2 && !g_ui.settings && !g_ed.open && !g_ui.sets_open && !g_ui.browser;   /* MONOLITH_V1 */
+    if (mono_main) height = mono_strip_h();
     if (height != g_wave_h || (!layout_single_deck() && !g_wr[1].px)) {
         g_wave_h = height; textures_reset();
     }
@@ -3806,10 +3810,11 @@ void ui_draw(SDL_Renderer *r) {
     else if (!screen_index && g_set.dual!=2 && g_ed.open) { draw_editor(); }
     else if (!screen_index && g_set.dual!=2 && g_ui.sets_open) draw_sets();   /* SETS_V1 */
     else if (!screen_index && g_set.dual!=2 && g_ui.browser) { if (g_sk.open) draw_soulseek(); else draw_browser(); }
+    else if (mono_main) draw_monolith();                /* MONOLITH_V1 */
     else if (player) draw_player();
     else draw_double_deck();
     text_flush();                                   /* everything above lies over text */
-    if (g_ui.sel_mode && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* SELMODE_V1 indicator */
+    if (g_ui.sel_mode && !mono_main && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* SELMODE_V1 indicator */
         Col mc = mode_col(g_ui.sel_mode);
         col(mc);
         for (int k = 0; k < 4; k++) frame(k, k, SCREEN_W - 2 * k, SCREEN_H - 2 * k);   /* a coloured edge round the screen */

@@ -1,0 +1,390 @@
+/* MONOLITH visual engine (MONOLITH_V1)
+ *
+ * The "visual synthesizer" behind MONOLITH DJ: an image slideshow per deck,
+ * glitched by the music and by the DJ controls themselves. Nothing here needs
+ * a new control: every input is deck state the player already has.
+ *
+ *   EQ LOW  -> warp (rows bend)          EQ MID  -> saturation
+ *   EQ HIGH -> LED pixel size            kick    -> zoom pulse + RGB split
+ *   LPF     -> blur                      HPF     -> posterize / contrast
+ *   ECHO / REVERB -> trails              ROLL / loop -> stutter (frame hold)
+ *   GATE    -> datamosh blocks           CRUSH   -> big pixels
+ *   FLANGER -> swinging RGB split        NOISE   -> tear lines
+ *   crossfader + channel faders -> mix of deck A / deck B images
+ *   hot cue N -> jumps to image N        every 4 bars -> next image
+ *   stem mutes switch their modifier off (DRM kick, BAS warp, VOC split, INS colour)
+ *
+ * Software rendering at 384x216, scaled up with nearest filtering (the LED
+ * look) so it runs on the cheapest handheld as well as on the Ally.
+ * Images: <exe>/monolith/images, <data>/monolith/images, ./monolith/images
+ * (.jpg / .png). With none, a generated plasma stands in.
+ */
+#include "od2.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <dirent.h>
+#include <string.h>
+
+#define MW 384
+#define MH 216
+#define MAXIMG 64
+
+extern unsigned char *stbi_load_from_memory(const unsigned char *buf, int len, int *x, int *y, int *comp, int req);
+extern void stbi_image_free(void *p);
+
+typedef struct { uint32_t px[MW * MH]; } Img;
+
+static Img   *g_img[MAXIMG];
+static int    g_nimg;
+static uint32_t g_out[MW * MH], g_prev[MW * MH], g_hold[MW * MH], g_lay[2][MW * MH];
+static SDL_Texture *g_tex, *g_scan;
+static SDL_Renderer *g_r;
+static int    g_ready;
+static float  g_t;
+static int    g_idx[2] = { 0, 0 };
+static long   g_seg[2] = { -1, -1 };
+static int    g_jumps[2] = { -1, -1 };
+static double g_hold_beat = -1;
+static int    g_mv[(MW / 8) * (MH / 8)][2];
+static uint32_t g_rng = 0x12345678u;
+static char   g_dir[1024];
+MonoState g_mono;
+
+static uint32_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return g_rng; }
+static float frand(void) { return (rnd() & 0xffffff) / 16777216.0f; }
+static inline int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
+static inline float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
+#define R_(c) ((int)((c) >> 16 & 255))
+#define G_(c) ((int)((c) >> 8 & 255))
+#define B_(c) ((int)((c) & 255))
+#define RGB_(r, g, b) (0xff000000u | (uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b))
+
+/* ---- images ---------------------------------------------------------------- */
+static unsigned char *slurp(const char *p, int *n) {
+    FILE *f = fopen(p, "rb"); if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 32 * 1024 * 1024) { fclose(f); return NULL; }
+    unsigned char *b = malloc(sz);
+    if (b && fread(b, 1, sz, f) != (size_t)sz) { free(b); b = NULL; }
+    fclose(f); *n = (int)sz; return b;
+}
+static void load_one(const char *path) {
+    if (g_nimg >= MAXIMG) return;
+    int n = 0; unsigned char *f = slurp(path, &n); if (!f) return;
+    int w, h, c; unsigned char *p = stbi_load_from_memory(f, n, &w, &h, &c, 3); free(f);
+    if (!p) return;
+    Img *im = malloc(sizeof *im); if (!im) { stbi_image_free(p); return; }
+    /* cover fit, box-averaged */
+    float s = fmaxf((float)MW / w, (float)MH / h);
+    float ox = (w - MW / s) / 2, oy = (h - MH / s) / 2;
+    int step = (int)(1 / s); if (step < 1) step = 1;
+    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+        int sx = (int)(ox + x / s), sy = (int)(oy + y / s), r = 0, g = 0, b = 0, k = 0;
+        for (int j = 0; j < step; j += (step > 4 ? step / 4 : 1)) for (int i = 0; i < step; i += (step > 4 ? step / 4 : 1)) {
+            int xx = clampi(sx + i, 0, w - 1), yy = clampi(sy + j, 0, h - 1);
+            const unsigned char *q = p + (yy * w + xx) * 3; r += q[0]; g += q[1]; b += q[2]; k++;
+        }
+        im->px[y * MW + x] = RGB_(r / k, g / k, b / k);
+    }
+    stbi_image_free(p);
+    g_img[g_nimg++] = im;
+}
+static int cmpstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int load_dir(const char *dir) {
+    DIR *d = opendir(dir); if (!d) return 0;
+    char *names[256]; int n = 0; struct dirent *e;
+    while ((e = readdir(d)) && n < 256) {
+        const char *x = strrchr(e->d_name, '.'); if (!x) continue;
+        if (!SDL_strcasecmp(x, ".jpg") || !SDL_strcasecmp(x, ".jpeg") || !SDL_strcasecmp(x, ".png")) names[n++] = strdup(e->d_name);
+    }
+    closedir(d);
+    qsort(names, n, sizeof *names, cmpstr);
+    for (int i = 0; i < n; i++) { char p[2048]; snprintf(p, sizeof p, "%s/%s", dir, names[i]); load_one(p); free(names[i]); }
+    if (g_nimg) snprintf(g_dir, sizeof g_dir, "%s", dir);
+    return g_nimg;
+}
+static void plasma(void) {           /* fallback: a few generated plasma frames in the MONOLITH palette */
+    for (int k = 0; k < 4 && g_nimg < MAXIMG; k++) {
+        Img *im = malloc(sizeof *im); if (!im) return;
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+            float v = sinf(x * 0.031f + k) + sinf(y * 0.043f - k * 1.7f) + sinf((x + y) * 0.021f + k * 0.6f)
+                    + sinf(sqrtf((float)((x - 190) * (x - 190) + (y - 100) * (y - 100))) * 0.05f);
+            float a = (v + 4) / 8;
+            int r = (int)(255 * clampf(1.6f * a, 0, 1)), g = (int)(255 * clampf(1.4f * a - 0.6f, 0, 1) * 0.6f),
+                b = (int)(255 * clampf(1.2f - 1.8f * fabsf(a - 0.45f), 0, 1) * 0.8f);
+            im->px[y * MW + x] = RGB_(r, g, b);
+        }
+        g_img[g_nimg++] = im;
+    }
+    snprintf(g_dir, sizeof g_dir, "(plasma)");
+}
+void mono_init(const char *data_dir) {
+    if (g_ready) return;
+    g_ready = 1;
+    g_mono.on = getenv("OD2_MONO") ? atoi(getenv("OD2_MONO")) : 1;
+    char p[1200]; const char *base = SDL_GetBasePath();
+    if (base) { snprintf(p, sizeof p, "%smonolith/images", base); SDL_free((void *)base); if (load_dir(p)) goto done; }
+    if (data_dir && *data_dir) { snprintf(p, sizeof p, "%s/monolith/images", data_dir); if (load_dir(p)) goto done; }
+    if (load_dir("monolith/images")) goto done;
+    plasma();
+done:
+    g_idx[1] = g_nimg > 1 ? g_nimg / 2 : 0;
+    for (int i = 0; i < (MW / 8) * (MH / 8); i++) { g_mv[i][0] = (int)(rnd() % 9) - 4; g_mv[i][1] = (int)(rnd() % 5) - 2; }
+}
+const char *mono_image_dir(void) { return g_dir; }
+int mono_image_count(void) { return g_nimg; }
+
+/* ---- per-deck inputs -------------------------------------------------------- */
+typedef struct {
+    int live, playing;
+    double beat;                     /* beats since the grid's first beat */
+    float low, mid, high, kick;      /* band levels now, 0..1 */
+    float w;                         /* weight in the mix */
+} DeckIn;
+
+static float band_at(const Track *t, double sec, int band) {
+    if (!t || !t->wave) return 0;
+    int cols = atomic_load(&((Track *)t)->wave_cols);
+    int c = (int)(sec * WAVE_CPS);
+    if (c < 0 || c >= cols) return 0;
+    float g = t->wave_gain > 0 ? t->wave_gain : 1;
+    return clampf(t->wave[c * NBANDS + band] * g / 255.0f, 0, 1);
+}
+
+static void read_deck(int k, double now, DeckIn *o) {
+    const Deck *d = &g_eng.deck[k];
+    memset(o, 0, sizeof *o);
+    const Track *t = d->track;
+    if (!t) return;
+    o->live = 1; o->playing = d->playing;
+    double sec = deck_display_pos(k, now) / t->rate;
+    double bpm = t->bpm > 40 ? t->bpm : 120;
+    o->beat = (sec - t->first_beat) * bpm / 60.0;
+    o->low = band_at(t, sec, BAND_LOW); o->mid = band_at(t, sec, BAND_MID); o->high = band_at(t, sec, BAND_HIGH);
+    /* kick: low band against its recent average */
+    float avg = 0; for (int i = 1; i <= 30; i++) avg += band_at(t, sec - i / WAVE_CPS, BAND_LOW); avg /= 30;
+    o->kick = clampf((o->low - avg * 0.92f) * 4.0f, 0, 1);
+    if (!d->playing) o->kick = 0;
+    if (t->stem && d->stem_mute[STEM_DRM]) o->kick = 0;
+}
+
+/* ---- one deck's layer ------------------------------------------------------- */
+static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
+    const Deck *d = &g_eng.deck[k];
+    uint32_t *dst = g_lay[k];
+    if (!g_nimg) return;
+    /* image choice: hot cue jumps, otherwise every 4 bars */
+    int j = atomic_load(&((Deck *)d)->jumps);
+    if (g_jumps[k] < 0) g_jumps[k] = j;
+    if (j != g_jumps[k]) { g_jumps[k] = j; if (d->last_hot >= 0 && d->last_hot < 8) g_idx[k] = (d->last_hot * 3 + k * (g_nimg / 2)) % g_nimg; }
+    long seg = in->playing ? (long)floor(in->beat / 16.0) : g_seg[k];
+    if (seg != g_seg[k]) { if (g_seg[k] >= 0) g_idx[k] = (g_idx[k] + 1) % g_nimg; g_seg[k] = seg; }
+    const uint32_t *src = g_img[g_idx[k] % g_nimg]->px;
+
+    int bass_on = !(d->track && d->track->stem && d->stem_mute[STEM_BAS]);
+    float eqlow = d->eq_kill[2] ? 0 : d->eq[2], eqmid = d->eq_kill[1] ? 0 : d->eq[1], eqhi = d->eq_kill[0] ? 0 : d->eq[0];
+    float warp = bass_on ? (fabsf(eqlow - 0.5f) * 2 * 18 + in->low * 5 * in->playing) : 0;
+    float zoom = 1.0f - in->kick * 0.05f;
+    int px = eqhi > 0.55f ? 1 + (int)((eqhi - 0.5f) * 2 * 7) : 1;
+    float sat = eqmid * 2;
+    if (d->track && d->track->stem && d->stem_mute[STEM_INS]) sat *= 0.2f;
+    float drift = g_t * 0.6f + k * 1.3f;
+    if (warp > m->warp) m->warp = warp;
+    if (px > m->pixel) m->pixel = (float)px;
+    if (fabsf(sat - 1) > fabsf(m->sat - 1) || m->sat == 0) m->sat = sat;
+    for (int y = 0; y < MH; y++) {
+        int yy = (y / px) * px;
+        float off = warp * sinf(yy * 0.045f + drift * 3.1f) + warp * 0.4f * sinf(yy * 0.13f - drift * 5.0f);
+        for (int x = 0; x < MW; x++) {
+            int xx = (x / px) * px;
+            float sx = (xx - MW / 2) * zoom + MW / 2 + off, sy = (yy - MH / 2) * zoom + MH / 2;
+            int ix = ((int)sx % MW + MW) % MW, iy = clampi((int)sy, 0, MH - 1);
+            uint32_t c = src[iy * MW + ix];
+            if (sat != 1.0f) {
+                int r = R_(c), g = G_(c), b = B_(c), l = (r * 77 + g * 150 + b * 29) >> 8;
+                r = clampi((int)(l + (r - l) * sat), 0, 255); g = clampi((int)(l + (g - l) * sat), 0, 255); b = clampi((int)(l + (b - l) * sat), 0, 255);
+                c = RGB_(r, g, b);
+            }
+            dst[y * MW + x] = c;
+        }
+    }
+}
+
+/* ---- the frame -------------------------------------------------------------- */
+static void blur(uint32_t *p, int rad) {
+    static uint32_t tmp[MW * MH];
+    for (int y = 0; y < MH; y++) {
+        int sr = 0, sg = 0, sb = 0, n = 0;
+        for (int x = -rad; x < MW + rad; x++) {
+            if (x + rad < MW) { uint32_t c = p[y * MW + x + rad]; sr += R_(c); sg += G_(c); sb += B_(c); n++; }
+            if (x - rad - 1 >= 0) { uint32_t c = p[y * MW + x - rad - 1]; sr -= R_(c); sg -= G_(c); sb -= B_(c); n--; }
+            if (x >= 0 && x < MW && n) tmp[y * MW + x] = RGB_(sr / n, sg / n, sb / n);
+        }
+    }
+    for (int x = 0; x < MW; x++) {
+        int sr = 0, sg = 0, sb = 0, n = 0;
+        for (int y = -rad; y < MH + rad; y++) {
+            if (y + rad < MH) { uint32_t c = tmp[(y + rad) * MW + x]; sr += R_(c); sg += G_(c); sb += B_(c); n++; }
+            if (y - rad - 1 >= 0) { uint32_t c = tmp[(y - rad - 1) * MW + x]; sr -= R_(c); sg -= G_(c); sb -= B_(c); n--; }
+            if (y >= 0 && y < MH && n) p[y * MW + x] = RGB_(sr / n, sg / n, sb / n);
+        }
+    }
+}
+
+void mono_update(float dt, double now) {
+    if (!g_ready) mono_init(NULL);
+    g_t += dt;
+    MonoMods m; memset(&m, 0, sizeof m);
+    DeckIn in[2];
+    for (int k = 0; k < 2; k++) read_deck(k, now, &in[k]);
+    /* mix weights: crossfader x channel fader, only decks with a track */
+    float xf = g_eng.xfade;
+    in[0].w = in[0].live ? g_eng.deck[0].volume * fminf(1, 2 * (1 - xf)) : 0;
+    in[1].w = in[1].live ? g_eng.deck[1].volume * fminf(1, 2 * xf) : 0;
+    if (!in[0].live && !in[1].live) in[0].w = 1;            /* idle: deck A's slideshow */
+    if (in[0].w + in[1].w < 0.05f) in[0].w = 0.05f;
+    m.xf = xf;
+    for (int k = 0; k < 2; k++) if (in[k].w > 0.001f) deck_layer(k, &in[k], dt, &m);
+    float ws = in[0].w + in[1].w, wa = in[0].w / ws, wb = in[1].w / ws;
+    for (int i = 0; i < MW * MH; i++) {
+        uint32_t a = in[0].w > 0.001f ? g_lay[0][i] : 0, b = in[1].w > 0.001f ? g_lay[1][i] : 0;
+        g_out[i] = RGB_((int)(R_(a) * wa + R_(b) * wb), (int)(G_(a) * wa + G_(b) * wb), (int)(B_(a) * wa + B_(b) * wb));
+    }
+    /* stick FX of both decks, weighted by how much each deck is heard */
+    float fx[NFX] = { 0 };
+    float kick = 0, voc = 0, beat_ph = 0; double beat = 0; int lead = in[1].w > in[0].w;
+    for (int k = 0; k < 2; k++) {
+        const Deck *d = &g_eng.deck[k];
+        float w = fminf(1, in[k].w * 1.5f);
+        for (int s = 0; s < 2; s++) { int ty = g_eng.fx_type[k][s]; if (ty > 0 && ty < NFX) fx[ty] = fmaxf(fx[ty], d->fx_amt[s] * w); }
+        if (d->hpf_lock) fx[FX_HPF] = fmaxf(fx[FX_HPF], 0.5f * w);
+        kick = fmaxf(kick, in[k].kick * w);
+        int voc_on = !(d->track && d->track->stem && d->stem_mute[STEM_VOC]);
+        if (voc_on) voc = fmaxf(voc, in[k].mid * w * in[k].playing);
+    }
+    beat = in[lead].beat; beat_ph = (float)(beat - floor(beat));
+    m.kick = kick;
+    /* loop / roll -> stutter: hold a frame, re-grab it on each loop pass */
+    const Deck *ld = &g_eng.deck[lead];
+    float stut = fx[FX_ROLL];
+    if (ld->loop_on && ld->track) stut = fmaxf(stut, 0.8f);
+    if (stut > 0.05f) {
+        double len = ld->loop_on && ld->track && ld->track->bpm > 0 ? (ld->loop_end - ld->loop_start) / ld->track->rate * ld->track->bpm / 60.0 : 0.5;
+        if (len <= 0) len = 1;
+        double slot = floor(beat / len);
+        if (slot != g_hold_beat) { g_hold_beat = slot; memcpy(g_hold, g_out, sizeof g_hold); }
+        double ph = beat / len - slot;
+        if (ph < 0.75) memcpy(g_out, g_hold, sizeof g_out);
+        m.stutter = stut;
+    } else g_hold_beat = -1;
+    /* LPF -> blur */
+    if (fx[FX_LPF] > 0.05f) { blur(g_out, 1 + (int)(fx[FX_LPF] * 7)); m.blur = fx[FX_LPF]; }
+    /* REVERB -> soft glow */
+    if (fx[FX_REVERB] > 0.05f) {
+        static uint32_t gl[MW * MH]; memcpy(gl, g_out, sizeof gl); blur(gl, 6);
+        float a = fx[FX_REVERB] * 0.8f;
+        for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], g = gl[i];
+            g_out[i] = RGB_(clampi((int)(R_(c) + R_(g) * a), 0, 255), clampi((int)(G_(c) + G_(g) * a), 0, 255), clampi((int)(B_(c) + B_(g) * a), 0, 255)); }
+        m.trails = fmaxf(m.trails, fx[FX_REVERB] * 0.5f);
+    }
+    /* HPF -> posterize + contrast */
+    if (fx[FX_HPF] > 0.05f) {
+        int lv = 2 + (int)((1 - fx[FX_HPF]) * 6), q = 255 / lv;
+        for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i];
+            g_out[i] = RGB_(R_(c) / q * q, G_(c) / q * q, B_(c) / q * q); }
+        m.poster = fx[FX_HPF];
+    }
+    /* CRUSH -> big pixels */
+    if (fx[FX_CRUSH] > 0.05f) {
+        int b = 2 + (int)(fx[FX_CRUSH] * 14);
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) g_out[y * MW + x] = g_out[(y / b * b) * MW + x / b * b];
+        m.pixel = fmaxf(m.pixel, (float)b);
+    }
+    /* GATE -> datamosh: blocks keep sliding from the previous frame */
+    float mosh = fx[FX_GATE];
+    if (mosh > 0.05f) {
+        int bw = MW / 8, bh = MH / 8;
+        for (int by = 0; by < bh; by++) for (int bx = 0; bx < bw; bx++) {
+            int i = by * bw + bx;
+            if (frand() < 0.02f) { g_mv[i][0] = (int)(rnd() % 9) - 4; g_mv[i][1] = (int)(rnd() % 5) - 2; }
+            float p = mosh * (0.55f + 0.45f * (beat_ph < 0.5f)) * (0.6f + kick);
+            if (frand() > p) continue;
+            for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) {
+                int X = bx * 8 + x, Y = by * 8 + y;
+                int sx = clampi(X - g_mv[i][0], 0, MW - 1), sy = clampi(Y - g_mv[i][1], 0, MH - 1);
+                g_out[Y * MW + X] = g_prev[sy * MW + sx];
+            }
+        }
+        m.mosh = mosh;
+    }
+    /* ECHO -> trails (feedback) */
+    float tr = fx[FX_ECHO] * 0.85f;
+    if (tr > 0.04f) {
+        for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], p = g_prev[i];
+            g_out[i] = RGB_(fmaxf(R_(c), R_(p) * tr), fmaxf(G_(c), G_(p) * tr), fmaxf(B_(c), B_(p) * tr)); }
+        m.trails = fmaxf(m.trails, fx[FX_ECHO]);
+    }
+    /* kick + voice + FLANGER -> RGB split */
+    float split = kick * 6 + voc * 2 + fx[FX_FLANGER] * 10 * (0.5f + 0.5f * sinf(g_t * 4));
+    if (split > 0.6f) {
+        static uint32_t tmp[MW * MH]; memcpy(tmp, g_out, sizeof tmp); int s = (int)split;
+        for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+            uint32_t c = tmp[y * MW + x], l = tmp[y * MW + clampi(x - s, 0, MW - 1)], r = tmp[y * MW + clampi(x + s, 0, MW - 1)];
+            g_out[y * MW + x] = RGB_(R_(l), G_(c), B_(r));
+        }
+        m.split = split;
+    }
+    /* NOISE -> tear lines */
+    if (fx[FX_NOISE] > 0.05f) {
+        int n = (int)(fx[FX_NOISE] * 18);
+        for (int k = 0; k < n; k++) {
+            int y0 = rnd() % MH, h = 1 + rnd() % 6, off = (int)(rnd() % 60) - 30;
+            for (int y = y0; y < y0 + h && y < MH; y++) {
+                static uint32_t row[MW]; memcpy(row, g_out + y * MW, sizeof row);
+                for (int x = 0; x < MW; x++) g_out[y * MW + x] = row[((x + off) % MW + MW) % MW];
+            }
+        }
+        m.tear = fx[FX_NOISE];
+    }
+    /* kick flash */
+    if (kick > 0.3f) {
+        int a = (int)((kick - 0.3f) * 60);
+        for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i];
+            g_out[i] = RGB_(clampi(R_(c) + a, 0, 255), clampi(G_(c) + a / 2, 0, 255), clampi(B_(c) + a / 3, 0, 255)); }
+    }
+    memcpy(g_prev, g_out, sizeof g_prev);
+    m.warp = fminf(1, m.warp / 20); m.pixel = fminf(1, (m.pixel - 1) / 15); m.sat = fminf(1, fabsf(m.sat - 1));
+    m.split = fminf(1, m.split / 12);
+    m.img = g_idx[lead] + 1; m.nimg = g_nimg; m.lead = lead;
+    g_mono.mods = m;
+}
+
+/* Draw the frame to the renderer at (x, y, w, h); scanlines on top. */
+void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
+    if (r != g_r) { if (g_tex) SDL_DestroyTexture(g_tex); if (g_scan) SDL_DestroyTexture(g_scan); g_tex = g_scan = NULL; g_r = r; }
+    if (!g_tex) {
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+        g_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MW, MH);
+        /* LED mask: every image pixel gets a dark bottom row and right column (4x4 cells) */
+        g_scan = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, MW * 4, MH * 4);
+        if (g_scan) {
+            uint32_t *s = malloc(MW * 4 * MH * 4 * 4);
+            if (s) {
+                for (int yy = 0; yy < MH * 4; yy++) for (int xx = 0; xx < MW * 4; xx++)
+                    s[yy * MW * 4 + xx] = (yy % 4 == 3 || xx % 4 == 3) ? 0x50000000u : 0x00000000u;
+                SDL_UpdateTexture(g_scan, NULL, s, MW * 4 * 4); free(s);
+            }
+            SDL_SetTextureBlendMode(g_scan, SDL_BLENDMODE_BLEND);
+        }
+    }
+    if (!g_tex) return;
+    SDL_UpdateTexture(g_tex, NULL, g_out, MW * 4);
+    /* cover the target keeping 16:9 */
+    float s = fmaxf((float)w / MW, (float)h / MH);
+    SDL_Rect dst = { x + (int)((w - MW * s) / 2), y + (int)((h - MH * s) / 2), (int)(MW * s), (int)(MH * s) };
+    SDL_Rect clip = { x, y, w, h }; SDL_RenderSetClipRect(r, &clip);
+    SDL_RenderCopy(r, g_tex, NULL, &dst);
+    if (g_scan && s >= 2.5f) SDL_RenderCopy(r, g_scan, NULL, &dst);
+    SDL_RenderSetClipRect(r, NULL);
+}

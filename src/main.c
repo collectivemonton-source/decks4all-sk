@@ -1380,6 +1380,7 @@ static void release(int b) {
             g_ui.sel_mode = (g_ui.sel_mode + 1) % 4;
             ui_toast("MODE: %s%s", mapping_mode_name(g_ui.sel_mode), g_ui.sel_mode ? "   (hold SELECT: back to NORMAL)" : "");
         } else if (g_ui.sel_mode) { g_ui.sel_mode = 0; ui_toast("MODE: NORMAL"); }
+        else { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW   (hold SELECT: back to MONOLITH)"); }   /* MONOLITH_V1 */
     }
     mapping_pad_release(b);
 }
@@ -1857,6 +1858,7 @@ static void run_cmd(const char *c) {
                                   g_eng.deck[1].playing, g_eng.deck[1].keylock, g_eng.deck[1].sync, g_eng.xfade, g_ui.zoom, g_eng.quantize, g_ui.browser, g_eng.pfl[0]);
     else if (IS("range")) { g_set.range_pct = (int)v; for (int k = 0; k < 2; k++) g_eng.deck[k].range = v / 100.0; }
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
+    else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
     else if (IS("look")) { g_set.skin = (int)v; ui_apply_look(); }
     else if (IS("pal")) { g_set.palette = (int)v; ui_apply_look(); }
     else if (IS("wave")) { g_set.wave = (int)v; ui_apply_look(); }
@@ -1961,7 +1963,7 @@ static int run_test(void) {
     { int w = 720, h = 720; env_res(&w, &h); screen_pick(w, h); }
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), 512, 1);
-    load_settings();
+    load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
     if (envi("OD2_TEST_DESKTOP", 0)) {
         int w = 1280, h = 800;
         env_res(&w, &h);
@@ -2185,7 +2187,7 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     g_set.single=1;
 #endif
-    load_settings();
+    load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
     mapping_load(g_data);
     sets_init(g_data);                              /* SETS_V1 */
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
