@@ -41,8 +41,8 @@ void fx_init(FxSlot *s, int rate) {
 /* cutoff for the two filter effects; shared with the UI label */
 float fx_filter_hz(int type, float a) {
     if (a < 0) a = 0; if (a > 1) a = 1;
-    return type == FX_HPF ? 20.f * powf(800.f, a)          /* 20 Hz .. 16 kHz */
-                          : 18000.f * powf(1.f / 900.f, a);  /* 18 kHz .. 20 Hz */
+    return type == FX_HPF ? 20.f * fast_powf(9.64386f, a)          /* 20 Hz .. 16 kHz */
+                          : 18000.f * fast_powf(-9.81378f, a);    /* 18 kHz .. 20 Hz */
 }
 
 static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -86,9 +86,9 @@ static void run_filter(FxSlot *s, int hp, float *buf, int n, int rate) {
     float wet = clampf((a - 0.02f) / 0.10f, 0, 1);
     float cut = fx_filter_hz(hp ? FX_HPF : FX_LPF, a);
     if (s->f_cut <= 0) s->f_cut = cut;
-    s->f_cut = expf(logf(s->f_cut) + (logf(cut) - logf(s->f_cut)) * 0.3f);   /* glide */
+    s->f_cut += (cut - s->f_cut) * 0.3f;
     float fc = s->f_cut, nyq = rate * 0.45f; if (fc > nyq) fc = nyq;
-    float g = tanf((float)M_PI * fc / rate);
+    float g = fast_tanpif(fc / rate);
     /* two stages: Q 0.54 and Q 1.5 -- Butterworth-ish with a little bite */
     const float K[2] = { 1.85f, 0.66f };
     float A1[2], A2[2], A3[2];
@@ -268,7 +268,7 @@ static void run_gate(FxSlot *s, float *buf, int n, double bpm, double phase0, in
 static void run_crush(FxSlot *s, float *buf, int n) {
     float a = s->amt;
     float wet = clampf(a * 8, 0, 1);
-    float q = powf(2.f, 15.f - 12.f * a), iq = 1.f / q;
+    float q = fast_exp2f(15.f - 12.f * a), iq = 1.f / q;
     float hold = 1.f + 22.f * a * a;
     for (int i = 0; i < n; i++) {
         s->c_ph += 1.f;
@@ -288,7 +288,7 @@ static void run_flanger(FxSlot *s, float *buf, int n, double bpm, int rate) {
     double b = bpm > 0 ? bpm : 120.0;
     double inc = (b / 60.0) / 8.0 / rate;              /* one sweep per 8 beats */
     float mix = clampf(a * 2, 0, 1) * 0.5f, fb = 0.25f + 0.5f * a;
-    float l0 = sinf((float)(2 * M_PI * s->lfo)), l1 = sinf((float)(2 * M_PI * (s->lfo + inc * n)));
+    float l0 = fast_sin_full((float)s->lfo), l1 = fast_sin_full((float)(s->lfo + inc * n));
     for (int i = 0; i < n; i++) {
         float lf = l0 + (l1 - l0) * i / n;
         float dms = 0.6f + (2.0f + 3.0f * a) * (0.5f + 0.5f * lf);
@@ -308,8 +308,8 @@ static void run_flanger(FxSlot *s, float *buf, int n, double bpm, int rate) {
 /* ---- noise: a filtered white-noise sweep laid over the track ---------------- */
 static void run_noise(FxSlot *s, float *buf, int n, int rate) {
     float a = s->amt;
-    float fc = 400.f * powf(30.f, a), nyq = rate * 0.45f; if (fc > nyq) fc = nyq;
-    float g = tanf((float)M_PI * fc / rate), k = 1.2f;
+    float fc = 400.f * fast_powf(4.90689f, a), nyq = rate * 0.45f; if (fc > nyq) fc = nyq;
+    float g = fast_tanpif(fc / rate), k = 1.2f;
     float a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
     float lvl = 0.22f * a;
     for (int i = 0; i < n; i++) {
@@ -325,6 +325,10 @@ static void run_noise(FxSlot *s, float *buf, int n, int rate) {
 
 /* ---- dispatcher ----------------------------------------------------------- */
 void fx_process(FxSlot *s, int type, float target, float *buf, int n, double bpm, double phase0, int rate) {
+    /* Restoring the host selection after a remote gesture must let the
+     * delay decay. A new gesture can still take over immediately. */
+    if (target==0 && s->tail>0 && (s->type==FX_ECHO || s->type==FX_REVERB))
+        type=s->type;
     if (type != s->type) reset_state(s, type);
     if (s->clear_pos >= 0 && type == FX_ECHO && s->amt <= 0 && target <= 0 && s->tail <= 0) { sweep_clear(s); return; }
     if (type == FX_OFF) return;

@@ -1,4 +1,4 @@
-# decks4all 1.2 -- a two-deck DJ player (C11 + SDL2)
+# decks4all 1.5 -- a DJ player (C11 + SDL2)
 # Made for 720x720 Linux handhelds (PortMaster); also runs on Linux, Windows
 # and macOS desktops. See BUILDING.md for the long version.
 #
@@ -7,25 +7,30 @@
 #   make drawcount  host build that logs draw calls and overdraw per frame (test/drawcount.h)
 #
 #   make aarch64    handheld binary   build/decks4all.aarch64        (aarch64-linux-gnu-gcc, SDL2 in cross/)
-#   make port       PortMaster zip    dist/decks4all-1.2-PortMaster.zip
-#   make linux      Linux x86_64      dist/decks4all-1.2-Linux-x86_64.tar.gz
+#   make port       PortMaster zip    dist/decks4all-1.43-PortMaster.zip
+#   make linux      Linux x86_64      dist/decks4all-1.43-Linux-x86_64.tar.gz
 #                   (built with `zig cc` against glibc 2.27 when zig is available, else gcc)
-#   make windows    Windows x64       dist/decks4all-1.2-Windows.zip
+#   make windows    Windows x64       dist/decks4all-1.43-Windows.zip
 #                   (x86_64-w64-mingw32-gcc; run `make fetch-sdl-windows` once first)
-#   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.2-macOS-<arch>.zip
-#   make source     source archives   dist/decks4all-1.2-source.zip / .tar.gz, and the Mac build kit
-#                                     dist/decks4all-1.2-macOS.zip (source + "Build on Mac.command")
-#   make dist       port + linux + windows + source
-#   make clean
+#   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.43-macOS-<arch>.zip
+#   make source     source archives   dist/decks4all-1.43-source.zip / .tar.gz, and the Mac build kit
+#                                     dist/decks4all-1.43-macOS.zip (source + "Build on Mac.command")
+#   make dist       port + linux + windows + source + switch
+#   make switch     Nintendo Switch homebrew .NRO (Docker + devkitPro)
 
-VERSION = 1.2
+VERSION = 1.6.1
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
-      src/stems.c
-HDR = src/od2.h src/plat.h
+      src/stems.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c \
+      src/m4a.c $(wildcard third_party/faad2/libfaad/*.c) \
+      third_party/alac/alac_dec.c third_party/alac/ag_dec.c third_party/alac/dp_dec.c \
+      third_party/alac/matrix_dec.c third_party/alac/ALACBitUtilities.c \
+      src/cuering.c src/remote_copy.c
+HDR = src/link_cache.inc third_party/stb_image.h src/od2.h src/plat.h src/m4a.h src/cuering.h third_party/minimp4.h $(wildcard third_party/faad2/libfaad/*.h) $(wildcard third_party/alac/*.h) third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
 
-CFLAGS  ?= -O2
+CFLAGS  ?= -O3
 CFLAGS  += -fno-math-errno -std=gnu11 -Wall -Wno-misleading-indentation -Wno-unused-function
+ARM_CFLAGS ?= $(CFLAGS) -O3 -fomit-frame-pointer
 CC      ?= gcc
 CC_ARM  ?= aarch64-linux-gnu-gcc
 STRIP_ARM ?= aarch64-linux-gnu-strip
@@ -49,7 +54,7 @@ endif
 MUSIC   ?= $(HOME)/Music
 NAME    = decks4all-$(VERSION)
 
-.PHONY: host drawcount aarch64 port linux windows macos source dist test clean fetch-sdl-windows print-src sd
+.PHONY: host drawcount aarch64 port linux windows macos source switch dist test clean fetch-sdl-windows print-src sd
 
 print-src:                     # used by platform/macos/build_macos.sh
 	@echo $(SRC)
@@ -61,6 +66,7 @@ UNAME := $(shell uname -s)
 ifeq ($(UNAME),Darwin)
 HOST_FLAGS = -I$$(sdl2-config --prefix)/include -framework CoreMIDI -framework CoreFoundation
 endif
+HDR += src/link_bonjour.inc
 host: build/decks4all.host
 build/decks4all.host: $(SRC) $(HDR)
 	mkdir -p build
@@ -91,11 +97,11 @@ build/decks4all.aarch64: $(SRC) $(HDR)
 	mkdir -p build
 	ln -sf libSDL2-2.0.so.0 $(ARM_LIB)/libSDL2.so
 ifneq ($(HAVE_GCC_ARM),)
-	$(CC_ARM) $(CFLAGS) -mcpu=cortex-a35 -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
+	$(CC_ARM) $(ARM_CFLAGS) -mcpu=cortex-a35 -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
 	  -o $@ $(SRC) -L$(ARM_LIB) -lSDL2 -lm -lpthread -Wl,--as-needed
 	$(STRIP_ARM) $@
 else
-	$(ZIG) cc -target aarch64-linux-gnu.2.29 -mcpu=cortex_a35 $(CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
+	$(ZIG) cc -target aarch64-linux-gnu.2.29 -mcpu=cortex_a35 $(ARM_CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
 	  -o $@ $(SRC) -L$(ARM_LIB) -lSDL2 -lm -lpthread -Wl,--as-needed -s
 endif
 
@@ -110,6 +116,7 @@ sd: build/decks4all.aarch64
 port: build/decks4all.aarch64
 	rm -rf build/port && mkdir -p build/port dist
 	cp -r port/. build/port/
+	cp LICENSE THIRD_PARTY.md assets/decks4all-splash.png build/port/decks4all/
 	cp build/decks4all.aarch64 build/port/decks4all/
 	chmod 755 "build/port/decks4all.sh" build/port/decks4all/decks4all.aarch64
 	cd build/port && rm -f ../../dist/$(NAME)-PortMaster.zip && zip -qrX ../../dist/$(NAME)-PortMaster.zip "decks4all.sh" decks4all
@@ -127,19 +134,19 @@ build/linux/decks4all.x86_64: $(SRC) $(HDR)
 	  else sh platform/linux/sdl-link-stub.sh "$(ZIG)" build/linux/sdl/libSDL2-2.0.so.0 $(CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT -- $(SRC) || exit 1; fi && \
 	  ln -sf libSDL2-2.0.so.0 build/linux/sdl/libSDL2.so && \
 	  echo "zig cc (glibc 2.27)" && \
-	  $(ZIG) cc -target x86_64-linux-gnu.2.27 $(CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
+	  $(ZIG) cc -target x86_64-linux-gnu.2.27 -s $(CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
 	    -o $@ $(SRC) -Lbuild/linux/sdl -lSDL2 -lm -lpthread; \
 	else \
 	  echo "zig not found: gcc build, needs this machine's glibc or newer"; \
 	  $(CC) $(CFLAGS) -o $@ $(SRC) $$(sdl2-config --cflags --libs) -lm -lpthread; \
 	fi
-	strip $@
+	if [ "$(UNAME)" != Darwin ]; then strip $@; fi
 
 linux: build/linux/decks4all.x86_64
 	rm -rf build/linux/pkg && mkdir -p "build/linux/pkg/decks4all" dist
 	cp build/linux/decks4all.x86_64 "build/linux/pkg/decks4all/decks4all"
 	cp platform/linux/decks4all.sh platform/linux/install-desktop-entry.sh platform/linux/README-Linux.txt \
-	   platform/icons/decks4all.png port/decks4all/CONTROLS.md THIRD_PARTY.md "build/linux/pkg/decks4all/"
+	   platform/icons/decks4all.png port/decks4all/CONTROLS.md LICENSE THIRD_PARTY.md assets/decks4all-splash.png "build/linux/pkg/decks4all/"
 	cp port/decks4all/LICENSE.font-barlow.txt cross/LICENSE-SDL2.txt "build/linux/pkg/decks4all/"
 	chmod 755 "build/linux/pkg/decks4all/decks4all" "build/linux/pkg/decks4all/"*.sh
 	cd build/linux/pkg && tar --owner=0 --group=0 -czf ../../../dist/$(NAME)-Linux-x86_64.tar.gz decks4all
@@ -157,13 +164,13 @@ build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/wi
 	$(CC_WIN) $(CFLAGS) -I$(WIN_SDL)/include -I$(WIN_SDL)/include/SDL2 -o $@ $(SRC) build/win/decks4all-res.o \
 	  -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -Wl,-Bstatic -lSDL2 -Wl,-Bdynamic -mwindows -lm \
 	  -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lshell32 \
-	  -lsetupapi -lversion -luuid -static-libgcc
+	  -lsetupapi -lversion -luuid -lws2_32 -static-libgcc
 	$(STRIP_WIN) $@
 
 windows: build/win/decks4all.exe
 	rm -rf build/win/pkg && mkdir -p "build/win/pkg/decks4all" dist
 	cp build/win/decks4all.exe "build/win/pkg/decks4all/decks4all.exe"
-	cp platform/windows/README-Windows.txt port/decks4all/CONTROLS.md THIRD_PARTY.md \
+	cp platform/windows/README-Windows.txt port/decks4all/CONTROLS.md LICENSE THIRD_PARTY.md assets/decks4all-splash.png \
 	   port/decks4all/LICENSE.font-barlow.txt cross/LICENSE-SDL2.txt "build/win/pkg/decks4all/"
 	cd build/win/pkg && rm -f ../../../dist/$(NAME)-Windows.zip && zip -qrX ../../../dist/$(NAME)-Windows.zip "decks4all"
 	@echo "dist/$(NAME)-Windows.zip"
@@ -172,18 +179,50 @@ windows: build/win/decks4all.exe
 macos:
 	bash ./platform/macos/build_macos.sh
 
+# ---- Nintendo Switch homebrew ------------------------------------------------------
+switch:
+	bash platform/switch/build_switch.sh
+
 # ---- source archives + the Mac build kit ----------------------------------------
 # Everything needed to build, without build output or downloaded SDL2 for Windows.
 source:
-	rm -rf build/src && mkdir -p build/src/$(NAME) dist
-	tar --exclude=./.git --exclude=./build --exclude=./dist --exclude=./cross/windows --exclude=./cross/lib/libSDL2.so -cf - . | (cd build/src/$(NAME) && tar xf -)
-	cd build/src && rm -f ../../dist/$(NAME)-source.tar.gz ../../dist/$(NAME)-source.zip ../../dist/$(NAME)-macOS.zip && \
-	  tar --owner=0 --group=0 -czf ../../dist/$(NAME)-source.tar.gz $(NAME) && \
-	  zip -qrX ../../dist/$(NAME)-source.zip $(NAME) && \
-	  mv $(NAME) $(NAME)-macOS && zip -qrX ../../dist/$(NAME)-macOS.zip $(NAME)-macOS
-	@echo "dist/$(NAME)-source.tar.gz, dist/$(NAME)-source.zip, dist/$(NAME)-macOS.zip"
+	@test "$$(git rev-parse refs/tags/$(VERSION))" = "$$(git rev-parse HEAD)" || { echo "Check out tag $(VERSION) first"; exit 1; }
+	mkdir -p dist
+	git archive --prefix=$(NAME)/ -o dist/$(NAME)-source.tar.gz refs/tags/$(VERSION)
+	git archive --prefix=$(NAME)/ -o dist/$(NAME)-source.zip refs/tags/$(VERSION)
+	git archive --prefix=$(NAME)-macOS/ -o dist/$(NAME)-macOS.zip refs/tags/$(VERSION)
 
-dist: port linux windows source
+dist: port linux windows source switch
 
 clean:
 	rm -rf build dist
+
+.PHONY: ios ios-project android android-tools checks
+ios-project:
+	sh platform/ios/prepare.sh
+ios: ios-project
+	xcodebuild -project build/ios/decks4all.xcodeproj -scheme decks4all -configuration Release \
+	  -destination 'generic/platform=iOS' -derivedDataPath build/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
+
+android-tools:
+	sh platform/android/prepare.sh
+android:
+	sh platform/android/package.sh
+checks: host tempo-test
+	sh test/touch.sh
+	sh test/split_deck.sh
+	sh test/player_test.sh
+	sh test/features.sh
+	sh test/cover_test.sh
+	sh test/sync_test.sh
+	sh test/remote_touch.sh
+	sh test/fn_layer.sh
+	sh test/mixer_mode.sh
+	sh test/cache_long.sh
+
+.PHONY: tempo-test
+tempo-test: build/tempo_test
+	./build/tempo_test
+build/tempo_test: test/tempo_test.c src/analysis.c src/key.c src/od2.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -o $@ test/tempo_test.c src/analysis.c src/key.c $$(sdl2-config --cflags --libs) $(HOST_FLAGS) -lm

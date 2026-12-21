@@ -11,6 +11,10 @@
  *                    Linux   ALSA raw-MIDI device files (/dev/snd/midiC*D*)
  *                    Windows WinMM (midiIn*), bytes queued from its callback
  *                    macOS   CoreMIDI, every source connected to one port
+ *   FN key         plat_fn_open / plat_fn_poll
+ *                    Linux   evdev devices that report KEY_FN (not grabbed,
+ *                            so the system's own FN shortcuts keep working)
+ *                    others  none
  *
  * MIDI backends only deliver raw MIDI bytes; parsing, learning and actions
  * are in mapping.c. To add a platform, implement the four plat_midi_*
@@ -35,6 +39,9 @@
 #  if !defined(OD2_NO_MIDI)
 #    include <CoreMIDI/CoreMIDI.h>
 #  endif
+#  include <unistd.h>
+#elif defined(__SWITCH__)
+#  include <fcntl.h>
 #  include <unistd.h>
 #else
 #  include <fcntl.h>
@@ -136,7 +143,7 @@ void plat_lower_thread(int niceness) {
 #  define OD2_MIDI_NONE 1                           /* build without MIDI (any platform) */
 #endif
 
-#if !defined(OD2_MIDI_NONE) && (defined(_WIN32) || defined(__APPLE__))
+#if !defined(OD2_MIDI_NONE) && (defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__))
 #define MQ 4096                                      /* power of two */
 static uint8_t g_mq[MQ];
 static _Atomic unsigned g_mq_w, g_mq_r;
@@ -165,7 +172,37 @@ static int wants(const char *name) {                  /* OD2_MIDI_DEV: part of a
 int  plat_midi_open(char *name, size_t n) { (void)name; (void)n; return 0; }
 int  plat_midi_read(uint8_t *buf, int max) { (void)buf; (void)max; return -1; }
 void plat_midi_close(void) {}
+int  plat_midi_out_open(char *name, size_t n) { (void)name; (void)n; return 0; }
+int  plat_midi_out_write(const uint8_t *buf, int len) { (void)buf; (void)len; return -1; }
+void plat_midi_out_close(void) {}
 
+#elif defined(__ANDROID__)
+#include <jni.h>
+static atomic_int usb_ready;
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_midiReady(JNIEnv *env,jclass c,jboolean ready) {
+    (void)env; (void)c;
+    atomic_store(&usb_ready,ready);
+}
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_midiInput(JNIEnv *env,jclass c,jbyteArray a,jint offset,jint count) {
+    (void)c;
+    if (offset<0 || count<=0 || offset>(*env)->GetArrayLength(env,a)-count) return;
+    jbyte bytes[256];
+    while (count>0) {
+        int n=count>256?256:count;
+        (*env)->GetByteArrayRegion(env,a,offset,n,bytes);
+        mq_push((const uint8_t *)bytes,n);
+        offset+=n; count-=n;
+    }
+}
+int plat_midi_open(char *name,size_t n) {
+    if (!atomic_load(&usb_ready)) return 0;
+    snprintf(name,n,"Android USB MIDI"); return 1;
+}
+int plat_midi_read(uint8_t *buf,int max) { return atomic_load(&usb_ready)?mq_pop(buf,max):-1; }
+void plat_midi_close(void) { atomic_store(&g_mq_r,atomic_load(&g_mq_w)); }
+int  plat_midi_out_open(char *name, size_t n) { (void)name; (void)n; return 0; }
+int  plat_midi_out_write(const uint8_t *buf, int len) { (void)buf; (void)len; return -1; }
+void plat_midi_out_close(void) {}
 #elif defined(_WIN32)
 /* ---- MIDI: Windows (WinMM) ------------------------------------------------------- */
 static HMIDIIN g_hin;
@@ -200,6 +237,31 @@ int plat_midi_read(uint8_t *buf, int max) {
 }
 void plat_midi_close(void) {
     if (g_hin) { midiInStop(g_hin); midiInReset(g_hin); midiInClose(g_hin); g_hin = NULL; }
+}
+static HMIDIOUT g_hout;
+int plat_midi_out_open(char *name, size_t n) {
+    UINT cnt = midiOutGetNumDevs();
+    for (UINT i = 0; i < cnt; i++) {
+        MIDIOUTCAPSA caps;
+        if (midiOutGetDevCapsA(i, &caps, sizeof caps) != MMSYSERR_NOERROR) continue;
+        if (midiOutOpen(&g_hout, i, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
+            snprintf(name, n, "%s", caps.szPname);
+            return 1;
+        }
+    }
+    /* fall back to MIDI Mapper (device -1) */
+    if (midiOutOpen(&g_hout, MIDI_MAPPER, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
+        snprintf(name, n, "MIDI Mapper"); return 1;
+    }
+    return 0;
+}
+int plat_midi_out_write(const uint8_t *buf, int len) {
+    if (!g_hout) return -1;
+    for (int i = 0; i < len; i++) midiOutShortMsg(g_hout, buf[i]);
+    return len;
+}
+void plat_midi_out_close(void) {
+    if (g_hout) { midiOutReset(g_hout); midiOutClose(g_hout); g_hout = NULL; }
 }
 
 #elif defined(__APPLE__)
@@ -251,6 +313,26 @@ void plat_midi_close(void) {
     }
     g_mopen = 0;
 }
+static MIDIEndpointRef g_mo;
+int plat_midi_out_open(char *name, size_t n) {
+    if (!g_mc && MIDIClientCreate(CFSTR("decks4all"), mac_notify, NULL, &g_mc) != noErr) return 0;
+    if (MIDISourceCreate(g_mc, CFSTR("decks4all clock"), &g_mo) != noErr) return 0;
+    snprintf(name, n, "decks4all clock");
+    return 1;
+}
+int plat_midi_out_write(const uint8_t *buf, int len) {
+    if (!g_mo) return -1;
+    uint8_t storage[512];
+    MIDIPacketList *pl = (MIDIPacketList *)storage;
+    MIDIPacket *p = MIDIPacketListInit(pl);
+    p = MIDIPacketListAdd(pl, sizeof storage, p, 0, len, buf);
+    if (!p) return -1;
+    MIDIReceived(g_mo, pl);
+    return len;
+}
+void plat_midi_out_close(void) {
+    if (g_mo) { MIDIEndpointDispose(g_mo); g_mo = 0; }
+}
 
 #elif defined(__linux__)
 /* ---- MIDI: Linux (ALSA raw-MIDI device files, no libraries needed) --------------- */
@@ -286,10 +368,76 @@ int plat_midi_read(uint8_t *buf, int max) {
     return (int)r;
 }
 void plat_midi_close(void) { if (g_mfd >= 0) close(g_mfd); g_mfd = -1; }
+static int g_mfd_out = -1;
+int plat_midi_out_open(char *name, size_t n) {
+    glob_t gl; memset(&gl, 0, sizeof gl);
+    int ok = 0;
+    if (glob("/dev/snd/midiC*D*", 0, NULL, &gl) == 0) {
+        for (size_t i = 0; i < gl.gl_pathc && !ok; i++) {
+            int fd = open(gl.gl_pathv[i], O_WRONLY | O_NONBLOCK);
+            if (fd >= 0) { g_mfd_out = fd; ok = 1; snprintf(name, n, "%s", gl.gl_pathv[i]); }
+        }
+    }
+    globfree(&gl);
+    return ok;
+}
+int plat_midi_out_write(const uint8_t *buf, int len) {
+    if (g_mfd_out < 0) return -1;
+    ssize_t r = write(g_mfd_out, buf, (size_t)len);
+    return r < 0 ? (errno == EAGAIN ? 0 : -1) : (int)r;
+}
+void plat_midi_out_close(void) { if (g_mfd_out >= 0) close(g_mfd_out); g_mfd_out = -1; }
 
 #else
 /* ---- MIDI: no backend on this platform ------------------------------------------- */
 int  plat_midi_open(char *name, size_t n) { (void)name; (void)n; return 0; }
 int  plat_midi_read(uint8_t *buf, int max) { (void)buf; (void)max; return -1; }
 void plat_midi_close(void) {}
+int  plat_midi_out_open(char *name, size_t n) { (void)name; (void)n; return 0; }
+int  plat_midi_out_write(const uint8_t *buf, int len) { (void)buf; (void)len; return -1; }
+void plat_midi_out_close(void) {}
+#endif
+
+/* ---- FN key ------------------------------------------------------------------------ */
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <linux/input.h>
+#include <sys/ioctl.h>
+#define FN_MAX 4
+static int g_fn_fd[FN_MAX], g_fn_n;
+int plat_fn_open(void) {
+    glob_t gl; memset(&gl, 0, sizeof gl);
+    if (glob("/dev/input/event*", 0, NULL, &gl) == 0) {
+        for (size_t i = 0; i < gl.gl_pathc && g_fn_n < FN_MAX; i++) {
+            int fd = open(gl.gl_pathv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) continue;
+            unsigned long bits[KEY_MAX / (8 * sizeof(long)) + 1];
+            memset(bits, 0, sizeof bits);
+            const size_t w = 8 * sizeof(long);
+            if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof bits), bits) >= 0 && (bits[KEY_FN / w] >> (KEY_FN % w) & 1)) {
+                char nm[96] = "?"; ioctl(fd, EVIOCGNAME(sizeof nm), nm); nm[sizeof nm - 1] = 0;
+                od2_log("pad: FN key on %s (%s)", gl.gl_pathv[i], nm);
+                g_fn_fd[g_fn_n++] = fd;
+            } else close(fd);
+        }
+    }
+    globfree(&gl);
+    return g_fn_n;
+}
+int plat_fn_poll(void) {
+    int state = -1;
+    for (int i = 0; i < g_fn_n; i++) {
+        struct input_event ev[16];
+        ssize_t r;
+        while ((r = read(g_fn_fd[i], ev, sizeof ev)) > 0)
+            for (size_t j = 0; j < (size_t)r / sizeof ev[0]; j++)
+                if (ev[j].type == EV_KEY && ev[j].code == KEY_FN && ev[j].value != 2) state = ev[j].value != 0;
+        if (r < 0 && errno != EAGAIN && errno != EINTR) {          /* gone: let go of the layer */
+            close(g_fn_fd[i]); g_fn_fd[i--] = g_fn_fd[--g_fn_n]; state = 0;
+        }
+    }
+    return state;
+}
+#else
+int plat_fn_open(void) { return 0; }
+int plat_fn_poll(void) { return -1; }
 #endif

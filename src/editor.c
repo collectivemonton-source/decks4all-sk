@@ -33,21 +33,31 @@ static double norm_fb(double fb, double bpm) {
     return fb;
 }
 
-static void apply(double bpm, double fb, int user) {
+static void apply_grid(double bpm, double fb, int phase, int user) {
     Track *t = g_ed.t;
     if (bpm < 40) bpm = 40; if (bpm > 300) bpm = 300;
-    fb = norm_fb(fb, bpm);
+    if (user) fb = norm_fb(fb, bpm);
     engine_lock();
-    t->bpm = bpm; t->first_beat = fb;
+    t->bpm = bpm; t->first_beat = fb; t->bar_phase = phase;
     atomic_store(&t->analysed, 1);
     for (int k = 0; k < 2; k++) {                    /* same file on a deck, other object */
         Track *dt = g_eng.deck[k].track;
-        if (dt && dt != t && !strcmp(dt->path, t->path)) { dt->bpm = bpm; dt->first_beat = fb; atomic_store(&dt->analysed, 1); }
+        if (dt && dt != t && !strcmp(dt->path, t->path)) {
+            dt->bpm = bpm; dt->first_beat = fb; dt->bar_phase = phase;
+            atomic_store(&dt->analysed, 1);
+        }
     }
     engine_unlock();
     g_ed.user_grid = user;
     if (user) { g_ed.dirty = 1; g_ed.dirty_at = now_seconds(); }
     library_set_grid(t->path, bpm, user);
+}
+
+/* Manual sidecars store a downbeat. Preserve the detected bar during
+ * nudges, tempo edits and snaps, even when the track starts with a pickup. */
+static void apply(double bpm, double fb, int user) {
+    int phase = has_grid() ? g_ed.t->bar_phase : 0;
+    apply_grid(bpm, fb - phase * 60.0 / bpm, 0, user);
 }
 
 static void save_now(void) {
@@ -71,7 +81,9 @@ void editor_open(const char *path, const char *cache_dir) {
     if (!t) t = track_load(path, g_eng.rate, cache_dir, 0);
     memset(&g_ed, 0, sizeof g_ed);
     g_ed.t = t; g_ed.open = 1; g_ed.zoom = 4.f; g_ed.anchor = -1;
+    cues_load(cache_dir, t->path, &g_ed.cues);
     engine_lock();
+    g_eng.preview_route=split_decks(g_eng.out_mode) && !g_eng.dev && !g_eng.offline?4:0;
     g_eng.ed_track = t; g_eng.ed_pos = 0; g_eng.ed_playing = 0; g_eng.ed_metro = 1; g_eng.ed_last_beat = -1000000;
     engine_unlock();
     atomic_fetch_add(&g_eng.ed_jumps, 1);
@@ -81,6 +93,7 @@ void editor_open(const char *path, const char *cache_dir) {
 void editor_close(void) {
     if (!g_ed.open) return;
     save_now();
+    if (g_ed.cues_dirty) cues_save(g_cache_dir, g_ed.t->path, &g_ed.cues, 0);
     engine_lock();
     g_eng.ed_track = NULL; g_eng.ed_playing = 0;
     engine_unlock();
@@ -88,12 +101,54 @@ void editor_close(void) {
     g_ed.t = NULL; g_ed.open = 0;
 }
 
+void editor_hotcue(int slot) {
+    if (!g_ed.t || slot < 0 || slot >= 8) return;
+    double p=editor_pos();
+    if (p < 0 || p >= 3000) return;
+    g_ed.cues.hot[slot]=p;
+    g_ed.cues.end[slot]=0;
+    g_ed.cues.mask |= 1u<<slot;
+    g_ed.cues_dirty=1;
+    cues_save(g_cache_dir,g_ed.t->path,&g_ed.cues,0);
+    for (int k=0;k<2;k++) {
+        Deck *d=&g_eng.deck[k];
+        if (d->track && !strcmp(d->track->path,g_ed.t->path)) d->cues=g_ed.cues;
+    }
+    ui_toast("HOT CUE %d SET  %.2fs",slot+1,p);
+}
+
+static void editor_sync_cues(void) {
+    for (int k=0;k<2;k++) {
+        Deck *d=&g_eng.deck[k];
+        if (d->track && g_ed.t && !strcmp(d->track->path,g_ed.t->path)) d->cues=g_ed.cues;
+    }
+}
+
+void editor_hotcue_delete(int slot) {
+    if (!g_ed.t || slot < 0 || slot >= 8 || !(g_ed.cues.mask & (1u << slot))) return;
+    g_ed.cues.mask &= ~(1u << slot);
+    g_ed.cues.hot[slot] = g_ed.cues.end[slot] = 0;
+    g_ed.cues_dirty = 1;
+    cues_save(g_cache_dir, g_ed.t->path, &g_ed.cues, 0);
+    editor_sync_cues();
+    ui_toast("HOT CUE %d DELETED", slot + 1);
+}
+
+void editor_hotcue_clear_all(void) {
+    if (!g_ed.t || !g_ed.cues.mask) { ui_toast("NO HOT CUES TO CLEAR"); return; }
+    memset(&g_ed.cues, 0, sizeof g_ed.cues);
+    g_ed.cues_dirty = 1;
+    cues_save(g_cache_dir, g_ed.t->path, &g_ed.cues, 0);
+    editor_sync_cues();
+    ui_toast("ALL HOT CUES CLEARED");
+}
+
 void editor_poll(void) {
     Track *t = g_ed.t;
     if (!t) return;
     int an = atomic_load(&t->analysed);
     if (an != 0 && !g_ed.have_orig) {
-        g_ed.orig_bpm = t->bpm; g_ed.orig_fb = t->first_beat; g_ed.have_orig = 1;
+        g_ed.orig_bpm = t->bpm; g_ed.orig_fb = t->first_beat; g_ed.orig_phase = t->bar_phase; g_ed.have_orig = 1;
         double b, o;
         g_ed.orig_user = g_ed.user_grid = grid_override_load(g_cache_dir, t->path, &b, &o);
     }
@@ -108,6 +163,7 @@ void editor_poll(void) {
 
 double editor_pos(void) {
     if (!g_ed.t) return 0;
+    if (remote_library_client()) return remote_seconds(2);
     return editor_display_pos(now_seconds()) / g_ed.t->rate;
 }
 
@@ -129,6 +185,7 @@ void editor_seek_beats(int n) {
 
 void editor_toggle_play(void) {
     if (!g_ed.t) return;
+    if (split_decks(g_eng.out_mode) && !g_eng.offline && !g_eng.dev) return;
     engine_lock();
     g_eng.ed_playing = !g_eng.ed_playing;
     g_eng.ed_last_beat = -1000000;
@@ -140,8 +197,10 @@ int editor_bar_beat(double s, int *bar, int *beat) {
     if (!has_grid()) return 0;
     double per = 60.0 / g_ed.t->bpm;
     long k = (long)floor((s - g_ed.t->first_beat) / per + 1e-6);
-    if (k < 0) return 0;
-    *bar = (int)(k / 4) + 1; *beat = (int)(k % 4) + 1;
+    long grid_beat = k + g_ed.t->bar_phase;
+    long bar_index = grid_beat >= 0 ? grid_beat / 4 : -((-grid_beat + 3) / 4);
+    if (bar_index < 0) return 0;
+    *bar = (int)bar_index + 1; *beat = (int)(grid_beat - bar_index * 4) + 1;
     return 1;
 }
 
@@ -183,7 +242,7 @@ void editor_set_downbeat(void) {
     double per = 60.0 / g_ed.t->bpm, fb = g_ed.t->first_beat, p = editor_pos();
     double b = fb + round((p - fb) / per) * per;
     g_ed.anchor = b;
-    apply(g_ed.t->bpm, b, 1);
+    apply_grid(g_ed.t->bpm, b, 0, 1);
 }
 
 /* ---- finding the beat -------------------------------------------------------
@@ -280,7 +339,7 @@ void editor_snap_to_hit(void) {
 
 void editor_revert(void) {
     if (!g_ed.t || !g_ed.have_orig || g_ed.orig_bpm <= 0) return;
-    apply(g_ed.orig_bpm, g_ed.orig_fb, g_ed.orig_user);
+    apply_grid(g_ed.orig_bpm, g_ed.orig_fb, g_ed.orig_phase, g_ed.orig_user);
     if (!g_ed.orig_user) { grid_override_clear(g_cache_dir, g_ed.t->path); g_ed.dirty = 0; }
     else { g_ed.dirty = 1; g_ed.dirty_at = now_seconds(); }
     g_ed.anchor = -1;
@@ -293,6 +352,6 @@ void editor_auto(void) {
     if (cache_load_raw(g_cache_dir, t->path, &r) != 0 || r.bpm <= 0) { ui_toast("No analysis to go back to yet"); return; }
     free(r.wave);
     grid_override_clear(g_cache_dir, t->path);
-    apply(r.bpm, r.first_beat, 0);
+    apply_grid(r.bpm, r.first_beat, r.bar_phase, 0);
     g_ed.dirty = 0; g_ed.anchor = -1;
 }

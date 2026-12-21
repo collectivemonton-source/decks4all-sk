@@ -9,6 +9,11 @@ else controlfolder="/roms/ports/PortMaster"; fi
 source "$controlfolder/control.txt"
 [ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
 get_controls
+# Older PortMaster (stock EmuELEC on the R36 Ultra X, for one) sets no
+# DEVICE_ARCH and has no pm_platform_helper, pm_finish or gptokeyb2.
+DEVICE_ARCH="${DEVICE_ARCH:-aarch64}"
+type pm_platform_helper >/dev/null 2>&1 || pm_platform_helper() { :; }
+type pm_finish >/dev/null 2>&1 || pm_finish() { :; }
 
 GAMEDIR="/$directory/ports/decks4all"
 BINARY="decks4all.${DEVICE_ARCH}"
@@ -39,8 +44,18 @@ mkdir -p "$OD2_DATA"
 export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 
 $ESUDO chmod +x "$GAMEDIR/$BINARY"
+
+# Optional WiFi hotspot for direct device-to-device multiplayer.
+# Set D4A_HOTSPOT=1 in pad.conf (or env) on the HOST device only.
+HOTSPOT_SCRIPT="$GAMEDIR/d4a-hotspot.sh"
+if [ "${D4A_HOTSPOT:-0}" = "1" ] && [ -x "$HOTSPOT_SCRIPT" ]; then
+  echo "[launcher] starting WiFi hotspot"
+  "$HOTSPOT_SCRIPT" start
+  HOTSPOT_STARTED=1
+fi
+
 # gptokeyb only as the Select+Start kill switch; every key is unassigned.
-$GPTOKEYB2 "$BINARY" -c "$GAMEDIR/decks4all.gptk" > /dev/null 2>&1 &
+[ -n "$GPTOKEYB2" ] && $GPTOKEYB2 "$BINARY" -c "$GAMEDIR/decks4all.gptk" > /dev/null 2>&1 &
 pm_platform_helper "$GAMEDIR/$BINARY"
 
 ./"$BINARY" &
@@ -49,5 +64,7 @@ APP=$!
     r=$(awk '/^VmRSS/{print $2}' /proc/$APP/status 2>/dev/null); a=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)
     [ -n "$r" ] && echo "[mem] decks4all RSS $((r/1024)) MB, MemAvailable $((a/1024)) MB"; done ) &
 wait $APP
+# Tear down the hotspot if we started one.
+[ "${HOTSPOT_STARTED:-0}" = "1" ] && "$HOTSPOT_SCRIPT" stop
 echo "[launcher] exit $?"
 pm_finish

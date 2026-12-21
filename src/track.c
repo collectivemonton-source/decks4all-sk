@@ -12,7 +12,7 @@
  * its PCM; if they don't fit or don't match the track, the plain file plays.
  *
  * A new audio format: a decoder in decoder_open() / decoder_read() (they
- * hide dr_mp3 / dr_flac / dr_wav behind one interface) and its extension in
+ * hide dr_mp3 / dr_flac / dr_wav / m4a.c behind one interface) and its extension in
  * is_audio_file() (here; the browser uses it). Bump CACHE_VER only when the analysis itself
  * changes: every library is analysed again after that. */
 #define _GNU_SOURCE
@@ -20,6 +20,7 @@
 #include "../third_party/dr_mp3.h"
 #include "../third_party/dr_flac.h"
 #include "../third_party/dr_wav.h"
+#include "m4a.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -31,13 +32,14 @@
 
 /* ---- decoder: any supported file -> stereo int16 at out_rate ----------- */
 
-enum { DEC_MP3 = 1, DEC_FLAC, DEC_WAV };
+enum { DEC_MP3 = 1, DEC_FLAC, DEC_WAV, DEC_M4A };
 
 struct Decoder {
     int      type;
     drmp3    mp3;
     drflac  *flac;
     drwav    wav;
+    M4aDec  *m4a;
     int      ch, in_rate, out_rate;
     int16_t  raw[4096 * 8];        /* native channels */
     /* streaming cubic resampler (only when in_rate != out_rate) */
@@ -46,6 +48,7 @@ struct Decoder {
     int      ib_n;
     double   pos;                  /* absolute input position */
     int      eof;
+    uint64_t native;               /* frames read from the file */
 };
 
 static const char *ext_of(const char *p) {
@@ -57,7 +60,7 @@ int is_audio_file(const char *name) {
     if (name[0] == '.') return 0;                 /* hidden + macOS ._ sidecars */
     const char *e = ext_of(name);
     return !strcasecmp(e, "mp3") || !strcasecmp(e, "flac") || !strcasecmp(e, "wav") ||
-           !strcasecmp(e, "aif") || !strcasecmp(e, "aiff");
+           !strcasecmp(e, "aif") || !strcasecmp(e, "aiff") || !strcasecmp(e, "m4a");
 }
 
 Decoder *decoder_open(const char *path, int out_rate) {
@@ -70,6 +73,10 @@ Decoder *decoder_open(const char *path, int out_rate) {
         d->flac = drflac_open_file(path, NULL);
         if (!d->flac) goto fail;
         d->type = DEC_FLAC; d->ch = d->flac->channels; d->in_rate = d->flac->sampleRate;
+    } else if (!strcasecmp(e, "m4a")) {
+        d->m4a = m4a_open(path);
+        if (!d->m4a) goto fail;
+        d->type = DEC_M4A; d->ch = m4a_channels(d->m4a); d->in_rate = m4a_rate(d->m4a);
     } else {
         if (!drwav_init_file(&d->wav, path, NULL)) goto fail;
         d->type = DEC_WAV; d->ch = d->wav.channels; d->in_rate = d->wav.sampleRate;
@@ -90,12 +97,26 @@ static int read_stereo(Decoder *d, int16_t *out, int max) {
     case DEC_MP3:  n = drmp3_read_pcm_frames_s16(&d->mp3, max, d->raw); break;
     case DEC_FLAC: n = drflac_read_pcm_frames_s16(d->flac, max, d->raw); break;
     case DEC_WAV:  n = drwav_read_pcm_frames_s16(&d->wav, max, d->raw); break;
+    case DEC_M4A:  n = (uint64_t)m4a_read(d->m4a, d->raw, max); break;
     }
+    d->native += n;
     for (uint64_t i = 0; i < n; i++) {
         if (d->ch == 1) { out[2 * i] = out[2 * i + 1] = d->raw[i]; }
         else { out[2 * i] = d->raw[i * d->ch]; out[2 * i + 1] = d->raw[i * d->ch + 1]; }
     }
     return (int)n;
+}
+
+int decoder_damaged(const Decoder *d) {
+    if (!d->native) return 1;                                   /* no audio at all */
+    uint64_t total = 0;
+    switch (d->type) {
+    case DEC_M4A:  return m4a_bad_frames(d->m4a) > 0;
+    case DEC_FLAC: total = d->flac->totalPCMFrameCount; break;
+    case DEC_WAV:  total = d->wav.totalPCMFrameCount; break;
+    default:       return 0;                                    /* MP3: no length to check against */
+    }
+    return total && d->native < total - total / 1000;          /* cut short */
 }
 
 static inline float cubic(float y0, float y1, float y2, float y3, float t) {
@@ -157,11 +178,13 @@ void decoder_close(Decoder *d) {
     case DEC_MP3:  drmp3_uninit(&d->mp3); break;
     case DEC_FLAC: drflac_close(d->flac); break;
     case DEC_WAV:  drwav_uninit(&d->wav); break;
+    case DEC_M4A:  m4a_close(d->m4a); break;
     }
     free(d);
 }
 
-/* ---- tags: ID3v2 TIT2 / TPE1 / TKEY, else "Artist - Title.ext" --------- */
+/* ---- tags: ID3v2 TIT2 / TPE1 / TKEY (M4A: ©nam / ©ART / initialkey),
+ *      else "Artist - Title.ext" ------------------------------------------ */
 
 static void utf8_put(char **o, char *end, unsigned cp) {
     char *p = *o;
@@ -211,8 +234,49 @@ static void from_filename(const char *path, char *title, size_t tn, char *artist
     else if (!title[0]) snprintf(title, tn, "%s", tmp);
 }
 
+/* ID3v2 album and genre, for the browser's ALBUM / GENRE columns */
+void library_tags_ext(const char *path, char *album, size_t aln, char *genre, size_t gn) {
+    album[0] = genre[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    unsigned char h[10];
+    if (fread(h, 1, 10, f) == 10 && !memcmp(h, "ID3", 3) && (h[3] == 3 || h[3] == 4)) {
+        int ver = h[3];
+        uint32_t size = (h[6] & 127) << 21 | (h[7] & 127) << 14 | (h[8] & 127) << 7 | (h[9] & 127);
+        if (size > 0 && size < 8 * 1024 * 1024) {
+            unsigned char *buf = malloc(size);
+            if (buf && fread(buf, 1, size, f) == size) {
+                uint32_t p = 0;
+                if (h[5] & 0x40 && size > 4)
+                    p = ver == 4 ? ((buf[0] & 127) << 21 | (buf[1] & 127) << 14 | (buf[2] & 127) << 7 | (buf[3] & 127))
+                                 : (uint32_t)(buf[0] << 24 | buf[1] << 16 | buf[2] << 8 | buf[3]) + 4;
+                while (p + 10 <= size && buf[p]) {
+                    const unsigned char *fr = buf + p;
+                    uint32_t fs = ver == 4 ? ((fr[4] & 127) << 21 | (fr[5] & 127) << 14 | (fr[6] & 127) << 7 | (fr[7] & 127))
+                                           : (uint32_t)(fr[4] << 24 | fr[5] << 16 | fr[6] << 8 | fr[7]);
+                    if (fs == 0 || p + 10 + fs > size) break;
+                    if (!memcmp(fr, "TALB", 4)) id3_text(fr + 10, fs, album, aln);
+                    else if (!memcmp(fr, "TCON", 4)) id3_text(fr + 10, fs, genre, gn);
+                    p += 10 + fs;
+                }
+            }
+            free(buf);
+        }
+    }
+    fclose(f);
+    if (genre[0] == '(') {                         /* "(17)" or "(17)Rock": keep the words */
+        char *e = strchr(genre, ')');
+        if (e && e[1]) memmove(genre, e + 1, strlen(e + 1) + 1);
+    }
+}
+
 void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn) {
     title[0] = artist[0] = key[0] = 0;
+    if (!strcasecmp(ext_of(path), "m4a")) {
+        m4a_tags(path, title, tn, artist, an, key, kn);
+        if (!title[0] || !artist[0]) from_filename(path, title, tn, artist, an);
+        return;
+    }
     FILE *f = fopen(path, "rb");
     if (f) {
         unsigned char h[10];
@@ -250,7 +314,7 @@ void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an
 /* ---- cache ------------------------------------------------------------- */
 
 #define CACHE_MAGIC "OD2C"
-#define CACHE_VER 6   /* 6: 1.1 -- key detection; 5: -- loudness for auto-gain, beat 1 fix, whole-number BPM, octave */
+#define CACHE_VER 10  /* 10: kick energy on the off-beat before doubling to 233+; 9: harmonic comb filter candidates, improved octave test, weighted phase */
 /* the file's version word also carries the BPM range the result was made for
  * (Settings > BPM range): another range reads as "not analysed yet" */
 static uint32_t cache_ver(void) { return CACHE_VER | (uint32_t)atomic_load(&g_bpm_lo) << 16; }
@@ -273,6 +337,7 @@ typedef struct {
     uint32_t wave_cols;
     float  lufs, lufs_loud, peak_db, lufs_top[4];
     int32_t key; float key_conf;
+    int32_t bar_phase;
 } CacheHdr;
 
 static void grid_file(const char *dir, const char *path, char *out, size_t n) {
@@ -281,9 +346,19 @@ static void grid_file(const char *dir, const char *path, char *out, size_t n) {
     if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".grid");
 }
 
+void imported_grid_save(const char *dir,const char *path,double bpm,double first) {
+    char fn[1200],tmp[1220]; grid_file(dir,path,fn,sizeof fn);
+    strcat(fn,".rb"); snprintf(tmp,sizeof tmp,"%s.tmp",fn);
+    FILE *f=fopen(tmp,"w");
+    if (!f) return;
+    fprintf(f,"bpm = %.8f\nfirst_beat = %.8f\n",bpm,first);
+    if (!fclose(f)) plat_replace_file(tmp,fn);
+}
+
 int grid_override_load(const char *dir, const char *path, double *bpm, double *fb) {
     char fn[1200]; grid_file(dir, path, fn, sizeof fn);
     FILE *f = fopen(fn, "r");
+    if (!f) { strcat(fn,".rb"); f=fopen(fn,"r"); }
     if (!f) return 0;
     double b = 0, o = -1; char line[128];
     while (fgets(line, sizeof line, f)) {
@@ -366,15 +441,76 @@ static void stemoff_save(const char *dir, const char *first_stem, const char *tr
     fclose(f);
 }
 
+static void check_file(const char *dir, const char *path, char *out, size_t n) {
+    cache_file(dir, path, out, n);
+    size_t l = strlen(out);
+    if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".chk");
+}
+int check_mark_load(const char *dir, const char *path) {
+    char fn[1200]; check_file(dir, path, fn, sizeof fn);
+    FILE *f = fopen(fn, "r");
+    if (!f) return -1;
+    char line[256]; int bad = -1;
+    while (fgets(line, sizeof line, f)) if (sscanf(line, "damaged = %d", &bad) == 1) break;
+    fclose(f);
+    return bad < 0 ? -1 : bad != 0;
+}
+void check_mark_save(const char *dir, const char *path, int bad) {
+    char fn[1200], tmp[1300]; check_file(dir, path, fn, sizeof fn);
+    snprintf(tmp, sizeof tmp, "%s.tmp", fn);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "# decks4all decode check of %s\ndamaged = %d\n", path, bad != 0);
+    if (fclose(f) == 0) plat_replace_file(tmp, fn); else remove(tmp);
+}
+
+/* a track's hot cues, seconds ("hotcue_3 = 61.234"); the file goes when all are cleared */
+static void hotcue_file(const char *dir, const char *path, char *out, size_t n) {
+    cache_file(dir, path, out, n);
+    size_t l = strlen(out);
+    if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".cues");
+}
+
+int hotcue_load(const char *dir, const char *path, double *cues) {
+    char fn[1200]; hotcue_file(dir, path, fn, sizeof fn);
+    FILE *f = fopen(fn, "r");
+    if (!f) return 0;
+    char line[128]; int i, n = 0; double s;
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, " hotcue_%d = %lf", &i, &s) == 2 && i >= 1 && i <= NHOTCUES && s >= 0) { cues[i - 1] = s; n++; }
+    fclose(f);
+    return n;
+}
+
+void hotcue_save(const char *dir, const char *path, const double *cues) {
+    char fn[1200], tmp[1300]; hotcue_file(dir, path, fn, sizeof fn);
+    int any = 0;
+    for (int i = 0; i < NHOTCUES; i++) any |= cues[i] >= 0;
+    if (!any) { remove(fn); return; }
+    snprintf(tmp, sizeof tmp, "%s.tmp", fn);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    const char *b = strrchr(path, '/');
+    fprintf(f, "# decks4all hot cues for %s (seconds)\n", b ? b + 1 : path);
+    for (int i = 0; i < NHOTCUES; i++) if (cues[i] >= 0) fprintf(f, "hotcue_%d = %.4f\n", i + 1, cues[i]);
+    if (fclose(f) == 0) plat_replace_file(tmp, fn); else remove(tmp);
+}
+
 void grid_override_clear(const char *dir, const char *path) {
     char fn[1200]; grid_file(dir, path, fn, sizeof fn);
     remove(fn);
 }
 
+void grid_apply_override(const char *dir, const char *path, AnalysisResult *r) {
+    double b, o;
+    if (grid_override_load(dir, path, &b, &o)) {
+        r->bpm = b; r->first_beat = o; r->bar_phase = 0; r->user_grid = 1;
+    }
+}
+
 int cache_load(const char *dir, const char *path, AnalysisResult *r) {
     if (cache_load_raw(dir, path, r) != 0) return -1;
-    double b, o;
-    if (grid_override_load(dir, path, &b, &o)) { r->bpm = b; r->first_beat = o; r->user_grid = 1; }
+    grid_apply_override(dir, path, r);
     return 0;
 }
 
@@ -383,8 +519,10 @@ int cache_load_raw(const char *dir, const char *path, AnalysisResult *r) {
     FILE *f = fopen(fn, "rb");
     if (!f) return -1;
     CacheHdr h;
-    int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, CACHE_MAGIC, 4) && h.ver == cache_ver() &&
-             h.wave_cols <= (uint32_t)MAX_WAVE_COLS;
+    int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, CACHE_MAGIC, 4) && h.ver == cache_ver();
+    /* older versions saved every column of a long track: keep the first
+     * MAX_WAVE_COLS (all a deck can show) instead of rejecting the file */
+    if (ok && h.wave_cols > (uint32_t)MAX_WAVE_COLS) h.wave_cols = MAX_WAVE_COLS;
     if (ok) {
         memset(r, 0, sizeof *r);
         r->bpm = h.bpm; r->first_beat = h.first_beat; r->audio_start = h.audio_start;
@@ -393,6 +531,7 @@ int cache_load_raw(const char *dir, const char *path, AnalysisResult *r) {
         r->lufs = h.lufs; r->lufs_loud = h.lufs_loud; r->peak_db = h.peak_db;
         memcpy(r->lufs_top, h.lufs_top, sizeof r->lufs_top);
         r->key = h.key; r->key_conf = h.key_conf;
+        r->bar_phase = h.bar_phase;
         r->wave = malloc((size_t)h.wave_cols * NBANDS + 1);
         ok = fread(r->wave, NBANDS, h.wave_cols, f) == h.wave_cols;
         if (!ok) { free(r->wave); r->wave = NULL; }
@@ -411,12 +550,17 @@ void cache_save(const char *dir, const char *path, const AnalysisResult *r) {
     memcpy(h.magic, CACHE_MAGIC, 4); h.ver = cache_ver();
     h.bpm = r->bpm; h.first_beat = r->first_beat; h.audio_start = r->audio_start;
     h.default_cue = r->default_cue; h.duration = r->duration; h.confidence = r->confidence;
-    h.wave_gain = r->wave_gain; h.wave_cols = r->wave_cols;
+    /* a long track's analysis has more columns than a deck shows; store only
+     * those, so cache_load_raw() accepts the file and the track is not
+     * analysed again on every start */
+    uint32_t cols = r->wave_cols > MAX_WAVE_COLS ? (uint32_t)MAX_WAVE_COLS : (uint32_t)r->wave_cols;
+    h.wave_gain = r->wave_gain; h.wave_cols = cols;
     h.lufs = r->lufs; h.lufs_loud = r->lufs_loud; h.peak_db = r->peak_db;
     memcpy(h.lufs_top, r->lufs_top, sizeof h.lufs_top);
     h.key = r->key; h.key_conf = r->key_conf;
+    h.bar_phase = r->bar_phase;
     int ok = fwrite(&h, sizeof h, 1, f) == 1 &&
-             (r->wave_cols == 0 || fwrite(r->wave, NBANDS, r->wave_cols, f) == (size_t)r->wave_cols);
+             (cols == 0 || fwrite(r->wave, NBANDS, cols, f) == (size_t)cols);
     ok &= fclose(f) == 0;
     if (ok) plat_replace_file(tmp, fn); else remove(tmp);
 }
@@ -475,8 +619,8 @@ static void apply_loudness(Track *t, const AnalysisResult *r) {
 }
 
 static void apply_result(Track *t, const AnalysisResult *r) {
-    t->bpm = r->bpm; t->first_beat = r->first_beat; t->audio_start = r->audio_start;
-    t->default_cue = r->default_cue; t->wave_gain = r->wave_gain;
+    t->bpm = r->bpm; t->first_beat = r->first_beat; t->bar_phase = r->bar_phase;
+    t->audio_start = r->audio_start; t->default_cue = r->default_cue; t->wave_gain = r->wave_gain;
     apply_loudness(t, r);
     atomic_store_explicit(&t->analysed, r->bpm > 0 ? 1 : -1, memory_order_release);
 }
@@ -563,6 +707,8 @@ static int loader_main(void *p) {
     atomic_fetch_add(&g_loaders, 1);
     double t0 = now_seconds();
     int cached = atomic_load(&t->analysed) != 0;
+    cover_load(&t->cover,t->path);
+    atomic_store_explicit(&t->cover_ready,1,memory_order_release);
 
     /* stems first, when the track has them; any trouble falls back to the track itself */
     if (t->want_stems && g_set.stems_on) {
@@ -595,8 +741,7 @@ static int loader_main(void *p) {
                             AnalysisResult res;
                             if (analyzer_finish(an, &res) == 0) {
                                 cache_save(g_cache_dir, t->path, &res);
-                                double gb, go;
-                                if (grid_override_load(g_cache_dir, t->path, &gb, &go)) { res.bpm = gb; res.first_beat = go; res.user_grid = 1; }
+                                grid_apply_override(g_cache_dir, t->path, &res);
                                 apply_result(t, &res);
                                 library_note(t->path, &res);
                             } else { t->audio_start = res.audio_start; t->default_cue = res.audio_start; apply_loudness(t, &res); atomic_store(&t->analysed, -1); }
@@ -626,6 +771,7 @@ static int loader_main(void *p) {
     Decoder *dec = decoder_open(t->path, t->rate);
     if (!dec) {
         od2_log("load: cannot open %s", t->path);
+        library_set_damaged(t->path, 1);
         atomic_store(&t->decode_state, -1);
         atomic_fetch_sub(&g_loaders, 1);
         track_release(t);
@@ -634,9 +780,10 @@ static int loader_main(void *p) {
     Analyzer *an = cached ? NULL : analyzer_new(t->rate, t);
     int16_t buf[4096 * 2];
     int64_t f = 0;
+    int at_end = 0;
     while (!atomic_load(&t->cancel)) {
         int n = decoder_read(dec, buf, 4096);
-        if (n <= 0) break;
+        if (n <= 0) { at_end = 1; break; }
         int64_t done = 0;
         while (done < n) {
             int64_t fr = f + done;
@@ -654,6 +801,7 @@ static int loader_main(void *p) {
         atomic_store_explicit(&t->frames_ready, f, memory_order_release);
         if (done < n) break;                                /* too long */
     }
+    if (at_end) library_set_damaged(t->path, decoder_damaged(dec));
     decoder_close(dec);
     t->total_frames = f;
     int cancelled = atomic_load(&t->cancel);
@@ -666,8 +814,7 @@ static int loader_main(void *p) {
             AnalysisResult r;
             if (analyzer_finish(an, &r) == 0) {
                 cache_save(g_cache_dir, t->path, &r);
-                double gb, go;                      /* a hand-made grid wins */
-                if (grid_override_load(g_cache_dir, t->path, &gb, &go)) { r.bpm = gb; r.first_beat = go; r.user_grid = 1; }
+                grid_apply_override(g_cache_dir, t->path, &r);
                 apply_result(t, &r);
                 library_note(t->path, &r);
                 od2_log("analysis: %s  %.2f BPM  first beat %.3f s  cue %.3f s  (conf %.2f)",
@@ -686,14 +833,20 @@ static int loader_main(void *p) {
     return 0;
 }
 
+unsigned track_next_serial(void) {
+    static atomic_uint n;
+    return atomic_fetch_add(&n, 1) + 1;
+}
+
 Track *track_load(const char *path, int rate, const char *cache_dir, int want_stems) {
     snprintf(g_cache_dir, sizeof g_cache_dir, "%s", cache_dir);
     Track *t = calloc(1, sizeof *t);
+    t->serial = track_next_serial();
     snprintf(t->path, sizeof t->path, "%s", path);
     t->want_stems = want_stems;
     char sp[NSTEMS][1024];                           /* shown as STEMS at once, before they load */
     if (want_stems && g_set.stems_on && stems_find(path, sp)) atomic_store(&t->stem_state, STEMS_LOADING);
-    read_tags(path, t->title, sizeof t->title, t->artist, sizeof t->artist, t->key, sizeof t->key);
+    library_tags(path, t->title, sizeof t->title, t->artist, sizeof t->artist, t->key, sizeof t->key);
     t->rate = rate;
     t->wave_gain = 2.f;
     t->key_det = -1;
@@ -713,4 +866,41 @@ Track *track_load(const char *path, int rate, const char *cache_dir, int want_st
     if (t->thread) SDL_DetachThread(t->thread);
     else { atomic_store(&t->decode_state, -1); track_release(t); }
     return t;
+}
+
+/* Cue files keep seconds so changing the audio sample rate preserves positions.
+ * Imported XML has its own layer. Local edits always take precedence. */
+static void cue_file(char *file,const char *dir,const char *path,int imported) {
+    cache_file(dir,path,file,1200);
+    strcpy(file+strlen(file)-4,imported?".rbcue":".cue");
+}
+void cues_save(const char *dir,const char *path,const CueBank *bank,int imported) {
+    char file[1200],tmp[1240];
+    cue_file(file,dir,path,imported);
+    snprintf(tmp,sizeof tmp,"%s.tmp",file);
+    FILE *f=fopen(tmp,"w");
+    if (!f) { od2_log("Unable to save cues for %s",path); return; }
+    for (int i=0;i<8;i++) if (bank->mask&(1u<<i))
+        fprintf(f,"%d %.8f %.8f\n",i,bank->hot[i],bank->end[i]);
+    for (int i=0;i<bank->count;i++) fprintf(f,"-1 %.8f %.8f\n",bank->memory[i],bank->out[i]);
+    int ok=!ferror(f);
+    if (fclose(f)==0 && ok) plat_replace_file(tmp,file); else remove(tmp);
+}
+void cues_load(const char *dir,const char *path,CueBank *bank) {
+    char file[1200];
+    *bank=(CueBank){0};
+    cue_file(file,dir,path,0);
+    FILE *f=fopen(file,"r");
+    if (!f) { cue_file(file,dir,path,1); f=fopen(file,"r"); }
+    if (!f) return;
+    double a,b; int k;
+    while (fscanf(f,"%d%lf%lf",&k,&a,&b)==3) {
+        if (!(a>=0 && a<3000 && b>=0 && b<=3000)) continue;
+        if (k==-1 && bank->count<10) {
+            bank->memory[bank->count]=a; bank->out[bank->count++]=b;
+        } else if (k>=0 && k<8) {
+            bank->mask|=1u<<k; bank->hot[k]=a; bank->end[k]=b;
+        }
+    }
+    fclose(f);
 }

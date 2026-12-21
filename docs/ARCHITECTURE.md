@@ -35,10 +35,10 @@ working. Please use it for new internal names too.
 |--|--|
 | `src/od2.h` | shared types: `Track`, `Deck`, `Engine`, `UiState`, `Settings`, action ids, settings rows |
 | `src/main.c` | `main()`, command line, pad/keyboard/gamepad input, button repeat, the frame loop and idle logic, `screen_pick()`, the offline test mode (`run_test`, `run_cmd`) |
-| `src/plat.c`, `src/plat.h` | everything per operating system: folders, safe file replace, thread priority, desktop/handheld mode, MIDI backends |
+| `src/plat.c`, `src/plat.h` | everything per operating system: folders, safe file replace, thread priority, desktop/handheld mode, MIDI backends, the handheld FN key |
 | `src/engine.c` | the audio engine: SDL audio callback, decks, sync PLL, quantized play, key lock (WSOLA, NEON on ARM), 3-band EQ, filters, crossfader, headphone cue, output routing |
 | `src/fx.c` | the stick FX (filters, echo, roll, reverb, gate, crush, flanger, noise) |
-| `src/track.c` | decoding (dr_mp3 / dr_flac / dr_wav) on a loader thread, chunked PCM storage, analysis cache files, grid override files, stem loading (`load_stems`: the stems replace the track's PCM, memory budget `pcm_budget`, falls back to the plain track) |
+| `src/track.c` | decoding (dr_mp3 / dr_flac / dr_wav, M4A in `src/m4a.c`: minimp4 demuxing, FAAD2 for AAC, Apple's ALAC decoder for Apple Lossless) on a loader thread, chunked PCM storage, analysis cache files, grid override files, stem loading (`load_stems`: the stems replace the track's PCM, memory budget `pcm_budget`, falls back to the plain track) |
 | `src/stems.c` | stems: finding them next to a track (`stems_find`, name synonyms), lining them up with the track (`stems_offset`, correlation of the first 30 s), free memory (`mem_available_mb`), summing them (`stems_mix_sample`) |
 | `src/analysis.c` | BPM, beat grid, first beat, waveform bands |
 | `src/library.c` | the browser's folder: parent / sub-folders / tracks (`library_reopen`, `library_parent`), tags, background analysis of that folder's tracks |
@@ -58,13 +58,30 @@ working. Please use it for new internal names too.
 |--|--|--|
 | main (UI) | input, `continuous()`, MIDI polling, drawing, frame pacing | normal |
 | SDL audio callback | `engine_render()`: decks -> EQ -> FX -> filter -> cue tap -> faders -> crossfader -> soft clip -> routing | SDL audio (high) |
-| second audio device (TWO DEVICES mode) | plays the headphone cue from a lock-free ring | SDL audio |
+| second audio device (TWO DEVICES mode) | plays the headphone cue from a lock-free ring (`cuering.c`) in 256-frame blocks; the reader resamples by a few hundred ppm to hold a constant delay | SDL audio |
 | `od2-loader` (one per load) | decodes a track into chunks, publishes `frames_ready`, analyses if not cached | low (+ nice 8 on Linux) |
 | `od2-library` | analyses library tracks that have no cache yet; pauses while a deck loads | low (+ nice 15 on Linux) |
 
 Playback starts as soon as the first chunk is decoded; the rest streams in.
 
 ## Data flow of one audio block
+
+### WiFi control and beat sync
+
+The network worker owns UDP receive for control, beat timing, artwork fragments
+and library metadata. Audio is never transported over WiFi: every instance
+renders locally to its selected output. This keeps the audio callback
+independent of network timing and removes the former 250 ms PCM jitter path.
+
+In three-device mode (host + two controllers), each controller has an
+independent library view (`ClientLib` in `link_cache.inc`).  The host builds
+a `RemoteLibEntry` snapshot per controller using `library_scan_remote()` in
+`library.c` — a lightweight folder scan that does not touch `g_lib`.  When a
+controller navigates to a folder or switches tabs, only its own snapshot is
+rebuilt; the host's browser and the other controller are unaffected.  The grid
+editor is similarly scoped: `g_ed.remote` prevents the host from rendering an
+editor opened by a controller, and `grid_owner` limits state packets to the
+requesting controller.
 
 ```
 engine_render (64-frame sub-blocks)
@@ -96,6 +113,12 @@ thread picks up at the next sub-block.
   - Taller than 900 lines: drawn at 720 lines and scaled up
     (1920x1080 -> 1280x720).
   - The width always follows the screen's shape (at least 640, at most 1920).
+  - Settings > Layout > Text size (`g_set.text_size`) draws fewer lines
+    and scales them up, for sharp screens: LARGE halfway to 600 lines,
+    LARGEST at 600 (1024x768 -> 912x684 / 800x600). Screens already at
+    600 lines or fewer keep their size. A change applies at once
+    (`g_ui.relayout`, `text_size_apply()`: the same steps as a desktop
+    window resize).
 - `SCREEN_W` / `SCREEN_H` are variables (`g_sw`, `g_sh`). Every position
   in `ui.c` is either from the left/top edge, or written as
   `SCREEN_W - n` / `SCREEN_H - n`, where `n` is chosen so the result is the
@@ -122,6 +145,11 @@ screenshot test at 720x720 (must be identical) and at 640x480 and
 | `plat_replace_file()` | `rename()` | `MoveFileEx(REPLACE_EXISTING)` | `rename()` |
 | `plat_lower_thread()` | SDL low priority + `setpriority` | SDL low priority | SDL low priority |
 | MIDI | ALSA raw MIDI files `/dev/snd/midiC*D*` | WinMM `midiIn*`, callback -> byte queue | CoreMIDI, all sources -> one input port -> byte queue |
+| `plat_fn_open()`, `plat_fn_poll()` | evdev devices that report `KEY_FN` (`/dev/input/event*`, not grabbed) | none | none |
+
+The FN key of handhelds such as the R36 Ultra is `KEY_FN` on an input
+device of its own, which SDL does not pass on, so it is read here and
+drives the FN layer in `main.c` (TAB on a keyboard does the same).
 
 The MIDI backends only deliver raw bytes (`plat_midi_read`). Parsing
 (running status, sysex, real-time bytes), MIDI learn and actions are in
@@ -215,7 +243,7 @@ per-user folder on desktops):
 | File | Content |
 |--|--|
 | `settings.conf` | `key=value` settings |
-| `mapping.conf` | `pad plain|select|start BUTTON ACTION` and `midi note|cc CHANNEL NUMBER ACTION` lines |
+| `mapping.conf` | `pad plain|select|start BUTTON ACTION`, `fn BUTTON ACTION` (the FN layer: a line of its own, so versions before it skip it) and `midi note|cc CHANNEL NUMBER ACTION` lines |
 | `cache/*.od2` | analysis per track (BPM, grid, waveform bands), keyed by path + size + mtime |
 | `cache/*.grid` | hand-edited beat grids |
 | `cache/*.stemoff` | stems' offset against their track (seconds), the match, the track's hash |
@@ -241,9 +269,9 @@ No audio or video hardware needed; runs faster than real time.
 `eqlow=`, `killhi` / `killmid` / `killlow`, `jog=`). Others: `xfade=`,
 `xcurve=`, `skin=` (1.1 numbers), `look=`, `pal=`, `wave=`, `shot=FILE.png`, `browser=1`, `settings=1`,
 `setsel=N`, `subsel=N`, `press=BUTTON`, `release=BUTTON`, `midi=B0_14_7F`,
-`outmode=`, `pflA=1`, `pflB=1`, `hpauto=0/1`, `kbhints=0/1`, `select=1` (hold SELECT), `bpmrange=K` (0 AUTO, K = 50+10K .. 2x), `waitlib` (wait for analysis), `stickAx=` / `stickAy=` / `stickBx=` / `stickBy=` (fake stick positions, -1..1), `fxstate`, `map=LBBAA` (layer L, button BB, action AA, e.g. `map=312`), `cuemix=`, `cuelvl=`, `mono`, `pq`,
+`outmode=`, `pflA=1`, `pflB=1`, `hpauto=0/1`, `kbhints=0/1`, `select=1` (hold SELECT), `start=1` (show the START layer), `fn=1` (hold FN), `eqstate` (log the EQ kills), `bpmrange=K` (0 AUTO, K = 50+10K .. 2x), `waitlib` (wait for analysis), `stickAx=` / `stickAy=` / `stickBx=` / `stickBy=` (fake stick positions, -1..1), `fxstate`, `map=LBBAA` (layer L: 0 plain, 1 SELECT, 2 START, 3 FN; button BB, action AA, e.g. `map=312`), `cuemix=`, `cuelvl=`, `mono`, `pq`,
 `fxAu` / `fxAd` / `fxBu` / `fxBd`, `hpfA` / `hpfB`, `editor=N`, `edseek=`,
-`edshift=`, `edbpm=`, `edbeat`, `edzoom=`, `edlog`, `edclose`, `state`,
+`edshift=`, `edbpm=`, `edbeat`, `edzoom=`, `edlog`, `edclose`, `state`, `mixstate` (mixer mode, its selections, faders and EQ),
 `vols`, `bench=FRAMES`. See `run_cmd()` in `main.c`.
 
 `OD2_RES=WxH` picks the screen size in test mode (default 720x720).
@@ -299,7 +327,9 @@ over the whole track -> candidates an octave apart form a family, and the
 sharpest family wins (this rejects the 2/3 and 4/3 tempos that off-beat hats
 create) -> start in 88-176 BPM and double while the off-beat holds the same
 kick (kick-band onsets on the half beat >= 70 % of the beat and >= 1.2x
-sharper kick fold at the double). It was tuned on house, tech house, techno,
+sharper kick fold at the double; to go above 233 the half beat must also
+carry >= 30 % of the beat's kick-band energy, so an off-beat bass note is
+not taken for a kick). It was tuned on house, tech house, techno,
 psytrance, hardstyle, hardcore and frenchcore up to 245, drum & bass, dubstep
 and hip-hop. With **Settings > BPM range** set
 (`g_bpm_lo` > 0), step 3 instead puts the tempo into `lo .. 2*lo`. The cache
