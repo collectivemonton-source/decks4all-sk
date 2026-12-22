@@ -288,6 +288,14 @@ static void remote_set(void) {
         } else if (!strcmp(a, "active")) { if (i < 0) i = sets_create(b); if (i >= 0) { sets_set_active(i); ui_toast("SET ACTIVE: %s", sets_name(i)); } }
         else if (!strcmp(a, "new")) { if (i < 0 && sets_create(b) >= 0) ui_toast("NEW SET: %s", b); }
         else if (!strcmp(a, "rename") && c && i >= 0) sets_rename(i, c);
+        else if (!strcmp(a, "automix")) {                     /* REMOTE_AUTOMIX_V1: automix<TAB>on|off */
+            int want = !strcmp(b, "on") || !strcmp(b, "1");
+            if ((g_set.automix != 0) != want) automix_toggle();
+        }
+        else if (!strcmp(a, "play") && (b[0] == 'A' || b[0] == 'B')) {   /* REMOTE_AUTOMIX_V1: play<TAB>A|B */
+            Deck *dk = &g_eng.deck[b[0] - 'A'];
+            if (dk->track && !dk->playing) deck_play(dk);
+        }
         else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
     }
     fclose(fp); remove(f);
