@@ -465,6 +465,87 @@ void mono_tick(double now) {          /* update unless the main screen already d
     float dt = g_upd_at > 0 ? (float)(now - g_upd_at) : 1 / 60.f; if (dt > 0.1f) dt = 0.1f;
     mono_update(dt, now);
 }
+/* LOOKS_V1: each image remembers its own look (locked faders + FX layers).
+ * Leaving an image saves it, coming back restores it. Kept in <images>/_looks.txt. */
+typedef struct { char name[128]; int lock; float v[MO_N]; int lon; float lwet[MONO_NLAYER]; } MonoLook;
+static MonoLook g_looks[MAXIMG];
+static int g_nlooks, g_looks_loaded, g_look_cur = -1;
+static void looks_path(char *p, size_t n) { snprintf(p, n, "%s/_looks.txt", g_dir); }
+static void looks_load(void) {
+    g_looks_loaded = 1; g_nlooks = 0;
+    char p[1100]; looks_path(p, sizeof p);
+    FILE *f = fopen(p, "r"); if (!f) return;
+    char ln[1024];
+    while (g_nlooks < MAXIMG && fgets(ln, sizeof ln, f)) {
+        MonoLook *L = &g_looks[g_nlooks]; memset(L, 0, sizeof *L);
+        char *t = strchr(ln, '\t'); if (!t) continue; *t++ = 0;
+        snprintf(L->name, sizeof L->name, "%s", ln);
+        int off = 0, k = 0;
+        if (sscanf(t, "%d %d%n", &L->lock, &L->lon, &off) != 2) continue;
+        t += off;
+        for (int i = 0; i < MO_N; i++) { L->v[i] = (float)strtod(t, &t); k++; }
+        for (int i = 0; i < MONO_NLAYER; i++) L->lwet[i] = (float)strtod(t, &t);
+        g_nlooks++;
+    }
+    fclose(f);
+}
+static void looks_save(void) {
+    char p[1100]; looks_path(p, sizeof p);
+    FILE *f = fopen(p, "w"); if (!f) return;
+    for (int i = 0; i < g_nlooks; i++) {
+        MonoLook *L = &g_looks[i];
+        fprintf(f, "%s\t%d %d", L->name, L->lock, L->lon);
+        for (int j = 0; j < MO_N; j++) fprintf(f, " %.3f", L->v[j]);
+        for (int j = 0; j < MONO_NLAYER; j++) fprintf(f, " %.3f", L->lwet[j]);
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+static MonoLook *look_find(const char *nm, int make) {
+    for (int i = 0; i < g_nlooks; i++) if (!strcmp(g_looks[i].name, nm)) return &g_looks[i];
+    if (!make || g_nlooks >= MAXIMG) return NULL;
+    MonoLook *L = &g_looks[g_nlooks++]; memset(L, 0, sizeof *L); snprintf(L->name, sizeof L->name, "%s", nm);
+    return L;
+}
+static void look_store(int img) {
+    if (img < 0 || img >= g_nimg || !g_names[img]) return;
+    int lock = 0, lon = 0;
+    for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) lock |= 1 << i;
+    for (int i = 0; i < MONO_NLAYER; i++) if (g_lon[i]) lon |= 1 << i;
+    MonoLook *L = look_find(g_names[img], lock || lon);
+    if (!L) return;
+    L->lock = lock; L->lon = lon;
+    for (int i = 0; i < MO_N; i++) L->v[i] = g_mono.ovr[i];
+    for (int i = 0; i < MONO_NLAYER; i++) L->lwet[i] = g_lwet[i];
+    looks_save();
+}
+static void look_apply(int img) {
+    for (int i = 0; i < MO_N; i++) { g_mono.lock[i] = 0; }
+    for (int i = 0; i < MONO_NLAYER; i++) g_lon[i] = 0;
+    MonoLook *L = img >= 0 && img < g_nimg && g_names[img] ? look_find(g_names[img], 0) : NULL;
+    if (!L) return;
+    for (int i = 0; i < MO_N; i++) if (L->lock >> i & 1) { g_mono.lock[i] = 1; g_mono.ovr[i] = L->v[i]; }
+    for (int i = 0; i < MONO_NLAYER; i++) { g_lon[i] = L->lon >> i & 1; g_lwet[i] = L->lwet[i] > 0 ? L->lwet[i] : g_lwet[i]; }
+}
+static void looks_track(int img) {
+    if (!g_looks_loaded) looks_load();
+    if (img == g_look_cur) return;
+    if (g_look_cur >= 0) look_store(g_look_cur);
+    look_apply(img);
+    g_look_cur = img;
+}
+/* tap the current image again: its look goes back to the music (no locks, no layers) */
+void mono_look_reset(void) {
+    for (int i = 0; i < MO_N; i++) { g_mono.lock[i] = 0; g_mono.held[i] = 0; g_mono.rel_at[i] = 0; }
+    for (int i = 0; i < MONO_NLAYER; i++) g_lon[i] = 0;
+    if (g_look_cur >= 0) look_store(g_look_cur);
+}
+int mono_look_saved(int img) {
+    if (img < 0 || img >= g_nimg || !g_names[img]) return 0;
+    if (img == g_look_cur) { for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) return 1; for (int i = 0; i < MONO_NLAYER; i++) if (g_lon[i]) return 1; return 0; }
+    MonoLook *L = look_find(g_names[img], 0); return L && (L->lock || L->lon);
+}
+
 void mono_update(float dt, double now) {
     if (!g_ready) mono_init(NULL);
     mono_rescan(now);
@@ -599,6 +680,7 @@ void mono_update(float dt, double now) {
     m.split = fminf(1, m.split / 12);
     if (mono_overridden(MO_SAT)) m.sat = g_mono.ovr[MO_SAT];
     m.img = g_idx[lead] + 1; m.nimg = g_nimg; m.lead = lead;
+    if (!g_plasma) looks_track(g_idx[lead]);            /* LOOKS_V1 */
     g_mono.mods = m;
 }
 

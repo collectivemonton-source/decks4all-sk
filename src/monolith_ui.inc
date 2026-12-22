@@ -52,6 +52,7 @@ int mono_touch(int x, int y, int what) {
         if (c < g_mono_grid.cols && k <= g_mono_grid.n + 1) {
             if (k == 0) { mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO (every 4 bars)" : "IMAGES: MANUAL (tap to trigger)"); }
             else if (k == 1) { char pm[160]; mono_paste(pm, sizeof pm); ui_toast("%s", pm); }   /* PASTE_V1 */
+            else if (k - 2 == mono_current()) { mono_look_reset(); ui_toast("IMAGE %02d  LOOK RESET", k - 1); }   /* LOOKS_V1 */
             else mono_pick(k - 2);
             return 1;
         }
@@ -124,6 +125,7 @@ static void draw_mono_help(int big) {
         { "",                    "CTRL + V",   "PASTE AN IMAGE FROM THE CLIPBOARD" },
         { "",                    "F11",        "FULLSCREEN" },
         { "TOUCH",               "MOUSE",      "FADERS, FX LAYERS, IMAGES: TAP / DRAG" },
+        { "",                    "",           "EACH IMAGE KEEPS ITS LOOK (LOCKED FADERS + FX). TAP IT AGAIN = RESET" },
     };
     int n = (int)(sizeof ROWS / sizeof ROWS[0]);
     int c1 = x0, c2 = x0 + (int)(SCREEN_W * 0.27f), c3 = x0 + (int)(SCREEN_W * 0.40f);
@@ -284,7 +286,7 @@ static void draw_monolith(void) {
             cols++; tw3 = (gw - (cols - 1) * gap) / cols; th3 = tw3 * 9 / 16; rows = (n + 2 + cols - 1) / cols;
         }
         if (n > 0 && tw3 > 24) {
-            text(F_SEMI, f1, gx, gy, (Col){ 150, 150, 150, 255 }, "IMAGES   TAP = TRIGGER   CTRL+V / PASTE = ADD FROM CLIPBOARD");
+            text(F_SEMI, f1, gx, gy, (Col){ 150, 150, 150, 255 }, "IMAGES   TAP = TRIGGER   TAP AGAIN = RESET LOOK   CTRL+V / PASTE = ADD");
             gy += f1 + 10;
             g_mono_grid.x = gx; g_mono_grid.y = gy; g_mono_grid.tw = tw3; g_mono_grid.th = th3; g_mono_grid.gap = gap; g_mono_grid.cols = cols; g_mono_grid.n = n;
             int cur = mono_current();
@@ -309,6 +311,7 @@ static void draw_monolith(void) {
                 else { cola(BLACK_, 90); fill(x, y, tw3, th3); }
                 char nb[12]; snprintf(nb, sizeof nb, "%02d", k - 1);
                 text(F_BOLD, f1 - 2, x + 5, y + 4, WHITE_, nb);
+                if (mono_look_saved(k - 2)) { col(MONO_MG); fill(x + tw3 - 14, y + 4, 10, 10); }   /* LOOKS_V1: has its own look */
             }
         } else g_mono_grid.n = 0;
     }

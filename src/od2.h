@@ -1066,7 +1066,9 @@ int  mono_auto(void);
 void mono_auto_toggle(void);
 int  mono_current(void);
 int  mono_paste(char *msg, size_t n);      /* PASTE_V1 */
-void mono_help_toggle(void);              /* HELP_V1 */
+void mono_help_toggle(void);
+void mono_look_reset(void);               /* LOOKS_V1 */
+int  mono_look_saved(int img);              /* HELP_V1 */
 #define MONO_NLAYER 6                     /* LAYERS_V1 */
 const char *mono_layer_name(int i);
 int   mono_layer_on(int i);
