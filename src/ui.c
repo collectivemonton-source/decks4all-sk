@@ -1244,10 +1244,25 @@ static int band_h(uint8_t v, float gain, int half) {
  * Same picture the old per-frame rectangles drew, built once. */
 static void wave_column(Uint32 *p, int pitch, int h, int cy, int half, const uint8_t m[NBANDS], float gain) {
     int hl = band_h(m[0], gain * BANDG[0], half), hm = band_h(m[1], gain * BANDG[1], half), hh = band_h(m[2], gain * BANDG[2], half);
-    Uint32 cb = argb(BG), cl = argb(LINE), c0 = argb(W_LOW), c1 = argb(W_MID), c2 = argb(W_HIGH);
+    Uint32 cb = argb(BG), cl = argb(LINE);
+    /* MONOLITH_IRIDESCENT_V1: the colour follows the distance from the centre line
+     * (cream > orange > magenta > violet), each band a little darker than the one above */
+    static Uint32 lut[3][64]; static int built;
+    if (!built) {
+        static const int K[4][3] = { { 255, 190, 225 }, { 255, 61, 154 }, { 170, 60, 255 }, { 255, 110, 40 } };
+        for (int b = 0; b < 3; b++) for (int i = 0; i < 64; i++) {
+            float t = i / 63.f * 3; int k = (int)t; if (k > 2) k = 2; float f = t - k;
+            float s = b == 2 ? 1.f : b == 1 ? 0.82f : 0.62f;
+            Col c = { (Uint8)((K[k][0] + (K[k + 1][0] - K[k][0]) * f) * s), (Uint8)((K[k][1] + (K[k + 1][1] - K[k][1]) * f) * s),
+                      (Uint8)((K[k][2] + (K[k + 1][2] - K[k][2]) * f) * s), 255 };
+            lut[b][i] = argb(c);
+        }
+        built = 1;
+    }
     for (int y = 0; y < h; y++) {
         int d = y > cy ? y - cy : cy - y;
-        Uint32 c = d <= hh ? c2 : d <= hm ? c1 : d <= hl ? c0 : (d == 0 ? cl : cb);
+        int i = half > 0 ? d * 63 / half : 0; if (i > 63) i = 63;
+        Uint32 c = d <= hh ? lut[2][i] : d <= hm ? lut[1][i] : d <= hl ? lut[0][i] : (d == 0 ? cl : cb);
         p[y * pitch] = c;
     }
 }

@@ -1872,7 +1872,9 @@ static void run_cmd(const char *c) {
     else if (IS("range")) { g_set.range_pct = (int)v; for (int k = 0; k < 2; k++) g_eng.deck[k].range = v / 100.0; }
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
-    else if (IS("mpick")) mono_pick((int)v);                              /* PICK_V1 test */
+    else if (IS("mpick")) mono_pick((int)v);
+    else if (IS("mlayer")) mono_layer_tap((int)v);                        /* LAYERS_V1 test */
+    else if (IS("mwet")) mono_layer_set_wet((float)v);                              /* PICK_V1 test */
     else if (IS("mtouch")) { int i = (int)v; if (i >= 0 && i < MO_N) { g_mono.ovr[i] = (float)(v - i) * 10; g_mono.held[i] = 1; g_mono.drag = i; } }   /* TOUCH_V1 test: i + value/10 */
     else if (IS("look")) { g_set.skin = (int)v; ui_apply_look(); }
     else if (IS("pal")) { g_set.palette = (int)v; ui_apply_look(); }
@@ -2553,6 +2555,11 @@ int main(int argc, char **argv) {
                     break;
                 case SDLK_F6:                          /* SETS_V1: the SETS screen */
                     if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) { if (g_ui.sets_open) g_ui.sets_open = 0; else sets_open_screen(); }
+                    break;
+                case SDLK_v:                           /* PASTE_V1: Ctrl+V pastes a picture into MONOLITH */
+                    if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_CTRL) && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+                        char m[160]; mono_paste(m, sizeof m); ui_toast("%s", m);
+                    }
                     break;
                 case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
                     if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }

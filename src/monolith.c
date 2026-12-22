@@ -25,6 +25,12 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
+extern int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
 
 #define MW 384
 #define MH 216
@@ -144,8 +150,9 @@ static void plasma(void) {           /* fallback: a few generated plasma frames 
 }
 /* RELOAD_V1: new pictures dropped in the folder while MONOLITH runs come in on
  * their own: the folder is looked at every 3 s, one new picture is read per frame. */
+static double g_rescan_next;
 static void mono_rescan(double now) {
-    static double next; static char *pend[256]; static int np, pi; static char pdir[1200];
+    static char *pend[256]; static int np, pi; static char pdir[1200];
     if (pi < np) {                                   /* read one pending picture */
         char p[2048]; snprintf(p, sizeof p, "%s/%s", pdir, pend[pi]);
         if (g_plasma) { for (int i = 0; i < g_nimg; i++) free(g_img[i]); g_nimg = 0; g_plasma = 0; g_idx[0] = g_idx[1] = 0; snprintf(g_dir, sizeof g_dir, "%s", pdir); }
@@ -155,8 +162,8 @@ static void mono_rescan(double now) {
         pend[pi++] = NULL;
         return;
     }
-    if (now < next) return;
-    next = now + 3;
+    if (now < g_rescan_next) return;
+    g_rescan_next = now + 3;
     np = pi = 0;
     for (int c = 0; c < 3 && !np; c++) {
         const char *dir = g_plasma ? g_cand[c] : g_dir;
@@ -174,6 +181,68 @@ static void mono_rescan(double now) {
         if (np) { snprintf(pdir, sizeof pdir, "%s", dir); qsort(pend, np, sizeof *pend, cmpstr); }
         if (!g_plasma) break;
     }
+}
+/* PASTE_V1: Ctrl+V / the PASTE tile: the picture on the clipboard (copied image,
+ * or image files copied in Explorer, or a path as text) goes into the images
+ * folder and comes in with the next rescan. */
+static int img_ext(const char *s) {
+    const char *x = strrchr(s, '.');
+    return x && (!SDL_strcasecmp(x, ".png") || !SDL_strcasecmp(x, ".jpg") || !SDL_strcasecmp(x, ".jpeg"));
+}
+int mono_paste(char *msg, size_t n) {
+    const char *dir = !g_plasma && g_dir[0] ? g_dir : g_cand[0][0] ? g_cand[0] : g_cand[1];
+    char stamp[64]; time_t t = time(NULL); struct tm *tm = localtime(&t);
+    strftime(stamp, sizeof stamp, "PASTE_%Y%m%d_%H%M%S", tm);
+    int added = 0;
+#ifdef _WIN32
+    CreateDirectoryA(dir, NULL);   /* parent may be missing; best effort */
+    if (!OpenClipboard(NULL)) { snprintf(msg, n, "CLIPBOARD BUSY, TRY AGAIN"); return 0; }
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+        HDROP h = (HDROP)GetClipboardData(CF_HDROP);
+        UINT cnt = h ? DragQueryFileA(h, 0xFFFFFFFF, NULL, 0) : 0;
+        for (UINT i = 0; i < cnt; i++) {
+            char src[MAX_PATH], dst[1400];
+            if (!DragQueryFileA(h, i, src, MAX_PATH) || !img_ext(src)) continue;
+            snprintf(dst, sizeof dst, "%s/%s_%u%s", dir, stamp, i, strrchr(src, '.'));
+            if (CopyFileA(src, dst, TRUE)) added++;
+        }
+    } else if (IsClipboardFormatAvailable(CF_DIB)) {
+        HGLOBAL g = GetClipboardData(CF_DIB);
+        const BITMAPINFOHEADER *bi = g ? (const BITMAPINFOHEADER *)GlobalLock(g) : NULL;
+        if (bi && (bi->biBitCount == 24 || bi->biBitCount == 32) && (bi->biCompression == BI_RGB || bi->biCompression == BI_BITFIELDS)) {
+            int w = bi->biWidth, h = bi->biHeight < 0 ? -bi->biHeight : bi->biHeight, bpp = bi->biBitCount / 8;
+            const unsigned char *px = (const unsigned char *)bi + bi->biSize + (bi->biCompression == BI_BITFIELDS && bi->biSize == 40 ? 12 : 0) + bi->biClrUsed * 4;
+            int stride = ((w * bi->biBitCount + 31) / 32) * 4;
+            unsigned char *rgb = (w > 0 && h > 0 && w < 20000 && h < 20000) ? malloc((size_t)w * h * 3) : NULL;
+            if (rgb) {
+                for (int y = 0; y < h; y++) {
+                    const unsigned char *row = px + (size_t)(bi->biHeight > 0 ? h - 1 - y : y) * stride;
+                    for (int x = 0; x < w; x++) { rgb[(y * w + x) * 3] = row[x * bpp + 2]; rgb[(y * w + x) * 3 + 1] = row[x * bpp + 1]; rgb[(y * w + x) * 3 + 2] = row[x * bpp]; }
+                }
+                char dst[1400]; snprintf(dst, sizeof dst, "%s/%s.png", dir, stamp);
+                if (stbi_write_png(dst, w, h, 3, rgb, w * 3)) added++;
+                free(rgb);
+            }
+        }
+        if (bi) GlobalUnlock(g);
+    } else if (IsClipboardFormatAvailable(CF_TEXT)) {
+        HGLOBAL g = GetClipboardData(CF_TEXT);
+        const char *s = g ? (const char *)GlobalLock(g) : NULL;
+        if (s) {
+            char src[1024]; snprintf(src, sizeof src, "%s", s); GlobalUnlock(g);
+            char *e = src + strlen(src); while (e > src && (e[-1] == '\r' || e[-1] == '\n' || e[-1] == ' ' || e[-1] == '"')) *--e = 0;
+            char *b = src; if (*b == '"') b++;
+            char dst[1400];
+            if (img_ext(b)) { snprintf(dst, sizeof dst, "%s/%s%s", dir, stamp, strrchr(b, '.')); if (CopyFileA(b, dst, TRUE)) added++; }
+        }
+    }
+    CloseClipboard();
+#else
+    (void)dir;
+#endif
+    if (added) { g_rescan_next = 0; snprintf(msg, n, "PASTED %d IMAGE%s", added, added > 1 ? "S" : ""); }
+    else snprintf(msg, n, "NO IMAGE ON THE CLIPBOARD (copy a picture or a .png / .jpg file)");
+    return added;
 }
 void mono_init(const char *data_dir) {
     if (g_ready) return;
@@ -258,6 +327,72 @@ static void read_deck(int k, double now, DeckIn *o) {
     o->kick = clampf((o->low - avg * 0.92f) * 4.0f, 0, 1);
     if (!d->playing) o->kick = 0;
     if (t->stem && d->stem_mute[STEM_DRM]) o->kick = 0;
+}
+
+/* ---- LAYERS_V1: FX layers stacked on top of the mix, each with its dry / wet ---- */
+static const char *LNAME[MONO_NLAYER] = { "KALEIDO", "MIRROR", "THERMAL", "FEEDBACK", "INVERT", "HUE" };
+static int   g_lon[MONO_NLAYER];
+static float g_lwet[MONO_NLAYER] = { 1, 1, 0.8f, 0.6f, 1, 1 };
+static int   g_lsel = -1;
+static uint32_t g_fb[MW * MH], g_ltmp[MW * MH];
+const char *mono_layer_name(int i) { return i >= 0 && i < MONO_NLAYER ? LNAME[i] : ""; }
+int   mono_layer_on(int i) { return i >= 0 && i < MONO_NLAYER && g_lon[i]; }
+float mono_layer_wet(int i) { return i >= 0 && i < MONO_NLAYER ? g_lwet[i] : 0; }
+int   mono_layer_sel(void) { return g_lsel; }
+void  mono_layer_tap(int i) {                            /* off -> on + selected; on + selected -> off; on -> selected */
+    if (i < 0 || i >= MONO_NLAYER) return;
+    if (!g_lon[i]) { g_lon[i] = 1; g_lsel = i; if (i == 3) memcpy(g_fb, g_out, sizeof g_fb); }
+    else if (g_lsel == i) { g_lon[i] = 0; g_lsel = -1; for (int k = 0; k < MONO_NLAYER; k++) if (g_lon[k]) g_lsel = k; }
+    else g_lsel = i;
+}
+void  mono_layer_set_wet(float v) { if (g_lsel >= 0) g_lwet[g_lsel] = v < 0 ? 0 : v > 1 ? 1 : v; }
+static void blend_into(const uint32_t *fx, float w) {
+    if (w >= 0.999f) { memcpy(g_out, fx, sizeof g_out); return; }
+    int a = (int)(w * 256), b = 256 - a;
+    for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], f = fx[i];
+        g_out[i] = RGB_((R_(c) * b + R_(f) * a) >> 8, (G_(c) * b + G_(f) * a) >> 8, (B_(c) * b + B_(f) * a) >> 8); }
+}
+static void fx_layers(double now, float kick) {
+    for (int L = 0; L < MONO_NLAYER; L++) {
+        if (!g_lon[L] || g_lwet[L] < 0.01f) continue;
+        uint32_t *t = g_ltmp;
+        if (L == 0) {                                    /* KALEIDO: 6 mirrored wedges, slowly turning */
+            float rot = (float)fmod(now * 0.25, 6.2831853), seg = 6.2831853f / 6, cx = MW / 2.f, cy = MH / 2.f;
+            for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+                float dx = (x - cx) / cy, dy = (y - cy) / cy, r = sqrtf(dx * dx + dy * dy), a = atan2f(dy, dx) + rot;
+                a = fmodf(a, seg); if (a < 0) a += seg; if (a > seg / 2) a = seg - a;
+                int sx = clampi((int)(cx + cosf(a) * r * cy * 1.0f), 0, MW - 1), sy = clampi((int)(cy + sinf(a) * r * cy), 0, MH - 1);
+                t[y * MW + x] = g_out[sy * MW + sx];
+            }
+        } else if (L == 1) {                             /* MIRROR: left half folded onto the right */
+            for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) t[y * MW + x] = g_out[y * MW + (x < MW / 2 ? x : MW - 1 - x)];
+        } else if (L == 2) {                             /* THERMAL: brightness to a heat palette */
+            static uint32_t pal[256]; static int built;
+            if (!built) { static const int K[6][3] = { { 0, 0, 0 }, { 60, 0, 120 }, { 200, 0, 160 }, { 255, 61, 90 }, { 255, 160, 30 }, { 255, 250, 210 } };
+                for (int i = 0; i < 256; i++) { float f = i / 255.f * 5; int k = (int)f; if (k > 4) k = 4; f -= k;
+                    pal[i] = RGB_((int)(K[k][0] + (K[k + 1][0] - K[k][0]) * f), (int)(K[k][1] + (K[k + 1][1] - K[k][1]) * f), (int)(K[k][2] + (K[k + 1][2] - K[k][2]) * f)); }
+                built = 1; }
+            for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i]; t[i] = pal[(R_(c) * 77 + G_(c) * 150 + B_(c) * 29) >> 8]; }
+        } else if (L == 3) {                             /* FEEDBACK: the last frame zoomed in under this one: a tunnel */
+            float z = 1.04f + kick * 0.06f, cx = MW / 2.f, cy = MH / 2.f;
+            for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
+                int sx = clampi((int)(cx + (x - cx) / z), 0, MW - 1), sy = clampi((int)(cy + (y - cy) / z), 0, MH - 1);
+                uint32_t f = g_fb[sy * MW + sx], c = g_out[y * MW + x];
+                t[y * MW + x] = RGB_(clampi((R_(f) * 220 >> 8) + (R_(c) >> 2), 0, 255), clampi((G_(f) * 220 >> 8) + (G_(c) >> 2), 0, 255), clampi((B_(f) * 220 >> 8) + (B_(c) >> 2), 0, 255));
+            }
+            memcpy(g_fb, t, sizeof g_fb);
+        } else if (L == 4) {                             /* INVERT */
+            for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i]; t[i] = RGB_(255 - R_(c), 255 - G_(c), 255 - B_(c)); }
+        } else {                                         /* HUE: colours turning around the wheel */
+            float a = (float)fmod(now * 0.6, 6.2831853), ca = cosf(a), sa = sinf(a);
+            float m00 = .299f + .701f * ca + .168f * sa, m01 = .587f - .587f * ca + .330f * sa, m02 = .114f - .114f * ca - .497f * sa;
+            float m10 = .299f - .299f * ca - .328f * sa, m11 = .587f + .413f * ca + .035f * sa, m12 = .114f - .114f * ca + .292f * sa;
+            float m20 = .299f - .3f * ca + 1.25f * sa, m21 = .587f - .588f * ca - 1.05f * sa, m22 = .114f + .886f * ca - .203f * sa;
+            for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i]; float r = R_(c), g = G_(c), b = B_(c);
+                t[i] = RGB_(clampi((int)(m00 * r + m01 * g + m02 * b), 0, 255), clampi((int)(m10 * r + m11 * g + m12 * b), 0, 255), clampi((int)(m20 * r + m21 * g + m22 * b), 0, 255)); }
+        }
+        blend_into(t, g_lwet[L]);
+    }
 }
 
 /* ---- one deck's layer ------------------------------------------------------- */
@@ -459,6 +594,7 @@ void mono_update(float dt, double now) {
             g_out[i] = RGB_(clampi(R_(c) + a, 0, 255), clampi(G_(c) + a / 2, 0, 255), clampi(B_(c) + a / 3, 0, 255)); }
     }
     memcpy(g_prev, g_out, sizeof g_prev);
+    fx_layers(now, kick);                              /* LAYERS_V1: touch FX layers on top, each with dry / wet */
     m.warp = fminf(1, m.warp / 20); m.pixel = fminf(1, (m.pixel - 1) / 15); m.sat = fminf(1, fabsf(m.sat - 1));
     m.split = fminf(1, m.split / 12);
     if (mono_overridden(MO_SAT)) m.sat = g_mono.ovr[MO_SAT];

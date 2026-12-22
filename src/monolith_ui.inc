@@ -6,12 +6,25 @@ static const Col MONO_OR = { 255, 90, 31, 255 }, MONO_MG = { 255, 61, 154, 255 }
 
 static struct { int x, w, y, rh, nx, ok; } g_mono_hit;
 static struct { int x, y, w, h; } g_mono_chip, g_mono_swap;
-static struct { int x, y, tw, th, gap, cols, n; } g_mono_grid;   /* PICK_V1: image trigger grid */
+static struct { int x, y, tw, th, gap, cols, n; } g_mono_grid;
+static struct { int x[MONO_NLAYER], w[MONO_NLAYER], y, h, sx, sw, sy, sh; } g_mono_lay;   /* LAYERS_V1 */   /* PICK_V1: image trigger grid */
 
 /* TOUCH_V1: finger / mouse on the faders. what: 0 down, 1 move, 2 up */
 int mono_touch(int x, int y, int what) {
     MonoState *g = &g_mono;
     int vtop = g_mono_hit.nx, vbot = g_mono_hit.ok;
+    if (g->drag == 100) {                           /* LAYERS_V1: dragging the dry / wet slider */
+        if (what == 2) { g->drag = -1; return 1; }
+        mono_layer_set_wet((float)(x - g_mono_lay.sx) / (g_mono_lay.sw > 0 ? g_mono_lay.sw : 1));
+        return 1;
+    }
+    if (what == 0 && y >= g_mono_lay.y && y < g_mono_lay.y + g_mono_lay.h) {
+        for (int i = 0; i < MONO_NLAYER; i++) if (x >= g_mono_lay.x[i] && x < g_mono_lay.x[i] + g_mono_lay.w[i]) { mono_layer_tap(i); return 1; }
+    }
+    if (what == 0 && g_mono_lay.sw && mono_layer_sel() >= 0 && y >= g_mono_lay.sy && y < g_mono_lay.sy + g_mono_lay.sh
+        && x >= g_mono_lay.sx - 20 && x < g_mono_lay.sx + g_mono_lay.sw + 20) {
+        g->drag = 100; mono_layer_set_wet((float)(x - g_mono_lay.sx) / g_mono_lay.sw); return 1;
+    }
     if (what == 2) {
         if (g->drag >= 0) { g->held[g->drag] = 0; if (!g->lock[g->drag]) g->rel_at[g->drag] = now_seconds(); g->drag = -1; return 1; }
         return 0;
@@ -28,9 +41,10 @@ int mono_touch(int x, int y, int what) {
     if (g_mono_grid.n && x >= g_mono_grid.x && y >= g_mono_grid.y) {   /* PICK_V1: tap a thumbnail */
         int c = (x - g_mono_grid.x) / (g_mono_grid.tw + g_mono_grid.gap), r = (y - g_mono_grid.y) / (g_mono_grid.th + g_mono_grid.gap);
         int k = r * g_mono_grid.cols + c;
-        if (c < g_mono_grid.cols && k <= g_mono_grid.n) {
+        if (c < g_mono_grid.cols && k <= g_mono_grid.n + 1) {
             if (k == 0) { mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO (every 4 bars)" : "IMAGES: MANUAL (tap to trigger)"); }
-            else mono_pick(k - 1);
+            else if (k == 1) { char pm[160]; mono_paste(pm, sizeof pm); ui_toast("%s", pm); }   /* PASTE_V1 */
+            else mono_pick(k - 2);
             return 1;
         }
     }
@@ -123,6 +137,38 @@ static void draw_monolith(void) {
     }
     text_r(F_SEMI, f1, SCREEN_W - 24, py + ph + 8, (Col){ 150, 150, 150, 255 }, "SELECT > PAGE   START > FINDER   HOLD SELECT > DECKS VIEW   TAP CLEAN > CLEAN OUTPUT   HOLD SELECT+START 2 s > QUIT");
 
+    /* ---- FX layers (top right, LAYERS_V1): tap = on / select / off, slider = dry / wet of the selected one ---- */
+    {
+        int lh = big ? 48 : 36, ly = py + ph + f1 + 22, lx = SCREEN_W - 24, gap = 6;
+        g_mono_lay.y = ly; g_mono_lay.h = lh;
+        for (int i = MONO_NLAYER - 1; i >= 0; i--) {
+            const char *nm = mono_layer_name(i);
+            int w = (int)text_w(F_BOLD, f3, nm) + (big ? 34 : 24);
+            lx -= w; g_mono_lay.x[i] = lx; g_mono_lay.w[i] = w;
+            int on = mono_layer_on(i), sel = mono_layer_sel() == i;
+            if (on) { col(MONO_MG); fill(lx, ly, w, lh); } else { cola(BLACK_, 160); fill(lx, ly, w, lh); cola(WHITE_, 80); frame(lx, ly, w, lh); }
+            if (sel) { col(WHITE_); frame(lx - 2, ly - 2, w + 4, lh + 4); frame(lx - 3, ly - 3, w + 6, lh + 6); }
+            text_c(F_BOLD, f3, lx + w / 2, ly + lh / 2 - f3 * 0.62f, on ? BLACK_ : WHITE_, nm);
+            if (on) { int ww = (int)((w - 8) * mono_layer_wet(i)); col(BLACK_); fill(lx + 4, ly + lh - 6, ww, 3); }
+            lx -= gap;
+        }
+        text_r(F_SEMI, f1, lx - 10, ly + lh / 2 - f1 * 0.6f, (Col){ 150, 150, 150, 255 }, "FX LAYERS");
+        int s = mono_layer_sel();
+        if (s >= 0) {
+            int sx = g_mono_lay.x[0] + 70, sw = SCREEN_W - 24 - 70 - sx, sy = ly + lh + 14, sh = big ? 44 : 34;
+            g_mono_lay.sx = sx; g_mono_lay.sw = sw; g_mono_lay.sy = sy; g_mono_lay.sh = sh;
+            cola(BLACK_, 150); fill(g_mono_lay.x[0], sy, SCREEN_W - 24 - g_mono_lay.x[0], sh);
+            text(F_BOLD, f1, g_mono_lay.x[0] + 10, sy + sh / 2 - f1 * 0.6f, (Col){ 160, 160, 160, 255 }, "DRY");
+            text_r(F_BOLD, f1, SCREEN_W - 34, sy + sh / 2 - f1 * 0.6f, MONO_MG, "WET");
+            float v = mono_layer_wet(s);
+            cola(WHITE_, 50); fill(sx, sy + sh / 2 - 2, sw, 4);
+            col(MONO_MG); fill(sx, sy + sh / 2 - 2, (int)(sw * v), 4);
+            fill(sx + (int)(sw * v) - 5, sy + 6, 10, sh - 12);
+            char vb[48]; snprintf(vb, sizeof vb, "%s  %03d", mono_layer_name(s), (int)lroundf(v * 100));
+            text_c(F_SEMI, f1 - 2, sx + sw / 2, sy - f1 + 2, (Col){ 200, 200, 200, 255 }, vb);
+        } else g_mono_lay.sw = 0;
+    }
+
     /* ---- modifiers (bottom right): big vertical touch faders with data (TOUCH_V1) ---- */
     struct { const char *n; float v; const char *src; } R8[MO_N] = {
         { "WARP", m->warp, "EQ LOW" }, { "SAT", m->sat, "EQ MID" }, { "PIXEL", m->pixel, "EQ HIGH" },
@@ -159,16 +205,16 @@ static void draw_monolith(void) {
         int n = m->nimg, gx = 24, gy = hy + hh + (big ? 44 : 32), gw = px0 - 8 - 24 - gx;
         int gbot = SCREEN_H - strips - f1 - 40, gap = big ? 8 : 6;
         int cols = 5, tw3 = (gw - (cols - 1) * gap) / cols, th3 = tw3 * 9 / 16;
-        int rows = (n + 1 + cols - 1) / cols;
+        int rows = (n + 2 + cols - 1) / cols;
         while (rows * (th3 + gap) + f1 + 10 > gbot - gy && cols < 10) {
-            cols++; tw3 = (gw - (cols - 1) * gap) / cols; th3 = tw3 * 9 / 16; rows = (n + 1 + cols - 1) / cols;
+            cols++; tw3 = (gw - (cols - 1) * gap) / cols; th3 = tw3 * 9 / 16; rows = (n + 2 + cols - 1) / cols;
         }
         if (n > 0 && tw3 > 24) {
-            text(F_SEMI, f1, gx, gy, (Col){ 150, 150, 150, 255 }, "IMAGES   TAP = TRIGGER");
+            text(F_SEMI, f1, gx, gy, (Col){ 150, 150, 150, 255 }, "IMAGES   TAP = TRIGGER   CTRL+V / PASTE = ADD FROM CLIPBOARD");
             gy += f1 + 10;
             g_mono_grid.x = gx; g_mono_grid.y = gy; g_mono_grid.tw = tw3; g_mono_grid.th = th3; g_mono_grid.gap = gap; g_mono_grid.cols = cols; g_mono_grid.n = n;
             int cur = mono_current();
-            for (int k = 0; k <= n; k++) {
+            for (int k = 0; k <= n + 1; k++) {
                 int x = gx + (k % cols) * (tw3 + gap), y = gy + (k / cols) * (th3 + gap);
                 if (k == 0) {
                     int on = mono_auto();
@@ -178,10 +224,16 @@ static void draw_monolith(void) {
                     text_c(F_SEMI, f1 - 2, x + tw3 / 2, y + th3 / 2 + 2, on ? BLACK_ : (Col){ 160, 160, 160, 255 }, on ? "4 BARS" : "OFF");
                     continue;
                 }
-                mono_thumb(R, k - 1, x, y, tw3, th3);
-                if (k - 1 == cur) { col(MONO_OR); frame(x - 2, y - 2, tw3 + 4, th3 + 4); frame(x - 3, y - 3, tw3 + 6, th3 + 6); }
+                if (k == 1) {                                   /* PASTE_V1 */
+                    cola(BLACK_, 170); fill(x, y, tw3, th3); cola(WHITE_, 120); frame(x, y, tw3, th3);
+                    text_c(F_BOLD, f3, x + tw3 / 2, y + th3 / 2 - f3, WHITE_, "PASTE");
+                    text_c(F_SEMI, f1 - 2, x + tw3 / 2, y + th3 / 2 + 2, (Col){ 160, 160, 160, 255 }, "CLIPBOARD");
+                    continue;
+                }
+                mono_thumb(R, k - 2, x, y, tw3, th3);
+                if (k - 2 == cur) { col(MONO_OR); frame(x - 2, y - 2, tw3 + 4, th3 + 4); frame(x - 3, y - 3, tw3 + 6, th3 + 6); }
                 else { cola(BLACK_, 90); fill(x, y, tw3, th3); }
-                char nb[8]; snprintf(nb, sizeof nb, "%02d", k);
+                char nb[12]; snprintf(nb, sizeof nb, "%02d", k - 1);
                 text(F_BOLD, f1 - 2, x + 5, y + 4, WHITE_, nb);
             }
         } else g_mono_grid.n = 0;

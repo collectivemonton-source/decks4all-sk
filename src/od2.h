@@ -1065,6 +1065,14 @@ void mono_pick(int i);                    /* PICK_V1 */
 int  mono_auto(void);
 void mono_auto_toggle(void);
 int  mono_current(void);
+int  mono_paste(char *msg, size_t n);      /* PASTE_V1 */
+#define MONO_NLAYER 6                     /* LAYERS_V1 */
+const char *mono_layer_name(int i);
+int   mono_layer_on(int i);
+float mono_layer_wet(int i);
+int   mono_layer_sel(void);
+void  mono_layer_tap(int i);
+void  mono_layer_set_wet(float v);
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
 const char *mono_image_dir(void);
 int  mono_image_count(void);
