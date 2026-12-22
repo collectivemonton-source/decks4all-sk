@@ -28,7 +28,7 @@
 
 #define MW 384
 #define MH 216
-#define MAXIMG 64
+#define MAXIMG 128
 
 extern unsigned char *stbi_load_from_memory(const unsigned char *buf, int len, int *x, int *y, int *comp, int req);
 extern void stbi_image_free(void *p);
@@ -48,6 +48,10 @@ static double g_hold_beat = -1;
 static int    g_mv[(MW / 8) * (MH / 8)][2];
 static uint32_t g_rng = 0x12345678u;
 static char   g_dir[1024];
+static char  *g_names[MAXIMG];      /* RELOAD_V1: file name of each loaded image (NULL = plasma) */
+static int    g_plasma;             /* the images are the generated plasma */
+static char   g_cand[3][1200];      /* folders looked at for images */
+static int    g_atl_dirty;
 MonoState g_mono;
 
 /* TOUCH_V1: a touched fader overrides its modifier. Held while the finger is
@@ -115,7 +119,11 @@ static int load_dir(const char *dir) {
     }
     closedir(d);
     qsort(names, n, sizeof *names, cmpstr);
-    for (int i = 0; i < n; i++) { char p[2048]; snprintf(p, sizeof p, "%s/%s", dir, names[i]); load_one(p); free(names[i]); }
+    for (int i = 0; i < n; i++) {
+        char p[2048]; snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+        int before = g_nimg; load_one(p);
+        if (g_nimg > before) g_names[g_nimg - 1] = names[i]; else free(names[i]);
+    }
     if (g_nimg) snprintf(g_dir, sizeof g_dir, "%s", dir);
     return g_nimg;
 }
@@ -132,17 +140,53 @@ static void plasma(void) {           /* fallback: a few generated plasma frames 
         }
         g_img[g_nimg++] = im;
     }
-    snprintf(g_dir, sizeof g_dir, "(plasma)");
+    snprintf(g_dir, sizeof g_dir, "(plasma)"); g_plasma = 1;
+}
+/* RELOAD_V1: new pictures dropped in the folder while MONOLITH runs come in on
+ * their own: the folder is looked at every 3 s, one new picture is read per frame. */
+static void mono_rescan(double now) {
+    static double next; static char *pend[256]; static int np, pi; static char pdir[1200];
+    if (pi < np) {                                   /* read one pending picture */
+        char p[2048]; snprintf(p, sizeof p, "%s/%s", pdir, pend[pi]);
+        if (g_plasma) { for (int i = 0; i < g_nimg; i++) free(g_img[i]); g_nimg = 0; g_plasma = 0; g_idx[0] = g_idx[1] = 0; snprintf(g_dir, sizeof g_dir, "%s", pdir); }
+        int before = g_nimg; load_one(p);
+        if (g_nimg > before) { g_names[g_nimg - 1] = pend[pi]; g_atl_dirty = 1; od2_log("monolith: new image %s", pend[pi]); }
+        else free(pend[pi]);
+        pend[pi++] = NULL;
+        return;
+    }
+    if (now < next) return;
+    next = now + 3;
+    np = pi = 0;
+    for (int c = 0; c < 3 && !np; c++) {
+        const char *dir = g_plasma ? g_cand[c] : g_dir;
+        if (!dir[0]) continue;
+        DIR *d = opendir(dir); if (!d) { if (!g_plasma) break; continue; }
+        struct dirent *e;
+        while ((e = readdir(d)) && np < 256 && g_nimg + np < MAXIMG) {
+            const char *x = strrchr(e->d_name, '.'); if (!x) continue;
+            if (SDL_strcasecmp(x, ".jpg") && SDL_strcasecmp(x, ".jpeg") && SDL_strcasecmp(x, ".png")) continue;
+            int have = 0;
+            for (int i = 0; i < g_nimg && !have; i++) if (g_names[i] && !strcmp(g_names[i], e->d_name)) have = 1;
+            if (!have) pend[np++] = strdup(e->d_name);
+        }
+        closedir(d);
+        if (np) { snprintf(pdir, sizeof pdir, "%s", dir); qsort(pend, np, sizeof *pend, cmpstr); }
+        if (!g_plasma) break;
+    }
 }
 void mono_init(const char *data_dir) {
     if (g_ready) return;
     g_ready = 1;
     g_mono.on = getenv("OD2_MONO") ? atoi(getenv("OD2_MONO")) : 1;
     g_mono.drag = -1;
-    char p[1200]; const char *base = SDL_GetBasePath();
-    if (base) { snprintf(p, sizeof p, "%smonolith/images", base); SDL_free((void *)base); if (load_dir(p)) goto done; }
-    if (data_dir && *data_dir) { snprintf(p, sizeof p, "%s/monolith/images", data_dir); if (load_dir(p)) goto done; }
-    if (load_dir("monolith/images")) goto done;
+    const char *base = SDL_GetBasePath();
+    if (base) { snprintf(g_cand[0], sizeof g_cand[0], "%smonolith/images", base); SDL_free((void *)base); }
+    if (data_dir && *data_dir) snprintf(g_cand[1], sizeof g_cand[1], "%s/monolith/images", data_dir);
+    snprintf(g_cand[2], sizeof g_cand[2], "monolith/images");
+    if (g_cand[0][0] && load_dir(g_cand[0])) goto done;
+    if (g_cand[1][0] && load_dir(g_cand[1])) goto done;
+    if (load_dir(g_cand[2])) goto done;
     plasma();
 done:
     g_idx[1] = g_nimg > 1 ? g_nimg / 2 : 0;
@@ -160,6 +204,8 @@ int  mono_current(void) { return g_mono.mods.img - 1; }
 static SDL_Renderer *g_atl_r; static SDL_Texture *g_atl;
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h) {
     if (i < 0 || i >= g_nimg) return;
+    if (g_atl_dirty && g_atl) { SDL_DestroyTexture(g_atl); g_atl = NULL; }
+    g_atl_dirty = 0;
     if (g_atl_r != r) { if (g_atl) SDL_DestroyTexture(g_atl); g_atl = NULL; g_atl_r = r; }
     if (!g_atl) {
         int rows = (g_nimg + 7) / 8;
@@ -286,6 +332,7 @@ void mono_tick(double now) {          /* update unless the main screen already d
 }
 void mono_update(float dt, double now) {
     if (!g_ready) mono_init(NULL);
+    mono_rescan(now);
     g_upd_at = now;
     g_t += dt;
     MonoMods m; memset(&m, 0, sizeof m);
