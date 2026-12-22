@@ -1291,7 +1291,9 @@ static void press(int b) {
      * releasing START cannot accidentally dispatch its plain BROWSE action. */
     if (b != B_START && b != B_SELECT && g_held[B_START] && g_start_armed) g_start_used = 1;
     if (b == B_SELECT && g_held[B_START] && g_start_armed && !g_ui.settings && !g_ed.open && !g_ui.browser) {
-        g_start_used = 1; automix_toggle(); return;   /* START + SELECT: AUTOMIX on / off */
+        g_start_used = 1; automix_toggle();   /* START + SELECT: AUTOMIX on / off */
+        g_ui.sel_used = 1; g_ui.sel_down_at = SDL_GetTicks();   /* MONOLITH: this SELECT is not a tap / long hold */
+        return;
     }
     if (b != B_SELECT && g_held[B_SELECT]) g_ui.sel_used = 1;   /* SELMODE_V1: SELECT was a modifier, not a tap */
     if (b == B_SELECT) {
@@ -1374,7 +1376,7 @@ static void release(int b) {
     }
     if (b == B_SELECT && !g_ui.sel_used && g_ui.browser && g_sk.open && !g_sk.kb && !g_sk.login && !g_ui.settings && !g_ed.open
         && SDL_GetTicks() - g_ui.sel_down_at < 500) sk_login_open();   /* SK_LOGIN_V1: a SELECT tap in the launcher */
-    if (b == B_SELECT && !g_ui.sel_used && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+    if (b == B_SELECT && !g_ui.sel_used && !g_held[B_START] && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
         /* SELMODE_V1: SELECT alone, with no other button or stick: a tap steps the
          * mode, half a second or more goes back to NORMAL */
         if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
