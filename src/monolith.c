@@ -263,7 +263,8 @@ done:
 }
 const char *mono_image_dir(void) { return g_dir; }
 /* PICK_V1: trigger an image by touch (both decks show it), auto rotation on / off */
-void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; g_idx[0] = g_idx[1] = i; }
+static void looks_track(int img);
+void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; g_idx[0] = g_idx[1] = i; if (!g_plasma) looks_track(i); }
 int  mono_auto(void) { return g_auto; }
 void mono_auto_toggle(void) { g_auto = !g_auto; }
 int  mono_current(void) { return g_mono.mods.img - 1; }
@@ -519,11 +520,11 @@ static void look_store(int img) {
     for (int i = 0; i < MONO_NLAYER; i++) L->lwet[i] = g_lwet[i];
     looks_save();
 }
-static void look_apply(int img) {
+static void look_apply(int img) {          /* LOOKS_V2: no saved look = keep what is on now */
+    MonoLook *L = img >= 0 && img < g_nimg && g_names[img] ? look_find(g_names[img], 0) : NULL;
+    if (!L || !(L->lock || L->lon)) return;
     for (int i = 0; i < MO_N; i++) { g_mono.lock[i] = 0; }
     for (int i = 0; i < MONO_NLAYER; i++) g_lon[i] = 0;
-    MonoLook *L = img >= 0 && img < g_nimg && g_names[img] ? look_find(g_names[img], 0) : NULL;
-    if (!L) return;
     for (int i = 0; i < MO_N; i++) if (L->lock >> i & 1) { g_mono.lock[i] = 1; g_mono.ovr[i] = L->v[i]; }
     for (int i = 0; i < MONO_NLAYER; i++) { g_lon[i] = L->lon >> i & 1; g_lwet[i] = L->lwet[i] > 0 ? L->lwet[i] : g_lwet[i]; }
 }
@@ -680,7 +681,8 @@ void mono_update(float dt, double now) {
     m.split = fminf(1, m.split / 12);
     if (mono_overridden(MO_SAT)) m.sat = g_mono.ovr[MO_SAT];
     m.img = g_idx[lead] + 1; m.nimg = g_nimg; m.lead = lead;
-    if (!g_plasma) looks_track(g_idx[lead]);            /* LOOKS_V1 */
+    /* LOOKS_V2: looks change only when an image is tapped (mono_pick), never on the
+     * AUTO 4-bar rotation or a hot-cue jump, so FX layers and locks stay on */
     g_mono.mods = m;
 }
 
