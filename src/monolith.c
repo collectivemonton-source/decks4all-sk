@@ -38,8 +38,6 @@ typedef struct { uint32_t px[MW * MH]; } Img;
 static Img   *g_img[MAXIMG];
 static int    g_nimg;
 static uint32_t g_out[MW * MH], g_prev[MW * MH], g_hold[MW * MH], g_lay[2][MW * MH];
-static SDL_Texture *g_tex, *g_scan;
-static SDL_Renderer *g_r;
 static int    g_ready;
 static float  g_t;
 static int    g_idx[2] = { 0, 0 };
@@ -250,8 +248,15 @@ static void blur(uint32_t *p, int rad) {
     }
 }
 
+static double g_upd_at;
+void mono_tick(double now) {          /* update unless the main screen already did this frame */
+    if (now - g_upd_at < 0.008) return;
+    float dt = g_upd_at > 0 ? (float)(now - g_upd_at) : 1 / 60.f; if (dt > 0.1f) dt = 0.1f;
+    mono_update(dt, now);
+}
 void mono_update(float dt, double now) {
     if (!g_ready) mono_init(NULL);
+    g_upd_at = now;
     g_t += dt;
     MonoMods m; memset(&m, 0, sizeof m);
     DeckIn in[2];
@@ -384,32 +389,44 @@ void mono_update(float dt, double now) {
     g_mono.mods = m;
 }
 
-/* Draw the frame to the renderer at (x, y, w, h); scanlines on top. */
+/* Draw the frame to the renderer at (x, y, w, h); LED mask on top.
+ * Two renderers can draw it (the main screen and the clean output). */
+typedef struct { SDL_Renderer *r; SDL_Texture *tex, *scan; } MonoTarget;
+static MonoTarget g_tg[2];
 void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
-    if (r != g_r) { if (g_tex) SDL_DestroyTexture(g_tex); if (g_scan) SDL_DestroyTexture(g_scan); g_tex = g_scan = NULL; g_r = r; }
-    if (!g_tex) {
+    MonoTarget *t = NULL;
+    for (int i = 0; i < 2 && !t; i++) if (g_tg[i].r == r) t = &g_tg[i];
+    for (int i = 0; i < 2 && !t; i++) if (!g_tg[i].r) { t = &g_tg[i]; t->r = r; }
+    if (!t) { t = &g_tg[0]; if (t->tex) SDL_DestroyTexture(t->tex); if (t->scan) SDL_DestroyTexture(t->scan); memset(t, 0, sizeof *t); t->r = r; }
+    if (!t->tex) {
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
-        g_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MW, MH);
-        if (g_tex) SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE);
+        t->tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MW, MH);
+        if (t->tex) SDL_SetTextureBlendMode(t->tex, SDL_BLENDMODE_NONE);
         /* LED mask: every image pixel gets a dark bottom row and right column (4x4 cells) */
-        g_scan = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, MW * 4, MH * 4);
-        if (g_scan) {
+        t->scan = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, MW * 4, MH * 4);
+        if (t->scan) {
             uint32_t *s = malloc(MW * 4 * MH * 4 * 4);
             if (s) {
                 for (int yy = 0; yy < MH * 4; yy++) for (int xx = 0; xx < MW * 4; xx++)
                     s[yy * MW * 4 + xx] = (yy % 4 == 3 || xx % 4 == 3) ? 0x50000000u : 0x00000000u;
-                SDL_UpdateTexture(g_scan, NULL, s, MW * 4 * 4); free(s);
+                SDL_UpdateTexture(t->scan, NULL, s, MW * 4 * 4); free(s);
             }
-            SDL_SetTextureBlendMode(g_scan, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureBlendMode(t->scan, SDL_BLENDMODE_BLEND);
         }
     }
-    if (!g_tex) return;
-    SDL_UpdateTexture(g_tex, NULL, g_out, MW * 4);
-    /* cover the target keeping 16:9 */
+    if (!t->tex) return;
+    SDL_UpdateTexture(t->tex, NULL, g_out, MW * 4);
     float s = fmaxf((float)w / MW, (float)h / MH);
     SDL_Rect dst = { x + (int)((w - MW * s) / 2), y + (int)((h - MH * s) / 2), (int)(MW * s), (int)(MH * s) };
     SDL_Rect clip = { x, y, w, h }; SDL_RenderSetClipRect(r, &clip);
-    SDL_RenderCopy(r, g_tex, NULL, &dst);
-    if (g_scan && s >= 2.5f) SDL_RenderCopy(r, g_scan, NULL, &dst);
+    SDL_RenderCopy(r, t->tex, NULL, &dst);
+    if (t->scan && s >= 2.5f) SDL_RenderCopy(r, t->scan, NULL, &dst);
     SDL_RenderSetClipRect(r, NULL);
+}
+void mono_forget(SDL_Renderer *r) {
+    for (int i = 0; i < 2; i++) if (g_tg[i].r == r) {
+        if (g_tg[i].tex) SDL_DestroyTexture(g_tg[i].tex);
+        if (g_tg[i].scan) SDL_DestroyTexture(g_tg[i].scan);
+        memset(&g_tg[i], 0, sizeof g_tg[i]);
+    }
 }

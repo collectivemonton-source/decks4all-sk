@@ -2103,6 +2103,39 @@ static int run_test(void) {
 static SDL_Window *secondary;
 static SDL_Renderer *second_renderer;
 
+/* CLEAN_V1: the clean output -- only the MONOLITH visual, no HUD, faders or
+ * waveforms. On a second monitor it fills it (borderless); with one monitor
+ * it is a 1280x720 window that OBS can capture. */
+static SDL_Window *g_clean_win;
+static SDL_Renderer *g_clean_r;
+int mono_clean_open(void) { return g_clean_win != NULL; }
+void mono_clean_toggle(void) {
+    if (g_clean_win) {
+        if (g_clean_r) { mono_forget(g_clean_r); SDL_DestroyRenderer(g_clean_r); }
+        SDL_DestroyWindow(g_clean_win); g_clean_win = NULL; g_clean_r = NULL;
+        ui_toast("CLEAN OUTPUT OFF"); return;
+    }
+    int n = SDL_GetNumVideoDisplays();
+    SDL_Rect b = { 0, 0, 1280, 720 };
+    Uint32 fl = SDL_WINDOW_SHOWN;
+    if (n > 1 && SDL_GetDisplayBounds(1, &b) == 0) fl |= SDL_WINDOW_BORDERLESS;
+    else { b.x = SDL_WINDOWPOS_CENTERED; b.y = SDL_WINDOWPOS_CENTERED; b.w = 1280; b.h = 720; fl |= SDL_WINDOW_RESIZABLE; }
+    g_clean_win = SDL_CreateWindow("MONOLITH CLEAN", b.x, b.y, b.w, b.h, fl);
+    if (!g_clean_win) { ui_toast("CLEAN OUTPUT: %s", SDL_GetError()); return; }
+    g_clean_r = SDL_CreateRenderer(g_clean_win, -1, SDL_RENDERER_ACCELERATED);
+    if (!g_clean_r) g_clean_r = SDL_CreateRenderer(g_clean_win, -1, SDL_RENDERER_SOFTWARE);
+    od2_log("clean output: %s, %dx%d", n > 1 ? "monitor 2" : "window", b.w, b.h);
+    ui_toast(n > 1 ? "CLEAN OUTPUT ON MONITOR 2" : "CLEAN OUTPUT WINDOW (capture it in OBS)");
+}
+static void mono_clean_draw(void) {
+    if (!g_clean_r) return;
+    mono_tick(now_seconds());
+    int w, h; SDL_GetRendererOutputSize(g_clean_r, &w, &h);
+    SDL_SetRenderDrawColor(g_clean_r, 0, 0, 0, 255); SDL_RenderClear(g_clean_r);
+    mono_draw(g_clean_r, 0, 0, w, h);
+    SDL_RenderPresent(g_clean_r);
+}
+
 static void close_second(void) {
     if (second_renderer) {
         SDL_DestroyRenderer(second_renderer);
@@ -2243,6 +2276,10 @@ int main(int argc, char **argv) {
     g_ui.show_pad_debug = envi("OD2_PAD_DEBUG", 0);
     g_ui.kb_hints = g_desktop && !g_gc && !g_joy;  /* a computer with no gamepad: key names */
     if (!audio_ok) ui_toast("NO AUDIO DEVICE -- check log.txt");
+    {   /* CLEAN_V1: OD2_MONO_CLEAN=1 always, =auto only with a second monitor */
+        const char *c = getenv("OD2_MONO_CLEAN");
+        if (c && (!strcmp(c, "1") || (!strcmp(c, "auto") && SDL_GetNumVideoDisplays() > 1))) mono_clean_toggle();
+    }
     g_ui.browser = 1;
     if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;   /* start on the first thing in the folder */
 
@@ -2264,6 +2301,8 @@ int main(int argc, char **argv) {
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {
                     if (secondary && e.window.windowID==SDL_GetWindowID(secondary)) {
                         g_set.dual=0; close_second(); settings_save();
+                    } else if (g_clean_win && e.window.windowID==SDL_GetWindowID(g_clean_win)) {
+                        mono_clean_toggle();                /* CLEAN_V1 */
                     } else if (e.window.windowID==SDL_GetWindowID(win)) QUIT("window closed");
                 }
                 break;
@@ -2362,6 +2401,7 @@ int main(int argc, char **argv) {
                 }
                 break;
                         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
+                if (g_clean_win && e.button.windowID == SDL_GetWindowID(g_clean_win)) break;   /* CLEAN_V1: no input there */
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open && e.button.button == SDL_BUTTON_LEFT) {   /* Soulseek panel */
                     if (e.type == SDL_MOUSEBUTTONDOWN) sk_click(e.button.x, e.button.y);
                     break;
@@ -2471,6 +2511,9 @@ int main(int argc, char **argv) {
                 case SDLK_F6:                          /* SETS_V1: the SETS screen */
                     if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) { if (g_ui.sets_open) g_ui.sets_open = 0; else sets_open_screen(); }
                     break;
+                case SDLK_F9:                          /* CLEAN_V1: clean output on / off */
+                    if (e.type == SDL_KEYDOWN) mono_clean_toggle();
+                    break;
                 case SDLK_F5:                          /* AUTOMIX on / off */
                     if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) automix_toggle();
                     break;
@@ -2515,6 +2558,7 @@ int main(int argc, char **argv) {
         double drawn = now_seconds();
         work_acc += drawn - now; work_n++;
         SDL_RenderPresent(r);
+        mono_clean_draw();                             /* CLEAN_V1 */
         frames++;
         if (now - fps_t >= 1) { g_ui.fps = frames / (float)(now - fps_t); frames = 0; fps_t = now; }
         if (now >= next_mem) {

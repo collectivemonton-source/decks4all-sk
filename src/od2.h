@@ -1056,6 +1056,10 @@ extern MonoState g_mono;
 void mono_init(const char *data_dir);
 void mono_update(float dt, double now);
 void mono_draw(SDL_Renderer *r, int x, int y, int w, int h);
+void mono_forget(SDL_Renderer *r);
+void mono_tick(double now);
+void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (visual only) */
+int  mono_clean_open(void);
 const char *mono_image_dir(void);
 int  mono_image_count(void);
 

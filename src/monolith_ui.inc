@@ -5,6 +5,7 @@
 static const Col MONO_OR = { 255, 90, 31, 255 }, MONO_MG = { 255, 61, 154, 255 };
 
 static struct { int x, w, y, rh, nx, ok; } g_mono_hit;
+static struct { int x, y, w, h; } g_mono_chip;
 
 /* TOUCH_V1: finger / mouse on the faders. what: 0 down, 1 move, 2 up */
 int mono_touch(int x, int y, int what) {
@@ -19,6 +20,9 @@ int mono_touch(int x, int y, int what) {
         float v = (float)(vbot - y) / (vbot > vtop ? vbot - vtop : 1);
         g->ovr[g->drag] = v < 0 ? 0 : v > 1 ? 1 : v;
         return 1;
+    }
+    if (x >= g_mono_chip.x && x < g_mono_chip.x + g_mono_chip.w && y >= g_mono_chip.y && y < g_mono_chip.y + g_mono_chip.h) {
+        mono_clean_toggle(); return 1;               /* CLEAN_V1: tap the chip */
     }
     if (!g_mono_hit.w || y < g_mono_hit.y - 8 || y > g_mono_hit.rh + 8 || x < g_mono_hit.x) return 0;
     int i = (x - g_mono_hit.x) / g_mono_hit.w;
@@ -67,6 +71,7 @@ static void draw_monolith(void) {
         char a[260], t[260];
         mono_upper(t, sizeof t, d->track->title[0] ? d->track->title : "UNTITLED");
         mono_upper(a, sizeof a, d->track->artist);
+        if (strchr(a, '\\') || strchr(a, '/') || strchr(a, ':')) a[0] = 0;   /* a folder path, not an artist */
         snprintf(title, sizeof title, "%s", t);
         double bpm = d->track->bpm * (1 + d->tempo);
         snprintf(sub, sizeof sub, "%s%sDECK %c  /  %.1f BPM%s%s%s", a, a[0] ? "  //  " : "", 'A' + lead, bpm,
@@ -103,7 +108,7 @@ static void draw_monolith(void) {
         else { cola(BLACK_, 150); fill(px, py, (int)w, ph); cola(WHITE_, 70); frame(px, py, (int)w, ph); text(F_BOLD, f3, px + 11, py + 6, (Col){ 190, 190, 190, 255 }, PG[i]); }
         px -= 6;
     }
-    text_r(F_SEMI, f1, SCREEN_W - 24, py + ph + 8, (Col){ 150, 150, 150, 255 }, "SELECT > PAGE   START > FINDER   HOLD SELECT > DECKS VIEW");
+    text_r(F_SEMI, f1, SCREEN_W - 24, py + ph + 8, (Col){ 150, 150, 150, 255 }, "SELECT > PAGE   START > FINDER   HOLD SELECT > DECKS VIEW   F9 / TAP CLEAN > CLEAN OUTPUT");
 
     /* ---- modifiers (bottom right): big vertical touch faders with data (TOUCH_V1) ---- */
     struct { const char *n; float v; const char *src; } R8[MO_N] = {
@@ -138,9 +143,11 @@ static void draw_monolith(void) {
 
     /* ---- image counter, kick (bottom left, over the strips) ---- */
     char ic[160];
-    snprintf(ic, sizeof ic, "IMG %02d/%02d   KICK", m->img, m->nimg);
+    snprintf(ic, sizeof ic, "%s   IMG %02d/%02d   KICK", mono_clean_open() ? "CLEAN ON" : "CLEAN OFF", m->img, m->nimg);
     int iy = SCREEN_H - strips - f1 - 12;
+    g_mono_chip.x = 18; g_mono_chip.y = iy - 14; g_mono_chip.w = (int)text_w(F_SEMI, f1, ic) + 90; g_mono_chip.h = f1 + 30;
     cola(BLACK_, 140); fill(18, iy - 4, (int)text_w(F_SEMI, f1, ic) + 90, f1 + 10);
+    if (mono_clean_open()) { col(MONO_MG); fill(18, iy - 4, 3, f1 + 10); }
     text(F_SEMI, f1, 24, iy, (Col){ 200, 200, 200, 255 }, ic);
     mono_bar((int)(24 + text_w(F_SEMI, f1, ic) + 10), iy + f1 / 2, 56, m->kick, MONO_MG);
 
