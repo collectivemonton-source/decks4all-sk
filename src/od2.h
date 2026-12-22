@@ -1007,7 +1007,7 @@ extern SkState g_sk;
 extern const char *const SK_KEYS[SK_KROWS - 1][SK_KCOLS];
 extern const char *const SK_KEYS_UP[SK_KROWS - 1][SK_KCOLS];   /* SK_LOGIN_V1 shifted, account screen */
 extern int g_sk_shift;
-extern int g_sets_chip_x0, g_sets_chip_x1, g_chip_x0[3], g_chip_x1[3];   /* SETS_V2: where the launcher drew the SETS chip */
+extern int g_sets_chip_x0, g_sets_chip_x1, g_chip_x0[3], g_chip_x1[3], g_sk_gear_x0, g_sk_gear_x1;   /* SETS_V2: where the launcher drew the SETS chip */
 extern const char *const SET_KEYS[SK_KROWS - 1][SK_KCOLS];   /* SETS_V2 rename keyboard */
 int sk_xbox(void);                       /* 1: the pad prints Xbox labels (A bottom, Y top) */
 /* tempo analysis range (analysis.c): 0 = AUTO, else the lowest BPM of a one-octave range

@@ -2462,21 +2462,50 @@ static void draw_sets(void) {
     }
 }
 
-int g_sets_chip_x0 = -1, g_sets_chip_x1 = -1, g_chip_x0[3], g_chip_x1[3];   /* SETS_V2: chip spans, for clicks */
+int g_sets_chip_x0 = -1, g_sets_chip_x1 = -1, g_chip_x0[3], g_chip_x1[3];
+int g_sk_gear_x0 = -1, g_sk_gear_x1 = -1;            /* MONO_FINDER_V1: the settings gear */   /* SETS_V2: chip spans, for clicks */
 static void draw_soulseek(void) {
     const int W = SCREEN_W, H = SCREEN_H, u14 = SK_U(14), u24 = SK_U(24), u32 = SK_U(32);
     char b[512], nm[256];
     Col card = mixc(BG, WHITE_, 0.07f), card2 = mixc(BG, WHITE_, 0.13f);
-    col(BG); fill(0, 0, W, H);
-    /* a wash of the highlighted track's colour behind the top, as launchers do */
-    Col acc = g_sk.n ? sk_hue(g_sk.e[g_sk.sel].name) : DECKC[0];
-    grad(0, 0, W, SK_U(420), mixc(BG, acc, 0.38f), BG);
+    const int mono = g_mono.on;                       /* MONO_FINDER_V1: see-through, over the visual */
+    const Col PINK = { 255, 61, 154, 255 };
+    Col acc;
+    if (mono) {
+        mono_tick(now_seconds()); mono_draw(R, 0, 0, W, H);
+        cola(BLACK_, 165); fill(0, 0, W, H);
+        grad(0, 0, W, SK_U(300), rgba(0, 0, 0, 120), rgba(0, 0, 0, 0));
+        card = rgba(255, 255, 255, 22); card2 = rgba(255, 255, 255, 48);
+        acc = PINK;
+        col(WHITE_); fill(u32, SK_U(22), SK_U(5), SK_HDR - SK_U(44));
+        text(F_SEMI, H >= 1000 ? 15 : 12, u32 + SK_U(20), SK_HDR / 2.f - SK_U(20), rgba(170, 170, 170, 255), "MONOLITH  //  FINDER");
+        text(F_BOLD, H >= 1000 ? 30 : 21, u32 + SK_U(20), SK_HDR / 2.f - SK_U(2), TEXT, "TRACKS");
+        /* the settings gear, left of the search pill */
+        float gs = SK_HDR - SK_U(36), gx1 = W * 0.27f - SK_U(18), gx0 = gx1 - gs, gy0 = SK_U(18), gcx = (gx0 + gx1) / 2, gcy = gy0 + gs / 2;
+        g_sk_gear_x0 = (int)gx0; g_sk_gear_x1 = (int)gx1;
+        cola(BLACK_, 150); fill((int)gx0, (int)gy0, (int)gs, (int)gs); col(PINK); frame((int)gx0, (int)gy0, (int)gs, (int)gs);
+        float ro = gs * 0.34f, ri = gs * 0.16f;
+        col(WHITE_);
+        for (int k = 0; k < 8; k++) {                  /* eight teeth round a ring */
+            float a = k * 0.785398f, tx = gcx + cosf(a) * ro, ty = gcy + sinf(a) * ro, t = gs * 0.075f;
+            disc(tx, ty, t);
+        }
+        disc(gcx, gcy, ro * 0.92f); cola(BLACK_, 255); disc(gcx, gcy, ri);
+    } else {
+        g_sk_gear_x0 = g_sk_gear_x1 = -1;
+        col(BG); fill(0, 0, W, H);
+        /* a wash of the highlighted track's colour behind the top, as launchers do */
+        acc = g_sk.n ? sk_hue(g_sk.e[g_sk.sel].name) : DECKC[0];
+        grad(0, 0, W, SK_U(420), mixc(BG, acc, 0.38f), BG);
+    }
 
     /* top bar: name, search pill, status */
+    if (!mono) {
     col(TEXT); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(17)); { Col h = BG; col(h); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(5)); }
     col(acc); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(3));
     text(F_BOLD, SK_U(30) >= 26 ? 24 : 17, u32 + SK_U(40), SK_HDR / 2.f - SK_U(16), TEXT, "decks4all");
     text(F_BOLD, H >= 1000 ? 15 : 13, u32 + SK_U(40), SK_HDR / 2.f + SK_U(8), acc.r + acc.g + acc.b > 60 ? mixc(acc, WHITE_, 0.35f) : TEXT, "VERSI\xC3\x93N MONTON");
+    }
     float px0 = W * 0.27f, px1 = fminf(W * 0.73f, (float)(W - u32 - SK_ACCT_W - u14)), py0 = SK_U(16), py1 = SK_HDR - SK_U(16);
     if (g_sk.kb) sk_pill(px0 - 4, py0 - 4, px1 + 4, py1 + 4, acc);   /* SK_OSK_V4: lit while typing */
     sk_pill(px0, py0, px1, py1, g_sk.typed || g_sk.kb ? card2 : card);

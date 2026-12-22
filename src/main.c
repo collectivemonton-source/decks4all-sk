@@ -692,6 +692,7 @@ static void sk_click(int x, int y) {
         return;
     }
     if (y < SK_HDR && x >= SCREEN_W - SK_U(32) - SK_ACCT_W) { sk_login_open(); return; }
+    if (y < SK_HDR && x >= g_sk_gear_x0 && x < g_sk_gear_x1) { g_ui.settings = 1; return; }   /* MONO_FINDER_V1 gear */
     if (y < SK_HDR) { if (x > SCREEN_W * 0.27f && x < SCREEN_W - SK_U(32) - SK_ACCT_W) sk_kb_open(); else if (g_sk.typed) sk_send_query(); return; }
     if (y >= SK_CHIPY && y < SK_CHIPY + SK_CHIPH) {
         for (int c = 0; c < 3; c++) if (x >= g_chip_x0[c] && x < g_chip_x1[c]) { sk_filter(c); return; }
