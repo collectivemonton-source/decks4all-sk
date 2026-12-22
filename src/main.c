@@ -1859,6 +1859,7 @@ static void run_cmd(const char *c) {
     else if (IS("range")) { g_set.range_pct = (int)v; for (int k = 0; k < 2; k++) g_eng.deck[k].range = v / 100.0; }
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
+    else if (IS("mtouch")) { int i = (int)v; if (i >= 0 && i < MO_N) { g_mono.ovr[i] = (float)(v - i) * 10; g_mono.held[i] = 1; g_mono.drag = i; } }   /* TOUCH_V1 test: i + value/10 */
     else if (IS("look")) { g_set.skin = (int)v; ui_apply_look(); }
     else if (IS("pal")) { g_set.palette = (int)v; ui_apply_look(); }
     else if (IS("wave")) { g_set.wave = (int)v; ui_apply_look(); }
@@ -2415,12 +2416,14 @@ int main(int argc, char **argv) {
                             int i=g_ui.scroll+(y-54)/50;
                             if (i>=0 && i<g_lib.n) { g_ui.sel=i; load_to(x>=SCREEN_W*3/4); }
                         }
+                    } else if (!second && g_mono.on && !g_ui.sets_open && mono_touch(x, y, down ? 0 : 2)) {   /* TOUCH_V1 */
                     } else player_click(x,y,down);
                     ui_screen(0);
                     g_last_input = now_seconds();
                 }
                 break;
             case SDL_MOUSEMOTION:
+                if (g_mono.drag >= 0) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 */
                 if (e.motion.windowID == SDL_GetWindowID(win) && g_ui.settings && !g_ui.sub)
                     ui_settings_hover(e.motion.y);
                 break;

@@ -1040,10 +1040,18 @@ typedef struct {                  /* what the visual is doing now, 0..1, for the
     float warp, sat, pixel, blur, poster, trails, stutter, mosh, split, tear, kick, xf;
     int img, nimg, lead;
 } MonoMods;
+enum { MO_WARP, MO_SAT, MO_PIXEL, MO_BLUR, MO_TRAILS, MO_STUTTER, MO_MOSH, MO_SPLIT, MO_MIX, MO_N };
 typedef struct {
     int on;                       /* 1: the main screen is the visual (default), 0: classic deck view */
     MonoMods mods;
+    /* TOUCH_V1: faders touched on screen */
+    float  ovr[MO_N];             /* value set by the finger, 0..1 */
+    int    held[MO_N], lock[MO_N];
+    double rel_at[MO_N];          /* when the finger let go (0: not overriding) */
+    int    drag;                  /* fader being dragged, -1 none */
 } MonoState;
+int  mono_overridden(int i);
+int  mono_touch(int x, int y, int what);   /* what: 0 down, 1 move, 2 up; returns 1 if MONOLITH used it */
 extern MonoState g_mono;
 void mono_init(const char *data_dir);
 void mono_update(float dt, double now);

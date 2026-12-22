@@ -4,6 +4,36 @@
 
 static const Col MONO_OR = { 255, 90, 31, 255 }, MONO_MG = { 255, 61, 154, 255 };
 
+static struct { int x, w, y, rh, nx, ok; } g_mono_hit;
+
+/* TOUCH_V1: finger / mouse on the faders. what: 0 down, 1 move, 2 up */
+int mono_touch(int x, int y, int what) {
+    MonoState *g = &g_mono;
+    int vtop = g_mono_hit.nx, vbot = g_mono_hit.ok;
+    if (what == 2) {
+        if (g->drag >= 0) { g->held[g->drag] = 0; if (!g->lock[g->drag]) g->rel_at[g->drag] = now_seconds(); g->drag = -1; return 1; }
+        return 0;
+    }
+    if (what == 1) {
+        if (g->drag < 0) return 0;
+        float v = (float)(vbot - y) / (vbot > vtop ? vbot - vtop : 1);
+        g->ovr[g->drag] = v < 0 ? 0 : v > 1 ? 1 : v;
+        return 1;
+    }
+    if (!g_mono_hit.w || y < g_mono_hit.y - 8 || y > g_mono_hit.rh + 8 || x < g_mono_hit.x) return 0;
+    int i = (x - g_mono_hit.x) / g_mono_hit.w;
+    if (i < 0 || i >= MO_N) return 0;
+    if (y > vbot + 4) {                             /* the name: lock / unlock */
+        g->lock[i] = !g->lock[i];
+        if (g->lock[i]) { const MonoMods *m = &g->mods; float cur[MO_N] = { m->warp, m->sat, m->pixel, m->blur, m->trails, m->stutter, m->mosh, m->split, m->xf };
+                          if (!g->held[i] && g->rel_at[i] <= 0) g->ovr[i] = cur[i]; }
+        else g->rel_at[i] = now_seconds();
+        return 1;
+    }
+    g->drag = i; g->held[i] = 1; g->rel_at[i] = 0;
+    return mono_touch(x, y, 1);
+}
+
 static int mono_strip_h(void) { int h = SCREEN_H / 10; return h < 44 ? 44 : h > 96 ? 96 : h; }
 
 static void mono_upper(char *o, size_t n, const char *s) {
@@ -75,27 +105,36 @@ static void draw_monolith(void) {
     }
     text_r(F_SEMI, f1, SCREEN_W - 24, py + ph + 8, (Col){ 150, 150, 150, 255 }, "SELECT > PAGE   START > FINDER   HOLD SELECT > DECKS VIEW");
 
-    /* ---- modifiers (right): thin sliders with data ---- */
-    struct { const char *n; float v; const char *src; } R8[] = {
-        { "WARP", m->warp, "EQ LOW" }, { "SATURATION", m->sat, "EQ MID" }, { "PIXEL", m->pixel, "EQ HIGH" },
+    /* ---- modifiers (bottom right): big vertical touch faders with data (TOUCH_V1) ---- */
+    struct { const char *n; float v; const char *src; } R8[MO_N] = {
+        { "WARP", m->warp, "EQ LOW" }, { "SAT", m->sat, "EQ MID" }, { "PIXEL", m->pixel, "EQ HIGH" },
         { "BLUR", m->blur, "LPF" }, { "TRAILS", m->trails, "ECHO" }, { "STUTTER", m->stutter, "LOOP" },
-        { "DATAMOSH", m->mosh, "GATE" }, { "RGB SPLIT", m->split, "KICK VOC" }, { "MIX A/B", m->xf, "XFADER" },
+        { "MOSH", m->mosh, "GATE" }, { "SPLIT", m->split, "KICK VOC" }, { "MIX A/B", m->xf, "XFADER" },
     };
-    int n8 = (int)(sizeof R8 / sizeof R8[0]);
-    int rw = big ? 420 : 300, rx = SCREEN_W - 24 - rw, rh = f3 + 14, ry = py + ph + 34;
-    cola(BLACK_, 120); fill(rx - 10, ry - 6, rw + 10, n8 * rh + 10);
-    for (int i = 0; i < n8; i++) {
-        int y = ry + i * rh;
-        int act = R8[i].v > 0.03f && i != n8 - 1;
-        Col c = act ? MONO_OR : WHITE_;
-        col(act ? MONO_OR : (Col){ 230, 230, 230, 255 }); fill(rx - 10, y, 3, rh - 4);
-        text(F_BOLD, f1, rx + 2, y + 2, act ? MONO_OR : WHITE_, R8[i].n);
-        int bx = rx + (big ? 150 : 108), bw = rw - (big ? 150 : 108) - (big ? 120 : 92);
-        mono_bar(bx, y + rh / 2 - 2, bw, R8[i].v, c);
-        char v[8]; snprintf(v, sizeof v, "%03d", (int)lroundf(R8[i].v * 100));
-        text_r(F_BOLD, f1, rx + rw - (big ? 66 : 50), y + 2, c, v);
-        text_r(F_SEMI, f1 - 2, rx + rw, y + 3, (Col){ 130, 130, 130, 255 }, R8[i].src);
+    int pw = (int)(SCREEN_W * 0.62f), cw = pw / MO_N, px0 = SCREEN_W - 20 - cw * MO_N;
+    int pbot = SCREEN_H - strips - 14, ptop = pbot - (int)(SCREEN_H * 0.40f);
+    int vtop = ptop + f3 + 14, vbot = pbot - 2 * f1 - 20;      /* fader travel */
+    g_mono_hit.x = px0; g_mono_hit.w = cw; g_mono_hit.y = ptop; g_mono_hit.rh = pbot; g_mono_hit.nx = vtop; g_mono_hit.ok = vbot;
+    cola(BLACK_, 140); fill(px0 - 8, ptop - 8, cw * MO_N + 16, pbot - ptop + 16);
+    col(WHITE_); fill(px0 - 8, ptop - 8, 4, pbot - ptop + 16);
+    for (int i = 0; i < MO_N; i++) {
+        int x = px0 + i * cw, cx = x + cw / 2;
+        int ovr = mono_overridden(i), act = R8[i].v > 0.03f && i != MO_MIX;
+        Col c = ovr ? MONO_MG : act ? MONO_OR : WHITE_;
+        if (g_mono.drag == i) { cola(MONO_MG, 45); fill(x + 2, ptop - 4, cw - 4, pbot - ptop + 8); }
+        float v = R8[i].v < 0 ? 0 : R8[i].v > 1 ? 1 : R8[i].v;
+        char vb[8]; snprintf(vb, sizeof vb, "%03d", (int)lroundf(v * 100));
+        text_c(F_BOLD, f3, cx, ptop, c, vb);
+        int tw2 = big ? 8 : 6, hy = vbot - (int)((vbot - vtop) * v), hh2 = big ? 18 : 14;
+        cola(WHITE_, 45); fill(cx - tw2 / 2, vtop, tw2, vbot - vtop);
+        col(c); fill(cx - tw2 / 2, hy, tw2, vbot - hy);
+        if (ovr || act || i == MO_MIX) fill(x + 8, hy - hh2 / 2, cw - 16, hh2);
+        else { cola(WHITE_, 140); fill(x + 12, hy - 1, cw - 24, 3); }
+        text_c(F_BOLD, f1, cx, vbot + 10, c, R8[i].n);
+        const char *src = g_mono.lock[i] ? "LOCK" : g_mono.held[i] || g_mono.rel_at[i] > 0 ? "TOUCH" : R8[i].src;
+        text_c(F_SEMI, f1 - 2, cx, vbot + 12 + f1, ovr ? MONO_MG : (Col){ 140, 140, 140, 255 }, src);
     }
+    text_r(F_SEMI, f1, SCREEN_W - 20, ptop - f1 - 16, (Col){ 150, 150, 150, 255 }, "DRAG = TOUCH OVERRIDE   TAP NAME = LOCK");
 
     /* ---- image counter, kick (bottom left, over the strips) ---- */
     char ic[160];

@@ -51,6 +51,22 @@ static uint32_t g_rng = 0x12345678u;
 static char   g_dir[1024];
 MonoState g_mono;
 
+/* TOUCH_V1: a touched fader overrides its modifier. Held while the finger is
+ * down; after release it stays 2 bars, then glides back to its source over
+ * 1 bar. A locked fader stays until unlocked. */
+static float g_bpm_now = 120;
+static float ov(int i, float natural) {
+    MonoState *g = &g_mono;
+    if (g->held[i] || g->lock[i]) return g->ovr[i];
+    if (g->rel_at[i] <= 0) return natural;
+    double bar = 4 * 60.0 / (g_bpm_now > 40 ? g_bpm_now : 120);
+    double el = now_seconds() - g->rel_at[i];
+    if (el < 2 * bar) return g->ovr[i];
+    if (el < 3 * bar) { float a = (float)((el - 2 * bar) / bar); return g->ovr[i] * (1 - a) + natural * a; }
+    g->rel_at[i] = 0; return natural;
+}
+int mono_overridden(int i) { return g_mono.held[i] || g_mono.lock[i] || g_mono.rel_at[i] > 0; }
+
 static uint32_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return g_rng; }
 static float frand(void) { return (rnd() & 0xffffff) / 16777216.0f; }
 static inline int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
@@ -123,6 +139,7 @@ void mono_init(const char *data_dir) {
     if (g_ready) return;
     g_ready = 1;
     g_mono.on = getenv("OD2_MONO") ? atoi(getenv("OD2_MONO")) : 1;
+    g_mono.drag = -1;
     char p[1200]; const char *base = SDL_GetBasePath();
     if (base) { snprintf(p, sizeof p, "%smonolith/images", base); SDL_free((void *)base); if (load_dir(p)) goto done; }
     if (data_dir && *data_dir) { snprintf(p, sizeof p, "%s/monolith/images", data_dir); if (load_dir(p)) goto done; }
@@ -184,10 +201,11 @@ static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
 
     int bass_on = !(d->track && d->track->stem && d->stem_mute[STEM_BAS]);
     float eqlow = d->eq_kill[2] ? 0 : d->eq[2], eqmid = d->eq_kill[1] ? 0 : d->eq[1], eqhi = d->eq_kill[0] ? 0 : d->eq[0];
-    float warp = bass_on ? (fabsf(eqlow - 0.5f) * 2 * 18 + in->low * 5 * in->playing) : 0;
+    float warp = ov(MO_WARP, bass_on ? (fabsf(eqlow - 0.5f) * 2 * 18 + in->low * 5 * in->playing) / 20 : 0) * 20;
     float zoom = 1.0f - in->kick * 0.05f;
-    int px = eqhi > 0.55f ? 1 + (int)((eqhi - 0.5f) * 2 * 7) : 1;
+    int px = 1 + (int)lroundf(ov(MO_PIXEL, eqhi > 0.55f ? (eqhi - 0.5f) * 2 * 7 / 15 : 0) * 15);
     float sat = eqmid * 2;
+    if (mono_overridden(MO_SAT)) sat = 1 + ov(MO_SAT, 0) * 1.5f;
     if (d->track && d->track->stem && d->stem_mute[STEM_INS]) sat *= 0.2f;
     float drift = g_t * 0.6f + k * 1.3f;
     if (warp > m->warp) m->warp = warp;
@@ -239,7 +257,7 @@ void mono_update(float dt, double now) {
     DeckIn in[2];
     for (int k = 0; k < 2; k++) read_deck(k, now, &in[k]);
     /* mix weights: crossfader x channel fader, only decks with a track */
-    float xf = g_eng.xfade;
+    float xf = ov(MO_MIX, g_eng.xfade);
     in[0].w = in[0].live ? g_eng.deck[0].volume * fminf(1, 2 * (1 - xf)) : 0;
     in[1].w = in[1].live ? g_eng.deck[1].volume * fminf(1, 2 * xf) : 0;
     if (!in[0].live && !in[1].live) in[0].w = 1;            /* idle: deck A's slideshow */
@@ -251,6 +269,7 @@ void mono_update(float dt, double now) {
         uint32_t a = in[0].w > 0.001f ? g_lay[0][i] : 0, b = in[1].w > 0.001f ? g_lay[1][i] : 0;
         g_out[i] = RGB_((int)(R_(a) * wa + R_(b) * wb), (int)(G_(a) * wa + G_(b) * wb), (int)(B_(a) * wa + B_(b) * wb));
     }
+    { static int primed; if (!primed) { memcpy(g_prev, g_out, sizeof g_prev); primed = 1; } }
     /* stick FX of both decks, weighted by how much each deck is heard */
     float fx[NFX] = { 0 };
     float kick = 0, voc = 0, beat_ph = 0; double beat = 0; int lead = in[1].w > in[0].w;
@@ -263,12 +282,14 @@ void mono_update(float dt, double now) {
         int voc_on = !(d->track && d->track->stem && d->stem_mute[STEM_VOC]);
         if (voc_on) voc = fmaxf(voc, in[k].mid * w * in[k].playing);
     }
-    beat = in[lead].beat; beat_ph = (float)(beat - floor(beat));
+    beat = in[lead].beat;
+    if (g_eng.deck[lead].track && g_eng.deck[lead].track->bpm > 40) g_bpm_now = (float)(g_eng.deck[lead].track->bpm * (1 + g_eng.deck[lead].tempo)); beat_ph = (float)(beat - floor(beat));
     m.kick = kick;
     /* loop / roll -> stutter: hold a frame, re-grab it on each loop pass */
     const Deck *ld = &g_eng.deck[lead];
     float stut = fx[FX_ROLL];
     if (ld->loop_on && ld->track) stut = fmaxf(stut, 0.8f);
+    stut = ov(MO_STUTTER, stut);
     if (stut > 0.05f) {
         double len = ld->loop_on && ld->track && ld->track->bpm > 0 ? (ld->loop_end - ld->loop_start) / ld->track->rate * ld->track->bpm / 60.0 : 0.5;
         if (len <= 0) len = 1;
@@ -279,6 +300,7 @@ void mono_update(float dt, double now) {
         m.stutter = stut;
     } else g_hold_beat = -1;
     /* LPF -> blur */
+    fx[FX_LPF] = ov(MO_BLUR, fx[FX_LPF]);
     if (fx[FX_LPF] > 0.05f) { blur(g_out, 1 + (int)(fx[FX_LPF] * 7)); m.blur = fx[FX_LPF]; }
     /* REVERB -> soft glow */
     if (fx[FX_REVERB] > 0.05f) {
@@ -302,7 +324,7 @@ void mono_update(float dt, double now) {
         m.pixel = fmaxf(m.pixel, (float)b);
     }
     /* GATE -> datamosh: blocks keep sliding from the previous frame */
-    float mosh = fx[FX_GATE];
+    float mosh = ov(MO_MOSH, fx[FX_GATE]);
     if (mosh > 0.05f) {
         int bw = MW / 8, bh = MH / 8;
         for (int by = 0; by < bh; by++) for (int bx = 0; bx < bw; bx++) {
@@ -319,6 +341,7 @@ void mono_update(float dt, double now) {
         m.mosh = mosh;
     }
     /* ECHO -> trails (feedback) */
+    fx[FX_ECHO] = ov(MO_TRAILS, fx[FX_ECHO]);
     float tr = fx[FX_ECHO] * 0.85f;
     if (tr > 0.04f) {
         for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], p = g_prev[i];
@@ -326,7 +349,7 @@ void mono_update(float dt, double now) {
         m.trails = fmaxf(m.trails, fx[FX_ECHO]);
     }
     /* kick + voice + FLANGER -> RGB split */
-    float split = kick * 6 + voc * 2 + fx[FX_FLANGER] * 10 * (0.5f + 0.5f * sinf(g_t * 4));
+    float split = ov(MO_SPLIT, fminf(1, (kick * 6 + voc * 2 + fx[FX_FLANGER] * 10 * (0.5f + 0.5f * sinf(g_t * 4))) / 12)) * 12;
     if (split > 0.6f) {
         static uint32_t tmp[MW * MH]; memcpy(tmp, g_out, sizeof tmp); int s = (int)split;
         for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
@@ -356,6 +379,7 @@ void mono_update(float dt, double now) {
     memcpy(g_prev, g_out, sizeof g_prev);
     m.warp = fminf(1, m.warp / 20); m.pixel = fminf(1, (m.pixel - 1) / 15); m.sat = fminf(1, fabsf(m.sat - 1));
     m.split = fminf(1, m.split / 12);
+    if (mono_overridden(MO_SAT)) m.sat = g_mono.ovr[MO_SAT];
     m.img = g_idx[lead] + 1; m.nimg = g_nimg; m.lead = lead;
     g_mono.mods = m;
 }
@@ -366,6 +390,7 @@ void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
     if (!g_tex) {
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
         g_tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MW, MH);
+        if (g_tex) SDL_SetTextureBlendMode(g_tex, SDL_BLENDMODE_NONE);
         /* LED mask: every image pixel gets a dark bottom row and right column (4x4 cells) */
         g_scan = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, MW * 4, MH * 4);
         if (g_scan) {
