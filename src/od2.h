@@ -1060,6 +1060,7 @@ void mono_forget(SDL_Renderer *r);
 void mono_tick(double now);
 void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (visual only) */
 int  mono_clean_open(void);
+void mono_screens_swap(void);             /* SWAP_V1 */
 const char *mono_image_dir(void);
 int  mono_image_count(void);
 

@@ -73,6 +73,7 @@ static float envf(const char *k, float d) { const char *v = getenv(k); return v 
 static const char *envs(const char *k, const char *d) { const char *v = getenv(k); return v && *v ? v : d; }
 
 static char g_music[1024], g_data[1024], g_cache[1024];
+static Uint32 g_quit_hold;   /* MONOLITH: when SELECT+START went down, 0 none */
 static int  g_pending_cue[2];
 static int  g_quit;                 /* SK_ESC_FIX_V3 */
 static double g_esc_t = -10;
@@ -1302,9 +1303,9 @@ static void press(int b) {
         }
         return;
     }
-    if (g_held[B_SELECT] && b == B_START) {          /* QUITASK_V1: ask first, A quits, B stays */
-        g_ui.quit_ask = SDL_GetTicks(); if (!g_ui.quit_ask) g_ui.quit_ask = 1;
-        od2_log("quit: asked (SELECT+START)");
+    if (g_held[B_SELECT] && b == B_START) {          /* QUITASK_V1 + MONOLITH: hold 2 s, then the card asks */
+        g_quit_hold = SDL_GetTicks(); if (!g_quit_hold) g_quit_hold = 1;
+        ui_toast("HOLD SELECT+START 2 s TO QUIT");
         return;
     }
     if (g_ui.settings) { settings_press(b); return; }
@@ -1379,8 +1380,10 @@ static void release(int b) {
         if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
             g_ui.sel_mode = (g_ui.sel_mode + 1) % 4;
             ui_toast("MODE: %s%s", mapping_mode_name(g_ui.sel_mode), g_ui.sel_mode ? "   (hold SELECT: back to NORMAL)" : "");
-        } else if (g_ui.sel_mode) { g_ui.sel_mode = 0; ui_toast("MODE: NORMAL"); }
-        else { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW   (hold SELECT: back to MONOLITH)"); }   /* MONOLITH_V1 */
+        } else {   /* MONOLITH_V1: a long SELECT always switches the view (and goes back to NORMAL) */
+            g_ui.sel_mode = 0; g_mono.on = !g_mono.on;
+            ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW   (hold SELECT: back to MONOLITH)");
+        }
     }
     mapping_pad_release(b);
 }
@@ -1399,6 +1402,14 @@ static float reach_scale(int a, float v) {
 /* continuous controls, every frame */
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
+    if (g_quit_hold) {                                 /* MONOLITH: quitting needs SELECT+START held 2 s */
+        if (!g_held[B_SELECT] || !g_held[B_START]) g_quit_hold = 0;
+        else if (now - g_quit_hold >= 2000) {
+            g_quit_hold = 0;
+            g_ui.quit_ask = now ? now : 1;
+            od2_log("quit: asked (SELECT+START held 2 s)");
+        }
+    }
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
     if (g_held[B_SELECT]) {                            /* SELMODE_V1 */
         for (int a = 0; a < 4; a++) if (fabsf(st[a]) > 0.3f) g_ui.sel_used = 1;   /* SELECT + stick: tempo / volume */
@@ -2106,8 +2117,35 @@ static SDL_Renderer *second_renderer;
 /* CLEAN_V1: the clean output -- only the MONOLITH visual, no HUD, faders or
  * waveforms. On a second monitor it fills it (borderless); with one monitor
  * it is a 1280x720 window that OBS can capture. */
-static SDL_Window *g_clean_win;
+static SDL_Window *g_clean_win, *g_main_win;
 static SDL_Renderer *g_clean_r;
+static int g_clean_swap;      /* SWAP_V1: 1 = clean output on monitor 1, controls on monitor 2 (data/monolith_screens.txt) */
+static void mono_screens_load(void) {
+    char p[1100]; snprintf(p, sizeof p, "%s/monolith_screens.txt", g_data);
+    FILE *f = fopen(p, "r"); if (f) { g_clean_swap = fgetc(f) == '1'; fclose(f); }
+}
+static void mono_screens_save(void) {
+    char p[1100]; snprintf(p, sizeof p, "%s/monolith_screens.txt", g_data);
+    FILE *f = fopen(p, "w"); if (f) { fputs(g_clean_swap ? "1\n" : "0\n", f); fclose(f); }
+}
+/* put a window on a display, filling it */
+static void place_on_display(SDL_Window *w, int disp, int fullscreen) {
+    SDL_Rect b; if (!w || SDL_GetDisplayBounds(disp, &b) != 0) return;
+    Uint32 fl = SDL_GetWindowFlags(w);
+    if (fl & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(w, 0);
+    SDL_SetWindowPosition(w, b.x, b.y); SDL_SetWindowSize(w, b.w, b.h);
+    if (fullscreen) SDL_SetWindowFullscreen(w, SDL_WINDOW_FULLSCREEN_DESKTOP);
+}
+static void mono_screens_apply(void) {
+    if (!g_clean_win || SDL_GetNumVideoDisplays() < 2) return;
+    int cd = g_clean_swap ? 0 : 1;
+    place_on_display(g_clean_win, cd, 0);
+    if (g_main_win && g_desktop) place_on_display(g_main_win, 1 - cd, (SDL_GetWindowFlags(g_main_win) & SDL_WINDOW_FULLSCREEN) != 0);
+}
+void mono_screens_swap(void) {
+    g_clean_swap = !g_clean_swap; mono_screens_save(); mono_screens_apply();
+    ui_toast(g_clean_swap ? "SWAP: CLEAN ON MONITOR 1, CONTROLS ON MONITOR 2" : "SWAP: CONTROLS ON MONITOR 1, CLEAN ON MONITOR 2");
+}
 int mono_clean_open(void) { return g_clean_win != NULL; }
 void mono_clean_toggle(void) {
     if (g_clean_win) {
@@ -2118,14 +2156,15 @@ void mono_clean_toggle(void) {
     int n = SDL_GetNumVideoDisplays();
     SDL_Rect b = { 0, 0, 1280, 720 };
     Uint32 fl = SDL_WINDOW_SHOWN;
-    if (n > 1 && SDL_GetDisplayBounds(1, &b) == 0) fl |= SDL_WINDOW_BORDERLESS;
+    if (n > 1 && SDL_GetDisplayBounds(g_clean_swap ? 0 : 1, &b) == 0) fl |= SDL_WINDOW_BORDERLESS;
     else { b.x = SDL_WINDOWPOS_CENTERED; b.y = SDL_WINDOWPOS_CENTERED; b.w = 1280; b.h = 720; fl |= SDL_WINDOW_RESIZABLE; }
     g_clean_win = SDL_CreateWindow("MONOLITH CLEAN", b.x, b.y, b.w, b.h, fl);
     if (!g_clean_win) { ui_toast("CLEAN OUTPUT: %s", SDL_GetError()); return; }
     g_clean_r = SDL_CreateRenderer(g_clean_win, -1, SDL_RENDERER_ACCELERATED);
     if (!g_clean_r) g_clean_r = SDL_CreateRenderer(g_clean_win, -1, SDL_RENDERER_SOFTWARE);
-    od2_log("clean output: %s, %dx%d", n > 1 ? "monitor 2" : "window", b.w, b.h);
-    ui_toast(n > 1 ? "CLEAN OUTPUT ON MONITOR 2" : "CLEAN OUTPUT WINDOW (capture it in OBS)");
+    od2_log("clean output: %s, %dx%d", n > 1 ? (g_clean_swap ? "monitor 1 (swapped)" : "monitor 2") : "window", b.w, b.h);
+    if (n > 1 && g_clean_swap) mono_screens_apply();
+    ui_toast(n > 1 ? "CLEAN OUTPUT ON A 2ND MONITOR   (F10 / TAP SWAP: swap screens)" : "CLEAN OUTPUT WINDOW (capture it in OBS)");
 }
 static void mono_clean_draw(void) {
     if (!g_clean_r) return;
@@ -2276,6 +2315,7 @@ int main(int argc, char **argv) {
     g_ui.show_pad_debug = envi("OD2_PAD_DEBUG", 0);
     g_ui.kb_hints = g_desktop && !g_gc && !g_joy;  /* a computer with no gamepad: key names */
     if (!audio_ok) ui_toast("NO AUDIO DEVICE -- check log.txt");
+    g_main_win = win; mono_screens_load();   /* SWAP_V1 */
     {   /* CLEAN_V1: OD2_MONO_CLEAN=1 always, =auto only with a second monitor */
         const char *c = getenv("OD2_MONO_CLEAN");
         if (c && (!strcmp(c, "1") || (!strcmp(c, "auto") && SDL_GetNumVideoDisplays() > 1))) mono_clean_toggle();
@@ -2510,6 +2550,12 @@ int main(int argc, char **argv) {
                     break;
                 case SDLK_F6:                          /* SETS_V1: the SETS screen */
                     if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) { if (g_ui.sets_open) g_ui.sets_open = 0; else sets_open_screen(); }
+                    break;
+                case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
+                    if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }
+                    break;
+                case SDLK_F10:                         /* SWAP_V1: swap the two monitors */
+                    if (e.type == SDL_KEYDOWN) mono_screens_swap();
                     break;
                 case SDLK_F9:                          /* CLEAN_V1: clean output on / off */
                     if (e.type == SDL_KEYDOWN) mono_clean_toggle();
