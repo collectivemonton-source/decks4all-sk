@@ -1873,6 +1873,7 @@ static void run_cmd(const char *c) {
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
     else if (IS("mpick")) mono_pick((int)v);
+    else if (IS("mhelp")) mono_help_toggle();
     else if (IS("mlayer")) mono_layer_tap((int)v);                        /* LAYERS_V1 test */
     else if (IS("mwet")) mono_layer_set_wet((float)v);                              /* PICK_V1 test */
     else if (IS("mtouch")) { int i = (int)v; if (i >= 0 && i < MO_N) { g_mono.ovr[i] = (float)(v - i) * 10; g_mono.held[i] = 1; g_mono.drag = i; } }   /* TOUCH_V1 test: i + value/10 */
@@ -2560,6 +2561,9 @@ int main(int argc, char **argv) {
                     if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_CTRL) && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
                         char m[160]; mono_paste(m, sizeof m); ui_toast("%s", m);
                     }
+                    break;
+                case SDLK_F1: case SDLK_SLASH:         /* HELP_V1: the controls screen ("?" = shift + /) */
+                    if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_help_toggle();
                     break;
                 case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
                     if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }

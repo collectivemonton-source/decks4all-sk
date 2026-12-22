@@ -9,9 +9,17 @@ static struct { int x, y, w, h; } g_mono_chip, g_mono_swap;
 static struct { int x, y, tw, th, gap, cols, n; } g_mono_grid;
 static struct { int x[MONO_NLAYER], w[MONO_NLAYER], y, h, sx, sw, sy, sh; } g_mono_lay;   /* LAYERS_V1 */   /* PICK_V1: image trigger grid */
 
+static int g_mono_help;                               /* HELP_V1: the controls screen is up */
+static struct { int x, y, w, h; } g_mono_helpchip;
+void mono_help_toggle(void) { g_mono_help = !g_mono_help; }
+
 /* TOUCH_V1: finger / mouse on the faders. what: 0 down, 1 move, 2 up */
 int mono_touch(int x, int y, int what) {
     MonoState *g = &g_mono;
+    if (g_mono_help) { if (what == 0) g_mono_help = 0; return 1; }   /* HELP_V1: a tap closes it */
+    if (what == 0 && x >= g_mono_helpchip.x && x < g_mono_helpchip.x + g_mono_helpchip.w && y >= g_mono_helpchip.y && y < g_mono_helpchip.y + g_mono_helpchip.h) {
+        g_mono_help = 1; return 1;
+    }
     int vtop = g_mono_hit.nx, vbot = g_mono_hit.ok;
     if (g->drag == 100) {                           /* LAYERS_V1: dragging the dry / wet slider */
         if (what == 2) { g->drag = -1; return 1; }
@@ -79,6 +87,65 @@ static void mono_bar(int x, int y, int w, float v, Col c) {
     col(c); fill(x, y, f, 2); fill(x + f - 1, y - 4, 2, 10);
 }
 
+/* HELP_V1: the controls, like a game's controls screen: pad on the left, keyboard on the right */
+static void draw_mono_help(int big) {
+    const int f1 = big ? 16 : 12, f2 = big ? 22 : 16, f3 = big ? 40 : 28, lh = f2 + (big ? 14 : 10);
+    cola(BLACK_, 215); fill(0, 0, SCREEN_W, SCREEN_H);
+    int x0 = (int)(SCREEN_W * 0.06f), y = (int)(SCREEN_H * 0.07f);
+    col(WHITE_); fill(x0 - 18, y, 5, f3 + 20);
+    text(F_SEMI, f1, x0, y, (Col){ 170, 170, 170, 255 }, "MONOLITH  //  CONTROLS");
+    text(F_BOLD, f3, x0, y + f1 + 6, WHITE_, "GAMEPAD  +  KEYBOARD");
+    text_r(F_SEMI, f1, SCREEN_W - x0, y + 6, (Col){ 150, 150, 150, 255 }, "TAP ANYWHERE / F1 TO CLOSE");
+    y += f3 + f1 + (big ? 50 : 34);
+    static const char *ROWS[][3] = {
+        { "DECKS", "", "" },
+        { "TOP FACE BUTTON",     "S",          "PLAY A" },
+        { "LEFT FACE BUTTON",    "A",          "CUE A" },
+        { "RIGHT FACE BUTTON",   "L",          "PLAY B" },
+        { "BOTTOM FACE BUTTON",  "K",          "CUE B" },
+        { "L1  /  R1",           "Q  /  O",    "SYNC A  /  SYNC B" },
+        { "L2  /  R2",           "W  /  P",    "LOOP A  /  LOOP B" },
+        { "L3  /  R3",           "Z  /  M",    "JUMP A  /  JUMP B" },
+        { "D-PAD  LEFT / RIGHT", "ARROWS",     "CROSSFADER" },
+        { "D-PAD  UP / DOWN",    "ARROWS",     "WAVE ZOOM" },
+        { "STICKS",              "",           "FX ON EACH DECK  (UP / DOWN)" },
+        { "MODIFIERS", "", "" },
+        { "START  (TAP)",        "ENTER",      "FINDER: TRACKS, SETS, SOULSEEK" },
+        { "START  (HOLD) + BUTTON", "",        "HOT CUES / STEMS" },
+        { "SELECT  (TAP)",       "LEFT SHIFT", "PAGE: DJ1 DECKS > DJ2 LOOP > DJ3 HOTCUE > DJ4 FX" },
+        { "SELECT  (HOLD 0.5 s)","F8",         "MONOLITH VIEW / DECKS VIEW" },
+        { "SELECT + STICK",      "",           "TEMPO (LEFT / RIGHT)  -  VOLUME (UP / DOWN)" },
+        { "SELECT + L3 / R3",    "",           "TEMPO BACK TO 0" },
+        { "START + SELECT",      "F5",         "AUTOMIX ON / OFF" },
+        { "SELECT + START  2 s", "ESC x2",     "QUIT (CONFIRM WITH A)" },
+        { "MONOLITH", "", "" },
+        { "",                    "F6",         "SETS" },
+        { "",                    "F9 / F10",   "CLEAN OUTPUT  /  SWAP SCREENS" },
+        { "",                    "CTRL + V",   "PASTE AN IMAGE FROM THE CLIPBOARD" },
+        { "",                    "F11",        "FULLSCREEN" },
+        { "TOUCH",               "MOUSE",      "FADERS, FX LAYERS, IMAGES: TAP / DRAG" },
+    };
+    int n = (int)(sizeof ROWS / sizeof ROWS[0]);
+    int c1 = x0, c2 = x0 + (int)(SCREEN_W * 0.27f), c3 = x0 + (int)(SCREEN_W * 0.40f);
+    int avail = SCREEN_H - y - (int)(SCREEN_H * 0.05f), need = n * lh;
+    int lh2 = need > avail ? avail / n : lh;
+    text(F_SEMI, f1, c1, y - f1 - 10, MONO_MG, "GAMEPAD");
+    text(F_SEMI, f1, c2, y - f1 - 10, MONO_MG, "KEYBOARD");
+    text(F_SEMI, f1, c3, y - f1 - 10, MONO_MG, "DOES");
+    for (int i = 0; i < n; i++) {
+        int yy = y + i * lh2;
+        if (!ROWS[i][1][0] && !ROWS[i][2][0]) {           /* a section title */
+            cola(WHITE_, 40); fill(c1, yy + lh2 - 4, SCREEN_W - 2 * x0, 1);
+            text(F_BOLD, f1, c1, yy + lh2 - f1 - 8, (Col){ 150, 150, 150, 255 }, ROWS[i][0]);
+            continue;
+        }
+        if (ROWS[i][0][0]) text(F_BOLD, f2, c1, yy, WHITE_, ROWS[i][0]);
+        if (ROWS[i][1][0]) { int w = (int)text_w(F_BOLD, f2 - 2, ROWS[i][1]) + 16; cola(WHITE_, 30); fill(c2 - 8, yy - 3, w, f2 + 6); cola(WHITE_, 120); frame(c2 - 8, yy - 3, w, f2 + 6);
+                             text(F_BOLD, f2 - 2, c2, yy, WHITE_, ROWS[i][1]); }
+        text(F_SEMI, f2, c3, yy, (Col){ 210, 210, 210, 255 }, ROWS[i][2]);
+    }
+}
+
 static void draw_monolith(void) {
     static double last;
     double now = now_seconds();
@@ -88,6 +155,7 @@ static void draw_monolith(void) {
     mono_draw(R, 0, 0, SCREEN_W, SCREEN_H);
     const MonoMods *m = &g_mono.mods;
     const int big = SCREEN_H >= 1000;
+    if (g_mono_help) { draw_mono_help(big); return; }   /* HELP_V1: alone, text is drawn in its own pass */
     const int f1 = big ? 15 : 12, f2 = big ? 34 : 24, f3 = big ? 17 : 13;
 
     /* ---- now playing (top left) ---- */
@@ -135,7 +203,13 @@ static void draw_monolith(void) {
         else { cola(BLACK_, 150); fill(px, py, (int)w, ph); cola(WHITE_, 70); frame(px, py, (int)w, ph); text(F_BOLD, f3, px + 11, py + 6, (Col){ 190, 190, 190, 255 }, PG[i]); }
         px -= 6;
     }
-    text_r(F_SEMI, f1, SCREEN_W - 24, py + ph + 8, (Col){ 150, 150, 150, 255 }, "SELECT > PAGE   START > FINDER   HOLD SELECT > DECKS VIEW   TAP CLEAN > CLEAN OUTPUT   HOLD SELECT+START 2 s > QUIT");
+    {   /* HELP_V1: the CONTROLS chip, left of the pages */
+        const char *hc = "?  CONTROLS";
+        int w = (int)text_w(F_BOLD, f3, hc) + 22, x = px - w;
+        g_mono_helpchip.x = x; g_mono_helpchip.y = py - 8; g_mono_helpchip.w = w; g_mono_helpchip.h = ph + 16;
+        col(MONO_MG); fill(x, py, w, ph); text(F_BOLD, f3, x + 11, py + 6, BLACK_, hc);
+    }
+    text_r(F_SEMI, f1, SCREEN_W - 24, py + ph + 8, (Col){ 150, 150, 150, 255 }, "SELECT > PAGE   START > FINDER   HOLD SELECT > DECKS VIEW   F1 / ? > CONTROLS   HOLD SELECT+START 2 s > QUIT");
 
     /* ---- FX layers (top right, LAYERS_V1): tap = on / select / off, slider = dry / wet of the selected one ---- */
     {
