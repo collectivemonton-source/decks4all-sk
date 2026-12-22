@@ -42,6 +42,7 @@ static int    g_ready;
 static float  g_t;
 static int    g_idx[2] = { 0, 0 };
 static long   g_seg[2] = { -1, -1 };
+static int    g_auto = 1;           /* PICK_V1: images rotate every 4 bars; off = stay on the picked one */
 static int    g_jumps[2] = { -1, -1 };
 static double g_hold_beat = -1;
 static int    g_mv[(MW / 8) * (MH / 8)][2];
@@ -148,6 +149,35 @@ done:
     for (int i = 0; i < (MW / 8) * (MH / 8); i++) { g_mv[i][0] = (int)(rnd() % 9) - 4; g_mv[i][1] = (int)(rnd() % 5) - 2; }
 }
 const char *mono_image_dir(void) { return g_dir; }
+/* PICK_V1: trigger an image by touch (both decks show it), auto rotation on / off */
+void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; g_idx[0] = g_idx[1] = i; }
+int  mono_auto(void) { return g_auto; }
+void mono_auto_toggle(void) { g_auto = !g_auto; }
+int  mono_current(void) { return g_mono.mods.img - 1; }
+/* thumbnails of all images in one texture (THW x THH each, 8 per row), per renderer */
+#define THW 96
+#define THH 54
+static SDL_Renderer *g_atl_r; static SDL_Texture *g_atl;
+void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h) {
+    if (i < 0 || i >= g_nimg) return;
+    if (g_atl_r != r) { if (g_atl) SDL_DestroyTexture(g_atl); g_atl = NULL; g_atl_r = r; }
+    if (!g_atl) {
+        int rows = (g_nimg + 7) / 8;
+        uint32_t *a = calloc((size_t)8 * THW * rows * THH, 4); if (!a) return;
+        for (int k = 0; k < g_nimg; k++) {
+            int ox = (k % 8) * THW, oy = (k / 8) * THH;
+            for (int yy = 0; yy < THH; yy++) for (int xx = 0; xx < THW; xx++)
+                a[(oy + yy) * 8 * THW + ox + xx] = g_img[k]->px[(yy * MH / THH) * MW + xx * MW / THW] | 0xFF000000u;
+        }
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        g_atl = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 8 * THW, rows * THH);
+        if (g_atl) SDL_UpdateTexture(g_atl, NULL, a, 8 * THW * 4);
+        free(a);
+        if (!g_atl) return;
+    }
+    SDL_Rect s = { (i % 8) * THW, (i / 8) * THH, THW, THH }, d = { x, y, w, h };
+    SDL_RenderCopy(r, g_atl, &s, &d);
+}
 int mono_image_count(void) { return g_nimg; }
 
 /* ---- per-deck inputs -------------------------------------------------------- */
@@ -194,7 +224,7 @@ static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
     if (g_jumps[k] < 0) g_jumps[k] = j;
     if (j != g_jumps[k]) { g_jumps[k] = j; if (d->last_hot >= 0 && d->last_hot < 8) g_idx[k] = (d->last_hot * 3 + k * (g_nimg / 2)) % g_nimg; }
     long seg = in->playing ? (long)floor(in->beat / 16.0) : g_seg[k];
-    if (seg != g_seg[k]) { if (g_seg[k] >= 0) g_idx[k] = (g_idx[k] + 1) % g_nimg; g_seg[k] = seg; }
+    if (seg != g_seg[k]) { if (g_seg[k] >= 0 && g_auto) g_idx[k] = (g_idx[k] + 1) % g_nimg; g_seg[k] = seg; }
     const uint32_t *src = g_img[g_idx[k] % g_nimg]->px;
 
     int bass_on = !(d->track && d->track->stem && d->stem_mute[STEM_BAS]);

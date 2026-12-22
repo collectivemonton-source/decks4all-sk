@@ -6,6 +6,7 @@ static const Col MONO_OR = { 255, 90, 31, 255 }, MONO_MG = { 255, 61, 154, 255 }
 
 static struct { int x, w, y, rh, nx, ok; } g_mono_hit;
 static struct { int x, y, w, h; } g_mono_chip, g_mono_swap;
+static struct { int x, y, tw, th, gap, cols, n; } g_mono_grid;   /* PICK_V1: image trigger grid */
 
 /* TOUCH_V1: finger / mouse on the faders. what: 0 down, 1 move, 2 up */
 int mono_touch(int x, int y, int what) {
@@ -23,6 +24,15 @@ int mono_touch(int x, int y, int what) {
     }
     if (x >= g_mono_chip.x && x < g_mono_chip.x + g_mono_chip.w && y >= g_mono_chip.y && y < g_mono_chip.y + g_mono_chip.h) {
         mono_clean_toggle(); return 1;               /* CLEAN_V1: tap the chip */
+    }
+    if (g_mono_grid.n && x >= g_mono_grid.x && y >= g_mono_grid.y) {   /* PICK_V1: tap a thumbnail */
+        int c = (x - g_mono_grid.x) / (g_mono_grid.tw + g_mono_grid.gap), r = (y - g_mono_grid.y) / (g_mono_grid.th + g_mono_grid.gap);
+        int k = r * g_mono_grid.cols + c;
+        if (c < g_mono_grid.cols && k <= g_mono_grid.n) {
+            if (k == 0) { mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO (every 4 bars)" : "IMAGES: MANUAL (tap to trigger)"); }
+            else mono_pick(k - 1);
+            return 1;
+        }
     }
     if (g_mono_swap.w && x >= g_mono_swap.x && x < g_mono_swap.x + g_mono_swap.w && y >= g_mono_swap.y && y < g_mono_swap.y + g_mono_swap.h) {
         mono_screens_swap(); return 1;               /* SWAP_V1 */
@@ -143,6 +153,39 @@ static void draw_monolith(void) {
         text_c(F_SEMI, f1 - 2, cx, vbot + 12 + f1, ovr ? MONO_MG : (Col){ 140, 140, 140, 255 }, src);
     }
     text_r(F_SEMI, f1, SCREEN_W - 20, ptop - f1 - 16, (Col){ 150, 150, 150, 255 }, "DRAG = TOUCH OVERRIDE   TAP NAME = LOCK");
+
+    /* ---- image trigger grid (left, PICK_V1): tap = that image now; first tile = AUTO on / off ---- */
+    {
+        int n = m->nimg, gx = 24, gy = hy + hh + (big ? 44 : 32), gw = px0 - 8 - 24 - gx;
+        int gbot = SCREEN_H - strips - f1 - 40, gap = big ? 8 : 6;
+        int cols = 5, tw3 = (gw - (cols - 1) * gap) / cols, th3 = tw3 * 9 / 16;
+        int rows = (n + 1 + cols - 1) / cols;
+        while (rows * (th3 + gap) + f1 + 10 > gbot - gy && cols < 10) {
+            cols++; tw3 = (gw - (cols - 1) * gap) / cols; th3 = tw3 * 9 / 16; rows = (n + 1 + cols - 1) / cols;
+        }
+        if (n > 0 && tw3 > 24) {
+            text(F_SEMI, f1, gx, gy, (Col){ 150, 150, 150, 255 }, "IMAGES   TAP = TRIGGER");
+            gy += f1 + 10;
+            g_mono_grid.x = gx; g_mono_grid.y = gy; g_mono_grid.tw = tw3; g_mono_grid.th = th3; g_mono_grid.gap = gap; g_mono_grid.cols = cols; g_mono_grid.n = n;
+            int cur = mono_current();
+            for (int k = 0; k <= n; k++) {
+                int x = gx + (k % cols) * (tw3 + gap), y = gy + (k / cols) * (th3 + gap);
+                if (k == 0) {
+                    int on = mono_auto();
+                    if (on) col(WHITE_); else cola(BLACK_, 170);
+                    fill(x, y, tw3, th3); cola(WHITE_, 120); frame(x, y, tw3, th3);
+                    text_c(F_BOLD, f3, x + tw3 / 2, y + th3 / 2 - f3, on ? BLACK_ : WHITE_, "AUTO");
+                    text_c(F_SEMI, f1 - 2, x + tw3 / 2, y + th3 / 2 + 2, on ? BLACK_ : (Col){ 160, 160, 160, 255 }, on ? "4 BARS" : "OFF");
+                    continue;
+                }
+                mono_thumb(R, k - 1, x, y, tw3, th3);
+                if (k - 1 == cur) { col(MONO_OR); frame(x - 2, y - 2, tw3 + 4, th3 + 4); frame(x - 3, y - 3, tw3 + 6, th3 + 6); }
+                else { cola(BLACK_, 90); fill(x, y, tw3, th3); }
+                char nb[8]; snprintf(nb, sizeof nb, "%02d", k);
+                text(F_BOLD, f1 - 2, x + 5, y + 4, WHITE_, nb);
+            }
+        } else g_mono_grid.n = 0;
+    }
 
     /* ---- image counter, kick (bottom left, over the strips) ---- */
     char ic[160];
