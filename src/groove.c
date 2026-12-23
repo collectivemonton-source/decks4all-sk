@@ -24,6 +24,9 @@
  *
  * Parameters are addressable by name (groove_param_set "A.decay" 0..1) so a
  * later modulation matrix can drive any of them. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("fast-math")          /* the voices: expf / sinf per sample */
+#endif
 #include "od2.h"
 #include <math.h>
 #include <stdatomic.h>
@@ -160,62 +163,85 @@ typedef struct {
     int   on;
     float t, vel, f0, f1, ph, ph2, ph3, hp_z, hp_z2, bp1, bp2, lp1, lp2;
     float hph[6];
+    float e[4], k[4], dr, dri;            /* envelopes, multiplied per sample */
     uint32_t rnd;
 } Voice;
+static int g_vrate = 48000;
 
 static inline float frand(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return (int32_t)*s * (1.f / 2147483648.f); }
 static inline float dtime(float p, float lo, float hi) { return lo * powf(hi / lo, p); }
 static inline float note_hz(int note) { return 440.f * powf(2.f, (note - 69) / 12.f); }
 
+/* envelopes are multiplied each sample (e[i] *= k[i]), set up at the trigger */
+static inline float ekf(float tau, float inv_rate) { return expf(-inv_rate / (tau > 1e-4f ? tau : 1e-4f)); }
+static inline float fsin1(float ph) {                  /* sin(2 pi ph), ph in 0..1, parabolic approximation */
+    float x = ph < 0.5f ? ph * 4.f - 1.f : 3.f - ph * 4.f;   /* triangle -1..1 */
+    x *= 1.5707963f;
+    float x2 = x * x;
+    return x * (1.f - x2 * (0.16666667f - x2 * 0.0083333f));   /* sin of -pi/2..pi/2 */
+}
 static void voice_trig(Voice *v, float vel, int note) {
+    float inv = 1.f / g_vrate;
     v->on = 1; v->t = 0; v->vel = vel; v->ph = v->ph2 = v->ph3 = 0;
     float hz = note_hz(note) * powf(2.f, (v->tune - 0.5f) * 2.f);
     v->f1 = hz; v->f0 = v->kind == V_BASS ? hz * 1.6f : hz;
+    float dec = 0.3f;
+    for (int i = 0; i < 4; i++) { v->e[i] = 1; v->k[i] = 1; }
+    switch (v->kind) {
+    case V_KICK:  dec = dtime(v->decay, 0.12f, 1.2f); v->f1 = 38.f * powf(2.f, (v->tune - 0.5f) * 1.5f);
+                  v->k[0] = ekf(dec, inv); v->k[1] = ekf(dec * 1.4f, inv); v->k[2] = ekf(0.035f, inv); break;
+    case V_SNARE: dec = dtime(v->decay, 0.06f, 0.4f); v->f1 = 180.f * powf(2.f, (v->tune - 0.5f) * 2.f);
+                  v->k[0] = ekf(dec * 0.7f, inv); v->k[1] = ekf(dec, inv); v->k[2] = ekf(0.02f, inv); break;
+    case V_TOM:   dec = dtime(v->decay, 0.12f, 0.8f); v->f1 = 110.f * powf(2.f, (v->tune - 0.5f) * 2.f);
+                  v->k[0] = ekf(dec * 0.7f, inv); v->k[1] = ekf(dec, inv); v->k[2] = ekf(0.02f, inv); break;
+    case V_CLAP:  dec = dtime(v->decay, 0.08f, 0.5f); v->k[0] = ekf(dec, inv); v->k[1] = ekf(0.002f, inv); break;
+    case V_CH:    v->k[0] = ekf(dtime(v->decay, 0.02f, 0.15f), inv); break;
+    case V_OH:    v->k[0] = ekf(dtime(v->decay, 0.15f, 0.9f), inv); break;
+    case V_COW:   v->k[0] = ekf(dtime(v->decay, 0.08f, 0.5f), inv); break;
+    case V_BASS:  v->k[0] = ekf(dtime(v->decay, 0.2f, 2.5f), inv); v->k[2] = ekf(0.03f, inv); break;
+    case V_SYNTH: dec = dtime(v->decay, 0.08f, 0.8f); v->k[0] = ekf(dec, inv); v->k[1] = ekf(dec * 0.5f, inv); break;
+    case V_PAD:   v->k[0] = ekf(dtime(v->decay, 0.6f, 4.f), inv); break;
+    }
+    float dr = 1.f + v->drive * 6.f;
+    v->dr = dr; v->dri = dr > 1.05f ? 1.f / tanhf(dr) : 1.f;
 }
 
 static inline float voice_tick(Voice *v, float inv_rate) {
     if (!v->on) return 0;
-    float t = v->t, y = 0, dec;
+    float t = v->t, y = 0;
     switch (v->kind) {
     case V_KICK: {
-        dec = dtime(v->decay, 0.12f, 1.2f);
-        float base = 38.f * powf(2.f, (v->tune - 0.5f) * 1.5f);
-        float hz = base + base * 3.f * expf(-t / 0.035f);
+        float hz = v->f1 * (1 + 3.f * v->e[2]);
         v->ph += hz * inv_rate; if (v->ph >= 1) v->ph -= 1;
-        y = sinf(6.2831853f * v->ph) * expf(-t / dec);
-        y += (t < 0.003f ? (1 - t / 0.003f) * 0.5f : 0);
+        v->ph2 += hz * 0.5f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
+        y = fsin1(v->ph) * v->e[0] + 0.35f * fsin1(v->ph2) * v->e[1];
+        y += (t < 0.004f ? (1 - t / 0.004f) * 0.7f : 0);
         break; }
     case V_SNARE: case V_TOM: {
         int sn = v->kind == V_SNARE;
-        dec = sn ? dtime(v->decay, 0.06f, 0.4f) : dtime(v->decay, 0.12f, 0.8f);
-        float b = (sn ? 180.f : 110.f) * powf(2.f, (v->tune - 0.5f) * 2.f);
-        float hz = b * (1 + 0.5f * expf(-t / 0.02f));
+        float hz = v->f1 * (1 + 0.5f * v->e[2]);
         v->ph += hz * inv_rate; if (v->ph >= 1) v->ph -= 1;
         v->ph2 += hz * 1.83f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
-        float body = (sinf(6.2831853f * v->ph) + (sn ? 0.5f * sinf(6.2831853f * v->ph2) : 0)) * expf(-t / (dec * 0.7f));
-        float n = frand(&v->rnd);
-        float hp = n - v->hp_z; v->hp_z = n;
-        y = sn ? body * 0.6f + hp * 0.5f * expf(-t / dec) : body;
+        float body = (fsin1(v->ph) + (sn ? 0.5f * fsin1(v->ph2) : 0)) * v->e[0];
+        if (sn) { float n = frand(&v->rnd), hp = n - v->hp_z; v->hp_z = n; y = body * 0.6f + hp * 0.5f * v->e[1]; }
+        else y = body;
         break; }
     case V_CLAP: {
-        dec = dtime(v->decay, 0.08f, 0.5f);
         float n = frand(&v->rnd);
-        float a = 0.25f; v->bp1 += a * (n - v->bp1); v->bp2 += a * (v->bp1 - v->bp2);
+        v->bp1 += 0.25f * (n - v->bp1); v->bp2 += 0.25f * (v->bp1 - v->bp2);
         float bp = (v->bp1 - v->bp2) * 3.f, env;
-        if (t < 0.03f) { float u = fmodf(t, 0.01f); env = expf(-u / 0.002f); }
-        else env = expf(-(t - 0.03f) / dec);
+        if (t < 0.03f) { if (v->ph3 <= 0) { v->e[1] = 1; v->ph3 = 0.01f; } v->ph3 -= inv_rate; env = v->e[1]; }
+        else env = v->e[0] * 2.f;
         y = bp * env;
         break; }
     case V_CH: case V_OH: case V_COW: {
-        int cow = v->kind == V_COW;
-        dec = v->kind == V_CH ? dtime(v->decay, 0.02f, 0.15f) : v->kind == V_OH ? dtime(v->decay, 0.15f, 0.9f) : dtime(v->decay, 0.08f, 0.5f);
-        float tn = powf(2.f, (v->tune - 0.5f)), s = 0;
-        if (cow) {
+        float tn = 1.f + (v->tune - 0.5f) * 0.7f, s = 0;
+        if (v->kind == V_COW) {
             v->hph[0] += 540.f * tn * inv_rate; if (v->hph[0] >= 1) v->hph[0] -= 1;
             v->hph[1] += 800.f * tn * inv_rate; if (v->hph[1] >= 1) v->hph[1] -= 1;
             s = (v->hph[0] < 0.5f ? 1.f : -1.f) + (v->hph[1] < 0.5f ? 1.f : -1.f);
             v->bp1 += 0.35f * (s - v->bp1); v->bp2 += 0.06f * (v->bp1 - v->bp2);
-            y = (v->bp1 - v->bp2) * 0.5f * expf(-t / dec);
+            y = (v->bp1 - v->bp2) * 0.5f * v->e[0];
         } else {
             for (int i = 0; i < 6; i++) {
                 v->hph[i] += HAT_HZ[i] * 2.f * tn * inv_rate; if (v->hph[i] >= 1) v->hph[i] -= 1;
@@ -223,39 +249,38 @@ static inline float voice_tick(Voice *v, float inv_rate) {
             }
             float h1 = s - v->hp_z; v->hp_z = s;
             float h2 = h1 - v->hp_z2; v->hp_z2 = h1;
-            y = h2 * 0.12f * expf(-t / dec);
+            y = h2 * 0.12f * v->e[0];
         }
         break; }
     case V_BASS: {
-        dec = dtime(v->decay, 0.2f, 2.5f);
-        float hz = v->f1 + (v->f0 - v->f1) * expf(-t / 0.03f);
+        float hz = v->f1 + (v->f0 - v->f1) * v->e[2];
         v->ph += hz * inv_rate; if (v->ph >= 1) v->ph -= 1;
-        y = sinf(6.2831853f * v->ph) * expf(-t / dec);
+        float p2 = v->ph * 2.f; p2 -= (int)p2;
+        float p3 = v->ph * 3.f; p3 -= (int)p3;
+        y = (fsin1(v->ph) + 0.25f * fsin1(p2) + 0.12f * fsin1(p3)) * v->e[0];
         break; }
-    case V_SYNTH: {                                    /* pluck: two saws, low-pass with its own envelope */
-        dec = dtime(v->decay, 0.08f, 0.8f);
+    case V_SYNTH: {
         v->ph += v->f1 * inv_rate; if (v->ph >= 1) v->ph -= 1;
         v->ph2 += v->f1 * 1.007f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
         float s = (2 * v->ph - 1) + (2 * v->ph2 - 1);
-        float fc = 0.02f + 0.5f * expf(-t / (dec * 0.5f));
+        float fc = 0.02f + 0.5f * v->e[1];
         v->lp1 += fc * (s - v->lp1); v->lp2 += fc * (v->lp1 - v->lp2);
-        y = v->lp2 * 0.5f * expf(-t / dec);
+        y = v->lp2 * 0.5f * v->e[0];
         break; }
-    case V_PAD: {                                      /* slow pad: three detuned saws, soft */
-        dec = dtime(v->decay, 0.6f, 4.f);
+    case V_PAD: {
         float att = t < 0.15f ? t / 0.15f : 1.f;
         v->ph += v->f1 * inv_rate; if (v->ph >= 1) v->ph -= 1;
         v->ph2 += v->f1 * 1.004f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
         v->ph3 += v->f1 * 0.996f * 2.f * inv_rate; if (v->ph3 >= 1) v->ph3 -= 1;
         float s = (2 * v->ph - 1) + (2 * v->ph2 - 1) + 0.5f * (2 * v->ph3 - 1);
         v->lp1 += 0.06f * (s - v->lp1); v->lp2 += 0.06f * (v->lp1 - v->lp2);
-        y = v->lp2 * 0.3f * att * expf(-t / dec);
+        y = v->lp2 * 0.3f * att * v->e[0];
         break; }
     }
-    float dr = 1.f + v->drive * 6.f;
-    if (dr > 1.05f) y = tanhf(y * dr) / tanhf(dr);
+    for (int i = 0; i < 3; i++) v->e[i] *= v->k[i];
+    if (v->dr > 1.05f) { float z = y * v->dr; z = z > 3 ? 3 : z < -3 ? -3 : z; float z2 = z * z; y = z * (27 + z2) / (27 + 9 * z2) * v->dri; }   /* tanh, rational */
     v->t = t + inv_rate;
-    if (v->t > 5.f) v->on = 0;
+    if (v->t > 5.f || (v->t > 0.05f && v->e[0] < 1e-4f && (v->kind != V_PAD || t > 0.2f))) v->on = 0;
     return y * v->vel * v->level;
 }
 
@@ -284,14 +309,22 @@ typedef struct {
     float  level, gain, eq[3], filter;         /* channel strip (808); level used for the decks too */
     float  lo_z[2], hi_z[2], f1[2], f2[2];
     float  vu;
-    int    autof, auto_last_bar, nhist;
+    int    autof, auto_last_bar, nhist, auto_n;
     unsigned hist[8];
     char   formula[64];
+    /* GLITCH_V1: beat-synced breakage on the group's output */
+    float  glitch;                             /* 0..1 how broken */
+    float  burst;                              /* extra glitch for the bar after a drop, 0..1 */
+    float *ring; int rlen, w;                  /* the last seconds of the group's sound */
+    int    gmode, gleft, gslice, glen, ghold, gbits, gcount;
+    double gr, grate, gdrate;
+    float  gsh, gfade;
+    uint32_t grnd;
 } Grp;
 
 static struct {
     int    rate;
-    double beat, free_bpm;
+    double beat, free_bpm, cur_bpm;
     int    locked, last_step, any;
     _Atomic int bar;
     int    nev, ev_off[8], ev_step[8];         /* step boundaries inside this block */
@@ -324,7 +357,7 @@ static void bank_808(Grp *g) {
     g->ntr = NT;
     for (int t = 0; t < NT; t++) {
         Trk *k = &g->t[t];
-        k->kind = GK_ONE; k->level = LV[t]; k->decay = 0.5f; k->tune = 0.5f; k->drive = (t == 0 || t == 7) ? 0.25f : 0.1f;
+        k->kind = GK_ONE; k->level = LV[t]; k->decay = t == 0 ? 0.62f : t == 7 ? 0.55f : 0.5f; k->tune = 0.5f; k->drive = t == 0 ? 0.55f : t == 7 ? 0.6f : 0.2f;
         for (int r = 0; r < NR; r++) { k->rv[r] = VK[t]; k->note[r] = 33; }
         for (int c = 0; c < NC; c++) pat(&k->clip[c], 0, P[t][c]);
     }
@@ -405,13 +438,19 @@ static void voices_sync(Trk *k, int seed) {
 }
 
 void groove_init(int rate) {
+    float *keep[NG]; for (int g = 0; g < NG; g++) keep[g] = G.g[g].ring;
+    int keep_len = G.rate * 4;
     memset(&G, 0, sizeof G);
-    G.rate = rate > 0 ? rate : 48000;
+    for (int g = 0; g < NG; g++) if (keep[g] && keep_len == (rate > 0 ? rate : 48000) * 4) G.g[g].ring = keep[g]; else free(keep[g]);
+    G.rate = rate > 0 ? rate : 48000; g_vrate = G.rate;
     G.free_bpm = 124; G.last_step = -1; G.seed = 0x4d4f4e4fu;
     bank_deck(&G.g[0], 0); bank_deck(&G.g[1], 1); bank_808(&G.g[2]);
     for (int g = 0; g < NG; g++) {
         Grp *p = &G.g[g];
-        p->level = g == 2 ? 0.25f : 0.22f; p->gain = 0.5f; p->eq[0] = p->eq[1] = p->eq[2] = 0.5f; p->filter = 0;
+        p->level = g == 2 ? 0.18f : 0.2f; p->gain = 0.5f; p->eq[0] = p->eq[1] = p->eq[2] = 0.5f; p->filter = 0;
+        p->glitch = g == 2 ? 0.65f : 0.3f; p->grnd = 0xC0FFEEu + g * 977u;
+        p->rlen = G.rate * 4;
+        if (!p->ring) p->ring = calloc((size_t)p->rlen, sizeof(float));
         for (int t = 0; t < NT; t++) { atomic_store(&p->t[t].play, -1); atomic_store(&p->t[t].want, -2); voices_sync(&p->t[t], g * 8 + t); }
     }
 }
@@ -499,6 +538,7 @@ static float *param_ptr(const char *id, float *lo, float *hi) {
     if (!strcmp(p, "mid")) return &q->eq[1];
     if (!strcmp(p, "low")) return &q->eq[2];
     if (!strcmp(p, "filter")) { *lo = -1; return &q->filter; }
+    if (!strcmp(p, "glitch")) return &q->glitch;
     if (strlen(p) > 2 && p[1] == '.' && p[0] >= 'A' && p[0] < 'A' + q->ntr) {
         Trk *k = &q->t[p[0] - 'A']; const char *s = p + 2;
         if (!strcmp(s, "level")) return &k->level;
@@ -555,6 +595,7 @@ void groove_block_begin(int n, const double *ph, const float *gain) {
         else if (hyper_pending(k) == 0 && !d->loop_on && fabs(ef) < 0.2) G.beat += ef * 0.05;
     } else G.locked = 0;
     double inc = bpm / 60.0 / G.rate;
+    G.cur_bpm = bpm;
     double b0 = G.beat;
     G.beat += inc * n;
     int s1 = (int)floor(G.beat * 4);
@@ -569,8 +610,87 @@ void groove_block_begin(int n, const double *ph, const float *gain) {
                 if (w != -2) atomic_store(&G.g[g].t[t].play, w);
             }
             atomic_fetch_add(&G.bar, 1);
+            for (int g = 0; g < NG; g++) G.g[g].burst *= 0.4f;   /* the post-drop burst fades bar by bar */
         }
     }
+}
+
+
+/* ---- GLITCH_V1: "musica descompuesta" ---------------------------------
+ * The group's sound goes through a ring buffer. On a 1/16 step, a seeded
+ * coin (weighted by `glitch`, more at the end of bars and phrases) picks a
+ * break for the next 1-4 steps: STUTTER (repeat 1/2, 1/4 or 1/8 of a step,
+ * sometimes pitching up or down), REVERSE (the last step backwards), CRUSH
+ * (few bits + sample hold), TAPESTOP (slows to a halt), GATE (1/32 chops),
+ * SKIP (a scratch-like jump back half a beat). Always on the grid, so the
+ * groove holds; every change fades over 2 ms. */
+enum { GL_NONE, GL_STUTTER, GL_REVERSE, GL_CRUSH, GL_TAPESTOP, GL_GATE, GL_SKIP };
+static unsigned grnd(Grp *p) { p->grnd ^= p->grnd << 13; p->grnd ^= p->grnd >> 17; p->grnd ^= p->grnd << 5; return p->grnd; }
+static void glitch_decide(Grp *p, int step) {
+    if (p->gleft > 0 || !p->ring) return;
+    float amt = p->glitch + p->burst; if (amt > 1) amt = 1;
+    if (amt <= 0.01f) return;
+    int bar = atomic_load_explicit(&G.bar, memory_order_relaxed);
+    float w = 0.08f + 0.25f * (step >= 12) + 0.2f * (step == 14 || step == 15) + 0.25f * ((bar % 4) == 3 && step >= 8);
+    if ((grnd(p) % 1000) / 1000.f > w * amt * 1.6f) return;
+    double sl = G.rate * 60.0 / (G.cur_bpm > 1 ? G.cur_bpm : 124) / 4;     /* one step, samples */
+    unsigned r = grnd(p);
+    int mode = 1 + (int)(r % 6), steps = 1 + (int)((r >> 4) % (amt > 0.6f ? 4 : 2));
+    if (step + steps > 16) steps = 16 - step;
+    p->gmode = mode; p->gleft = (int)(steps * sl); p->gcount = 0; p->gfade = 0;
+    p->grate = 1; p->gdrate = 0;
+    switch (mode) {
+    case GL_STUTTER: {
+        static const float DIV[3] = { 0.5f, 0.25f, 0.125f };
+        p->glen = (int)(sl * DIV[(r >> 8) % 3]); if (p->glen < 64) p->glen = 64;
+        p->gslice = (p->w - p->glen + p->rlen) % p->rlen; p->gr = 0;   /* repeat what just played */
+        int pr = (int)((r >> 12) % 4);                 /* 0, 1 flat; 2 up; 3 down */
+        if (pr == 2) p->gdrate = 1.0 / p->gleft; else if (pr == 3) p->gdrate = -0.5 / p->gleft;
+        break; }
+    case GL_REVERSE: p->gslice = p->w; p->gr = 0; p->glen = (int)sl; break;
+    case GL_CRUSH: p->gbits = 3 + (int)((r >> 8) % 4); p->ghold = 4 + (int)((r >> 12) % 12); break;
+    case GL_TAPESTOP: p->gslice = p->w; p->gr = 0; p->grate = 1; p->gdrate = -1.0 / p->gleft; break;
+    case GL_GATE: p->glen = (int)(sl / 2); if (p->glen < 32) p->glen = 32; break;
+    case GL_SKIP: p->gslice = (p->w - (int)(sl * 2) + p->rlen) % p->rlen; p->gr = 0; break;
+    }
+}
+static inline float ring_at(const Grp *p, double i) {
+    int a = (int)floor(i); float f = (float)(i - a);
+    a %= p->rlen; if (a < 0) a += p->rlen;
+    int b = a + 1 == p->rlen ? 0 : a + 1;
+    return p->ring[a] + (p->ring[b] - p->ring[a]) * f;
+}
+static inline float glitch_tick(Grp *p, float x) {
+    if (!p->ring) return x;
+    p->ring[p->w] = x;
+    int w = p->w; p->w = p->w + 1 == p->rlen ? 0 : p->w + 1;
+    if (p->gleft <= 0) {
+        if (p->gmode) { p->gfade -= 1.f / 96.f; if (p->gfade <= 0) { p->gmode = 0; p->gfade = 0; } }
+        else return x;
+    } else { p->gleft--; if (p->gfade < 1) p->gfade += 1.f / 96.f; }
+    float y = x;
+    switch (p->gmode) {
+    case GL_STUTTER: {
+        y = ring_at(p, p->gslice + fmod(p->gr, p->glen));
+        float pos = (float)fmod(p->gr, p->glen), e = pos < 32 ? pos / 32 : pos > p->glen - 32 ? (p->glen - pos) / 32 : 1;
+        y *= e; p->gr += p->grate; p->grate += p->gdrate; if (p->grate < 0.25) p->grate = 0.25;
+        break; }
+    case GL_REVERSE: {
+        double i = p->gslice - 1 - fmod(p->gr, p->glen); y = ring_at(p, i); p->gr += 1;
+        break; }
+    case GL_CRUSH: {
+        if (p->gcount++ % p->ghold == 0) { float q = (float)(1 << p->gbits); p->gsh = floorf(x * q) / q; }
+        y = p->gsh;
+        break; }
+    case GL_TAPESTOP: {
+        y = ring_at(p, p->gslice + p->gr) * (float)(p->grate > 0.05 ? 1 : p->grate * 20);
+        p->gr += p->grate; p->grate += p->gdrate; if (p->grate < 0) p->grate = 0;
+        break; }
+    case GL_GATE: y = (p->gcount++ / p->glen) % 2 ? 0 : x; break;
+    case GL_SKIP: y = ring_at(p, p->gslice + p->gr); p->gr += 1; break;
+    }
+    (void)w;
+    return x + (y - x) * p->gfade;
 }
 
 static void step_fire(Grp *p, int step) {
@@ -605,10 +725,11 @@ void groove_group_render(int g, float *o, int n) {
     }
     float pk = 0;
     for (int i = 0; i < n; i++) {
-        while (e < G.nev && G.ev_off[e] <= i) step_fire(p, G.ev_step[e++]);
+        while (e < G.nev && G.ev_off[e] <= i) { glitch_decide(p, G.ev_step[e]); step_fire(p, G.ev_step[e++]); }
         float y = 0;
         for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) y += voice_tick(&p->t[t].v[r], inv);
         y *= gl;
+        y = glitch_tick(p, y);                         /* GLITCH_V1 */
         if (g == 2) {
             float lo = onepole(&p->lo_z[0], y, aL), hi = y - onepole(&p->hi_z[0], y, aH), mid = y - lo - hi;
             y = lo * gLo + mid * gM + hi * gH;
@@ -644,6 +765,17 @@ void hyper_auto(int on) { G.autoh = on; G.autoh_last_bar = atomic_load(&G.bar); 
 
 static void auto_mutate(int g) {
     Grp *p = &G.g[g];
+    p->auto_n++;
+    if (g == 2 && p->auto_n % 4 == 3) {               /* BREAK: kick and bass out, hats and claps keep going */
+        char b[64]; snprintf(b, sizeof b, "C%d+D%d+E%d", 1 + (int)(rnd() % NC), 1 + (int)(rnd() % NC), 1 + (int)(rnd() % NC));
+        groove_formula_g(g, b); od2_log("groove: 808 break %s", b);
+        return;
+    }
+    if (g == 2 && p->auto_n % 4 == 0) {               /* DROP: everything back on the bar, with a glitch burst */
+        char b[64]; snprintf(b, sizeof b, "A%d+B%d+D%d+F%d+H%d", 1 + (int)(rnd() % 3), 1 + (int)(rnd() % NC), 1 + (int)(rnd() % NC), 1 + (int)(rnd() % NC), 1 + (int)(rnd() % NC));
+        groove_formula_g(g, b); p->burst = 0.8f; od2_log("groove: 808 drop %s", b);
+        return;
+    }
     int c[NT]; for (int t = 0; t < NT; t++) c[t] = t < p->ntr ? atomic_load(&p->t[t].play) : -1;
     char out[64];
     for (int tries = 0; tries < 12; tries++) {
