@@ -1,5 +1,5 @@
 /* groove.c -- MONOLITH "track C": beat event queue (hyperedits / loopjumps),
- * an 8 x 8 clip launcher and eight 808-style voices. GPL-3.0-or-later, like
+ * clip launchers (4x4 per deck, 8x8 for the 808) and synthesized voices. GPL-3.0-or-later, like
  * the rest of this fork.
  *
  * Threads
@@ -149,60 +149,30 @@ int hyper_fastjump(int k, int beats, unsigned seed) {
 }
 
 /* ======================================================================
- *  808 voices
+ *  voices
  * ====================================================================== */
-enum { V_KICK, V_SNARE, V_CLAP, V_CH, V_OH, V_TOM, V_COW, V_BASS, NVOICE };
-static const char *VOICE_NAME[NVOICE] = { "KICK", "SNARE", "CLAP", "HAT", "OPEN HAT", "TOM", "COWBELL", "808 BASS" };
+enum { V_KICK, V_SNARE, V_CLAP, V_CH, V_OH, V_TOM, V_COW, V_BASS, V_SYNTH, V_PAD, NVOICE };
 static const float HAT_HZ[6] = { 205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f };
 
 typedef struct {
     int   kind;
-    float level, decay, tune, drive;       /* params 0..1 */
-    /* voice state */
+    float level, decay, tune, drive;       /* params 0..1 (owned by the track) */
     int   on;
-    float t, amp, vel, f0, f1, ph, ph2, hp_z, hp_z2, bp1, bp2;
+    float t, vel, f0, f1, ph, ph2, ph3, hp_z, hp_z2, bp1, bp2, lp1, lp2;
     float hph[6];
     uint32_t rnd;
-    int   note;
 } Voice;
-
-#define NT 8
-#define NC 8
-typedef struct { uint8_t vel[16]; int8_t note[16]; } Clip;
-
-static struct {
-    int    rate;
-    float  level;                          /* bus level */
-    int    run;                            /* clock runs even with no deck */
-    double beat;                           /* groove clock, beats */
-    double free_bpm;
-    int    locked;                         /* following a deck */
-    int    last_step;
-    _Atomic int play[NT], want[NT];        /* clip playing / queued (-1 stop, -2 none) */
-    _Atomic int bar;                       /* bars counted (for the control thread) */
-    Clip   clip[NT][NC];
-    Voice  v[NT];
-    char   formula[64];
-    /* auto formulas */
-    int    autof, auto_every, auto_last_bar;
-    unsigned seed;
-    unsigned hist[8]; int nhist;
-    /* auto hyperedits */
-    int    autoh, autoh_last_bar;
-} G;
 
 static inline float frand(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return (int32_t)*s * (1.f / 2147483648.f); }
 static inline float dtime(float p, float lo, float hi) { return lo * powf(hi / lo, p); }
+static inline float note_hz(int note) { return 440.f * powf(2.f, (note - 69) / 12.f); }
 
 static void voice_trig(Voice *v, float vel, int note) {
-    v->on = 1; v->t = 0; v->vel = vel; v->amp = 1; v->ph = 0; v->ph2 = 0; v->note = note;
-    if (v->kind == V_BASS) {
-        float hz = 55.f * powf(2.f, (note - 33 + (v->tune - 0.5f) * 24) / 12.f);
-        v->f1 = hz; v->f0 = hz * 1.6f;
-    }
+    v->on = 1; v->t = 0; v->vel = vel; v->ph = v->ph2 = v->ph3 = 0;
+    float hz = note_hz(note) * powf(2.f, (v->tune - 0.5f) * 2.f);
+    v->f1 = hz; v->f0 = v->kind == V_BASS ? hz * 1.6f : hz;
 }
 
-/* one sample of voice v, mono */
 static inline float voice_tick(Voice *v, float inv_rate) {
     if (!v->on) return 0;
     float t = v->t, y = 0, dec;
@@ -213,7 +183,7 @@ static inline float voice_tick(Voice *v, float inv_rate) {
         float hz = base + base * 3.f * expf(-t / 0.035f);
         v->ph += hz * inv_rate; if (v->ph >= 1) v->ph -= 1;
         y = sinf(6.2831853f * v->ph) * expf(-t / dec);
-        y += (t < 0.003f ? (1 - t / 0.003f) * 0.5f : 0);       /* click */
+        y += (t < 0.003f ? (1 - t / 0.003f) * 0.5f : 0);
         break; }
     case V_SNARE: case V_TOM: {
         int sn = v->kind == V_SNARE;
@@ -224,16 +194,14 @@ static inline float voice_tick(Voice *v, float inv_rate) {
         v->ph2 += hz * 1.83f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
         float body = (sinf(6.2831853f * v->ph) + (sn ? 0.5f * sinf(6.2831853f * v->ph2) : 0)) * expf(-t / (dec * 0.7f));
         float n = frand(&v->rnd);
-        float hp = n - v->hp_z; v->hp_z = n;                   /* crude high-pass */
+        float hp = n - v->hp_z; v->hp_z = n;
         y = sn ? body * 0.6f + hp * 0.5f * expf(-t / dec) : body;
         break; }
     case V_CLAP: {
         dec = dtime(v->decay, 0.08f, 0.5f);
         float n = frand(&v->rnd);
-        /* band-pass around 1.1 kHz (two one-poles) */
         float a = 0.25f; v->bp1 += a * (n - v->bp1); v->bp2 += a * (v->bp1 - v->bp2);
-        float bp = (v->bp1 - v->bp2) * 3.f;
-        float env;
+        float bp = (v->bp1 - v->bp2) * 3.f, env;
         if (t < 0.03f) { float u = fmodf(t, 0.01f); env = expf(-u / 0.002f); }
         else env = expf(-(t - 0.03f) / dec);
         y = bp * env;
@@ -241,20 +209,18 @@ static inline float voice_tick(Voice *v, float inv_rate) {
     case V_CH: case V_OH: case V_COW: {
         int cow = v->kind == V_COW;
         dec = v->kind == V_CH ? dtime(v->decay, 0.02f, 0.15f) : v->kind == V_OH ? dtime(v->decay, 0.15f, 0.9f) : dtime(v->decay, 0.08f, 0.5f);
-        float tn = powf(2.f, (v->tune - 0.5f));
-        float s = 0;
+        float tn = powf(2.f, (v->tune - 0.5f)), s = 0;
         if (cow) {
             v->hph[0] += 540.f * tn * inv_rate; if (v->hph[0] >= 1) v->hph[0] -= 1;
             v->hph[1] += 800.f * tn * inv_rate; if (v->hph[1] >= 1) v->hph[1] -= 1;
             s = (v->hph[0] < 0.5f ? 1.f : -1.f) + (v->hph[1] < 0.5f ? 1.f : -1.f);
-            float a = 0.35f; v->bp1 += a * (s - v->bp1); v->bp2 += 0.06f * (v->bp1 - v->bp2);
+            v->bp1 += 0.35f * (s - v->bp1); v->bp2 += 0.06f * (v->bp1 - v->bp2);
             y = (v->bp1 - v->bp2) * 0.5f * expf(-t / dec);
         } else {
             for (int i = 0; i < 6; i++) {
                 v->hph[i] += HAT_HZ[i] * 2.f * tn * inv_rate; if (v->hph[i] >= 1) v->hph[i] -= 1;
                 s += v->hph[i] < 0.5f ? 1.f : -1.f;
             }
-            /* two first-order high-passes: keep the metallic top */
             float h1 = s - v->hp_z; v->hp_z = s;
             float h2 = h1 - v->hp_z2; v->hp_z2 = h1;
             y = h2 * 0.12f * expf(-t / dec);
@@ -266,119 +232,294 @@ static inline float voice_tick(Voice *v, float inv_rate) {
         v->ph += hz * inv_rate; if (v->ph >= 1) v->ph -= 1;
         y = sinf(6.2831853f * v->ph) * expf(-t / dec);
         break; }
+    case V_SYNTH: {                                    /* pluck: two saws, low-pass with its own envelope */
+        dec = dtime(v->decay, 0.08f, 0.8f);
+        v->ph += v->f1 * inv_rate; if (v->ph >= 1) v->ph -= 1;
+        v->ph2 += v->f1 * 1.007f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
+        float s = (2 * v->ph - 1) + (2 * v->ph2 - 1);
+        float fc = 0.02f + 0.5f * expf(-t / (dec * 0.5f));
+        v->lp1 += fc * (s - v->lp1); v->lp2 += fc * (v->lp1 - v->lp2);
+        y = v->lp2 * 0.5f * expf(-t / dec);
+        break; }
+    case V_PAD: {                                      /* slow pad: three detuned saws, soft */
+        dec = dtime(v->decay, 0.6f, 4.f);
+        float att = t < 0.15f ? t / 0.15f : 1.f;
+        v->ph += v->f1 * inv_rate; if (v->ph >= 1) v->ph -= 1;
+        v->ph2 += v->f1 * 1.004f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
+        v->ph3 += v->f1 * 0.996f * 2.f * inv_rate; if (v->ph3 >= 1) v->ph3 -= 1;
+        float s = (2 * v->ph - 1) + (2 * v->ph2 - 1) + 0.5f * (2 * v->ph3 - 1);
+        v->lp1 += 0.06f * (s - v->lp1); v->lp2 += 0.06f * (v->lp1 - v->lp2);
+        y = v->lp2 * 0.3f * att * expf(-t / dec);
+        break; }
     }
     float dr = 1.f + v->drive * 6.f;
-    y = tanhf(y * dr) / (dr > 1.5f ? tanhf(dr) : 1.f);
+    if (dr > 1.05f) y = tanhf(y * dr) / tanhf(dr);
     v->t = t + inv_rate;
-    if (v->t > 4.f) v->on = 0;
+    if (v->t > 5.f) v->on = 0;
     return y * v->vel * v->level;
 }
 
-/* ---- clips: a starting bank, 8 per track ------------------------------ */
-static void steps(Clip *c, const char *pat, int note) {
-    for (int i = 0; i < 16 && pat[i]; i++) {
-        c->vel[i] = pat[i] == 'X' ? 127 : pat[i] == 'x' ? 90 : pat[i] == '.' ? 0 : 60;
-        c->note[i] = (int8_t)note;
-    }
+/* ======================================================================
+ *  groups, tracks, clips
+ *  group 0 = deck L, 1 = deck R (tracks A-D, played inside the deck's channel),
+ *  group 2 = 808 (tracks A-H, its own channel)
+ * ====================================================================== */
+#define NG 3
+#define NT 8
+#define NC 8
+#define NR 4                                       /* note rows per clip */
+typedef struct { uint8_t vel[NR][16]; } Clip;
+typedef struct {
+    int    kind;                               /* GK_* */
+    int    rv[NR];                             /* voice kind per row */
+    int8_t note[NR];                           /* note per row */
+    float  level, decay, tune, drive;
+    Voice  v[NR];
+    Clip   clip[NC];
+    _Atomic int play, want;                    /* -1 stopped, want -2 = nothing queued */
+} Trk;
+typedef struct {
+    int    ntr;
+    Trk    t[NT];
+    float  level, gain, eq[3], filter;         /* channel strip (808); level used for the decks too */
+    float  lo_z[2], hi_z[2], f1[2], f2[2];
+    float  vu;
+    int    autof, auto_last_bar, nhist;
+    unsigned hist[8];
+    char   formula[64];
+} Grp;
+
+static struct {
+    int    rate;
+    double beat, free_bpm;
+    int    locked, last_step, any;
+    _Atomic int bar;
+    int    nev, ev_off[8], ev_step[8];         /* step boundaries inside this block */
+    Grp    g[NG];
+    unsigned seed;
+    int    autoh, autoh_last_bar;
+} G;
+
+enum { GK_DRUMS, GK_SYNTH, GK_PAD, GK_BASS, GK_ONE };
+static const char *GK_NAME[] = { "DRUMS", "SYNTH", "PAD", "BASS", "808" };
+
+/* pattern helpers: 'X' 127, 'x' 90, other non-dot 60 */
+static void pat(Clip *c, int row, const char *p) {
+    for (int i = 0; i < 16 && p[i]; i++) c->vel[row][i] = p[i] == 'X' ? 127 : p[i] == 'x' ? 90 : p[i] == '.' ? 0 : 60;
 }
-static void bank_init(void) {
+
+static void bank_808(Grp *g) {
     static const char *P[NT][NC] = {
-        /* A kick */   { "X...X...X...X...", "X...X...X...X.x.", "X..x..X...X..x..", "X.......X.......", "X...X...X..xX...", "X..X..X..X..X.x.", "X...............", "X.x.X...X.x.X..." },
-        /* B snare */  { "....X.......X...", "....X.......X..x", "....X..x....X...", "........X.......", "....X...x...X.xx", ".x..X..x.x..X...", "xxxxXxxxXxxxXXXX", "....X.......X.X." },
-        /* C clap */   { "....X.......X...", "....X..X....X...", "...........X....", "....X.......XXXX", "..X...X...X...X.", "....X.x.....X.x.", "X.X.X.X.X.X.X.X.", "............X..." },
-        /* D hat */    { "..X...X...X...X.", "x.X.x.X.x.X.x.X.", "xxXxxxXxxxXxxxXx", "X.x.X.x.X.x.X.x.", "..X.x.X...X.x.Xx", "x.xXx.xXx.xXx.xX", "XxXxXxXxXxXxXxXx", "..x...x...x..xX." },
-        /* E open */   { "..X...X...X...X.", "......X.......X.", "..X.......X.....", "..............X.", "..X..X....X..X..", "X.......X.......", "..X.X.X.X.X.X.X.", "...........X...X" },
-        /* F tom */    { "..........X..X..", "X..X..X.........", "......x.x.X.X.X.", "...X......X.....", "x..x..x..x..x..x", "............XxXx", "..X...X...X...X.", "X.....X.....X..." },
-        /* G cowbell */{ "....X.......X...", "..X...X...X...X.", "X..X..X.X..X..X.", "......X.......X.", "X.x.X.x.X.x.X.x.", "...X...X...X...X", "..XX..XX..XX..XX", "X..............." },
-        /* H bass */   { "X..X..X...X..X..", "..X...X...X...X.", "X.......X..X....", "X..X....X..X..X.", "..XX..XX..XX..XX", "X...X...X...X...", "X.X.X.X.X.X.X.X.", "X......X........" },
+        { "X...X...X...X...", "X...X...X...X.x.", "X..x..X...X..x..", "X.......X.......", "X...X...X..xX...", "X..X..X..X..X.x.", "X...............", "X.x.X...X.x.X..." },
+        { "....X.......X...", "....X.......X..x", "....X..x....X...", "........X.......", "....X...x...X.xx", ".x..X..x.x..X...", "xxxxXxxxXxxxXXXX", "....X.......X.X." },
+        { "....X.......X...", "....X..X....X...", "...........X....", "....X.......XXXX", "..X...X...X...X.", "....X.x.....X.x.", "X.X.X.X.X.X.X.X.", "............X..." },
+        { "..X...X...X...X.", "x.X.x.X.x.X.x.X.", "xxXxxxXxxxXxxxXx", "X.x.X.x.X.x.X.x.", "..X.x.X...X.x.Xx", "x.xXx.xXx.xXx.xX", "XxXxXxXxXxXxXxXx", "..x...x...x..xX." },
+        { "..X...X...X...X.", "......X.......X.", "..X.......X.....", "..............X.", "..X..X....X..X..", "X.......X.......", "..X.X.X.X.X.X.X.", "...........X...X" },
+        { "..........X..X..", "X..X..X.........", "......x.x.X.X.X.", "...X......X.....", "x..x..x..x..x..x", "............XxXx", "..X...X...X...X.", "X.....X.....X..." },
+        { "....X.......X...", "..X...X...X...X.", "X..X..X.X..X..X.", "......X.......X.", "X.x.X.x.X.x.X.x.", "...X...X...X...X", "..XX..XX..XX..XX", "X..............." },
+        { "X..X..X...X..X..", "..X...X...X...X.", "X.......X..X....", "X..X....X..X..X.", "..XX..XX..XX..XX", "X...X...X...X...", "X.X.X.X.X.X.X.X.", "X......X........" },
     };
-    /* bass lines: notes over A minor (33 = A1) */
-    static const int8_t BN[NC][16] = {
-        { 33,0,0,33,0,0,36,0,0,0,31,0,0,33,0,0 }, { 0,0,33,0,0,0,33,0,0,0,40,0,0,0,38,0 },
-        { 33,0,0,0,0,0,0,0,36,0,0,35,0,0,0,0 },   { 33,0,0,33,0,0,0,0,31,0,0,31,0,0,28,0 },
-        { 0,0,33,45,0,0,33,45,0,0,33,45,0,0,36,48 }, { 33,0,0,0,33,0,0,0,31,0,0,0,28,0,0,0 },
-        { 33,0,45,0,33,0,45,0,36,0,48,0,31,0,43,0 }, { 33,0,0,0,0,0,0,40,0,0,0,0,0,0,0,0 } };
-    memset(G.clip, 0, sizeof G.clip);
-    for (int t = 0; t < NT; t++) for (int c = 0; c < NC; c++) {
-        steps(&G.clip[t][c], P[t][c], 0);
-        if (t == 7) for (int i = 0; i < 16; i++) G.clip[t][c].note[i] = BN[c][i] ? BN[c][i] : 33;
+    static const int VK[NT] = { V_KICK, V_SNARE, V_CLAP, V_CH, V_OH, V_TOM, V_COW, V_BASS };
+    static const float LV[NT] = { 0.9f, 0.55f, 0.5f, 0.35f, 0.3f, 0.45f, 0.3f, 0.7f };
+    g->ntr = NT;
+    for (int t = 0; t < NT; t++) {
+        Trk *k = &g->t[t];
+        k->kind = GK_ONE; k->level = LV[t]; k->decay = 0.5f; k->tune = 0.5f; k->drive = (t == 0 || t == 7) ? 0.25f : 0.1f;
+        for (int r = 0; r < NR; r++) { k->rv[r] = VK[t]; k->note[r] = 33; }
+        for (int c = 0; c < NC; c++) pat(&k->clip[c], 0, P[t][c]);
     }
 }
 
-static const int TRACK_VOICE[NT] = { V_KICK, V_SNARE, V_CLAP, V_CH, V_OH, V_TOM, V_COW, V_BASS };
-static const float TRACK_LEVEL[NT] = { 0.9f, 0.55f, 0.5f, 0.35f, 0.3f, 0.45f, 0.3f, 0.7f };
+/* a deck group: A drums, B synth, C pad, D bass. Rows are notes over A minor. */
+static void bank_deck(Grp *g, int side) {
+    g->ntr = 4;
+    static const char *KICK[NC] = { "X...X...X...X...", "X...X...X...X.x.", "X..x..X...X..x..", "X.......X.......", "X...X...X..xX...", "X..X..X..X..X.x.", "X...X...X...X...", "X.x.X...X.x.X..." };
+    static const char *SNR[NC]  = { "....X.......X...", "....X.......X..x", "....X..x....X...", "........X.......", "....X...x...X.xx", ".x..X..x.x..X...", "....X.......XXXX", "....X.......X.X." };
+    static const char *CHH[NC]  = { "..X...X...X...X.", "x.X.x.X.x.X.x.X.", "xxXxxxXxxxXxxxXx", "X.x.X.x.X.x.X.x.", "..X.x.X...X.x.Xx", "x.xXx.xXx.xXx.xX", "XxXxXxXxXxXxXxXx", "..x...x...x..xX." };
+    static const char *OHH[NC]  = { "................", "......X.......X.", "..X.......X.....", "..............X.", "..X..X....X..X..", "X.......X.......", "..X.X.X.X.X.X.X.", "...........X...X" };
+    static const char *SY[NC][NR] = {
+        { "X.....X.........", "...X.......X....", "........X.....X.", ".............X.." },
+        { "X.X.X.X.X.X.X.X.", "................", "................", "................" },
+        { "X...............", "....X...........", "........X.......", "............X..." },
+        { "X..X..X.........", "..........X..X..", "................", "......X........." },
+        { "X.......X.......", "..X.......X.....", "....X.......X...", "......X.......X." },
+        { "XxXx....XxXx....", "....XxXx....XxXx", "................", "................" },
+        { "X..............X", "...X........X...", "......X..X......", "................" },
+        { "X.X...X.X...X.X.", "................", "....X.......X...", "................" } };
+    static const char *PD[NC][NR] = {
+        { "X...............", "X...............", "X...............", "........X......." },
+        { "X.......X.......", "X.......X.......", "X.......X.......", "................" },
+        { "X...............", "........X.......", "X...............", "........X......." },
+        { "X...X...X...X...", "................", "X...X...X...X...", "................" },
+        { "X.......X.......", "X...............", "........X.......", "X.......X......." },
+        { "X...............", "X...............", "................", "X..............." },
+        { "X..X..X..X..X...", "X..X..X..X..X...", "................", "................" },
+        { "X...............", "....X...........", "........X.......", "............X..." } };
+    static const char *BS[NC][NR] = {
+        { "X..X..X...X..X..", "................", "......X.........", "................" },
+        { "..X...X...X...X.", "................", "................", "..............X." },
+        { "X.......X.......", "...........X....", "................", "................" },
+        { "X..X............", "........X..X....", "..............X.", "................" },
+        { "..XX..XX..XX....", "............XX..", "................", "................" },
+        { "X...X...X...X...", "................", "................", "................" },
+        { "X.X.X.X.........", "........X.X.....", "............X.X.", "................" },
+        { "X......X........", "................", "................", "..........X....." } };
+    /* L and R get different chords so the two decks do not double each other */
+    static const int8_t SYN[2][NR] = { { 69, 72, 76, 79 }, { 74, 77, 81, 84 } };
+    static const int8_t PAN[2][NR] = { { 57, 60, 64, 67 }, { 62, 65, 69, 72 } };
+    static const int8_t BAN[2][NR] = { { 33, 36, 40, 31 }, { 38, 41, 45, 36 } };
+    for (int t = 0; t < 4; t++) {
+        Trk *k = &g->t[t];
+        k->decay = 0.5f; k->tune = 0.5f; k->drive = 0.1f;
+        for (int c = 0; c < NC; c++) memset(&k->clip[c], 0, sizeof k->clip[c]);
+        switch (t) {
+        case 0:
+            k->kind = GK_DRUMS; k->level = 0.8f;
+            k->rv[0] = V_KICK; k->rv[1] = V_SNARE; k->rv[2] = V_CH; k->rv[3] = V_OH;
+            for (int c = 0; c < NC; c++) { pat(&k->clip[c], 0, KICK[c]); pat(&k->clip[c], 1, SNR[c]); pat(&k->clip[c], 2, CHH[c]); pat(&k->clip[c], 3, OHH[c]); }
+            break;
+        case 1:
+            k->kind = GK_SYNTH; k->level = 0.45f; k->decay = 0.35f;
+            for (int r = 0; r < NR; r++) { k->rv[r] = V_SYNTH; k->note[r] = SYN[side][r]; }
+            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], r, SY[c][r]);
+            break;
+        case 2:
+            k->kind = GK_PAD; k->level = 0.35f;
+            for (int r = 0; r < NR; r++) { k->rv[r] = V_PAD; k->note[r] = PAN[side][r]; }
+            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], r, PD[c][r]);
+            break;
+        default:
+            k->kind = GK_BASS; k->level = 0.7f; k->drive = 0.25f; k->decay = 0.4f;
+            for (int r = 0; r < NR; r++) { k->rv[r] = V_BASS; k->note[r] = BAN[side][r]; }
+            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], r, BS[c][r]);
+        }
+    }
+}
+
+static void voices_sync(Trk *k, int seed) {
+    for (int r = 0; r < NR; r++) {
+        Voice *v = &k->v[r];
+        v->kind = k->rv[r]; v->level = k->level; v->decay = k->decay; v->tune = k->tune; v->drive = k->drive;
+        if (!v->rnd) v->rnd = 0x1234567u + seed * 7919u + r * 104729u;
+    }
+}
 
 void groove_init(int rate) {
     memset(&G, 0, sizeof G);
     G.rate = rate > 0 ? rate : 48000;
-    G.level = 0.3f; G.free_bpm = 124; G.last_step = -1;
-    G.auto_every = 8; G.seed = 0x4d4f4e4fu;
-    for (int t = 0; t < NT; t++) {
-        atomic_store(&G.play[t], -1); atomic_store(&G.want[t], -2);
-        Voice *v = &G.v[t];
-        v->kind = TRACK_VOICE[t]; v->level = TRACK_LEVEL[t]; v->decay = 0.5f; v->tune = 0.5f; v->drive = t == 0 || t == 7 ? 0.25f : 0.1f;
-        v->rnd = 0x1234567u + t * 7919u;
+    G.free_bpm = 124; G.last_step = -1; G.seed = 0x4d4f4e4fu;
+    bank_deck(&G.g[0], 0); bank_deck(&G.g[1], 1); bank_808(&G.g[2]);
+    for (int g = 0; g < NG; g++) {
+        Grp *p = &G.g[g];
+        p->level = g == 2 ? 0.25f : 0.22f; p->gain = 0.5f; p->eq[0] = p->eq[1] = p->eq[2] = 0.5f; p->filter = 0;
+        for (int t = 0; t < NT; t++) { atomic_store(&p->t[t].play, -1); atomic_store(&p->t[t].want, -2); voices_sync(&p->t[t], g * 8 + t); }
     }
-    bank_init();
 }
 
 /* ---- formulas --------------------------------------------------------- */
-/* "A1+B3+C2+D1": missing tracks stop. "A-" stops A explicitly. Returns tracks set. */
-int groove_formula(const char *f) {
+int groove_formula_g(int g, const char *f) {
+    if (g < 0 || g >= NG) return 0;
+    Grp *p = &G.g[g];
     int want[NT]; for (int t = 0; t < NT; t++) want[t] = -1;
     int n = 0;
-    for (const char *p = f; *p; ) {
-        while (*p == ' ' || *p == '+') p++;
-        if (*p == '@') break;
-        char L = *p; if (L >= 'a' && L <= 'h') L -= 32;
-        if (L < 'A' || L > 'H') { if (*p) p++; continue; }
-        p++;
-        if (*p == '-') { want[L - 'A'] = -1; p++; n++; continue; }
-        int c = atoi(p); while (*p >= '0' && *p <= '9') p++;
+    for (const char *s = f; *s; ) {
+        while (*s == ' ' || *s == '+') s++;
+        if (*s == '@' || !*s) break;
+        char L = *s; if (L >= 'a' && L <= 'h') L -= 32;
+        if (L < 'A' || L >= 'A' + p->ntr) { s++; continue; }
+        s++;
+        if (*s == '-') { want[L - 'A'] = -1; s++; n++; continue; }
+        int c = atoi(s); while (*s >= '0' && *s <= '9') s++;
         if (c >= 1 && c <= NC) { want[L - 'A'] = c - 1; n++; }
     }
     if (!n) return 0;
-    for (int t = 0; t < NT; t++) atomic_store(&G.want[t], want[t]);
-    snprintf(G.formula, sizeof G.formula, "%s", f);
-    G.run = 1;
+    for (int t = 0; t < p->ntr; t++) atomic_store(&p->t[t].want, want[t]);
+    snprintf(p->formula, sizeof p->formula, "%s", f);
     return n;
 }
-const char *groove_formula_text(void) { return G.formula; }
-void groove_stop(void) { for (int t = 0; t < NT; t++) atomic_store(&G.want[t], -1); }
-void groove_launch(int t, int c) { if (t >= 0 && t < NT) { atomic_store(&G.want[t], c >= 0 && c < NC ? c : -1); G.run = 1; } }
-int  groove_playing(int t) { return t >= 0 && t < NT ? atomic_load(&G.play[t]) : -1; }
+int groove_formula(const char *f) { return groove_formula_g(2, f); }
+void groove_stop_g(int g) { if (g >= 0 && g < NG) for (int t = 0; t < G.g[g].ntr; t++) atomic_store(&G.g[g].t[t].want, -1); }
+void groove_stop(void) { groove_stop_g(2); }
+void groove_launch_g(int g, int t, int c) {
+    if (g < 0 || g >= NG || t < 0 || t >= G.g[g].ntr) return;
+    atomic_store(&G.g[g].t[t].want, c >= 0 && c < NC ? c : -1);
+}
+void groove_launch(int t, int c) { groove_launch_g(2, t, c); }
+int  groove_playing_g(int g, int t) { return g >= 0 && g < NG && t >= 0 && t < G.g[g].ntr ? atomic_load(&G.g[g].t[t].play) : -1; }
+int  groove_queued_g(int g, int t)  { return g >= 0 && g < NG && t >= 0 && t < G.g[g].ntr ? atomic_load(&G.g[g].t[t].want) : -2; }
+int  groove_playing(int t) { return groove_playing_g(2, t); }
 int  groove_bar(void) { return atomic_load(&G.bar); }
+int  groove_ntracks(int g) { return g >= 0 && g < NG ? G.g[g].ntr : 0; }
+double groove_beat(void) { return G.beat; }
+float groove_vu(int g) { if (g < 0 || g >= NG) return 0; float v = G.g[g].vu; G.g[g].vu = 0; return v; }
+int  groove_auto_on(int g) { return g >= 0 && g < NG ? G.g[g].autof : 0; }
+int  groove_kind(int g, int t) { return g >= 0 && g < NG && t >= 0 && t < NT ? G.g[g].t[t].kind : 0; }
+const char *groove_kind_name(int g, int t) { return GK_NAME[groove_kind(g, t)]; }
+/* velocity of a clip's row / step, for drawing */
+int groove_step(int g, int t, int c, int row, int step) {
+    if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC || row < 0 || row >= NR || step < 0 || step >= 16) return 0;
+    return G.g[g].t[t].clip[c].vel[row][step];
+}
+void groove_step_toggle(int g, int t, int c, int row, int step) {
+    if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC || row < 0 || row >= NR || step < 0 || step >= 16) return;
+    uint8_t *v = &G.g[g].t[t].clip[c].vel[row][step];
+    *v = *v ? 0 : 110;
+}
+int  groove_clip_used(int g, int t, int c) {
+    for (int r = 0; r < NR; r++) for (int s = 0; s < 16; s++) if (groove_step(g, t, c, r, s)) return 1;
+    return 0;
+}
 
-/* the formula now playing, written back as text */
-static void formula_now(char *b, int n) {
-    b[0] = 0; int any = 0;
-    for (int t = 0; t < NT; t++) {
-        int w = atomic_load(&G.want[t]); int c = w != -2 ? w : atomic_load(&G.play[t]);
+/* the formula from the clips playing (queued = 0) or what comes next (queued = 1) */
+void groove_formula_text_g(int g, int queued, char *b, int n) {
+    b[0] = 0; if (g < 0 || g >= NG) return;
+    int any = 0, diff = 0;
+    for (int t = 0; t < G.g[g].ntr; t++) {
+        int p = atomic_load(&G.g[g].t[t].play), w = atomic_load(&G.g[g].t[t].want);
+        int c = queued ? (w != -2 ? w : p) : p;
+        if (queued && w != -2 && w != p) diff = 1;
         if (c < 0) continue;
         int l = (int)strlen(b); snprintf(b + l, n - l, "%s%c%d", any ? "+" : "", 'A' + t, c + 1); any = 1;
     }
+    if (queued && !diff) b[0] = 0;
 }
+const char *groove_formula_text(void) { return G.g[2].formula; }
 
-/* ---- parameters (names for a later modulation matrix) ----------------- */
-int groove_param_set(const char *id, float v) {
-    if (v < 0) v = 0;
-    if (v > 1) v = 1;
-    if (!strcmp(id, "level")) { G.level = v; return 1; }
-    if (strlen(id) > 2 && id[1] == '.' && id[0] >= 'A' && id[0] <= 'H') {
-        Voice *x = &G.v[id[0] - 'A']; const char *p = id + 2;
-        if (!strcmp(p, "level")) x->level = v;
-        else if (!strcmp(p, "decay")) x->decay = v;
-        else if (!strcmp(p, "tune")) x->tune = v;
-        else if (!strcmp(p, "drive")) x->drive = v;
-        else return 0;
-        return 1;
+/* ---- parameters (names for a later modulation matrix) -----------------
+ * "level" (808 bus), "L.level", "808.gain", "808.hi|mid|low", "808.filter",
+ * "808.A.decay" (track params: level decay tune drive), also "A.decay" = 808 */
+static float *param_ptr(const char *id, float *lo, float *hi) {
+    *lo = 0; *hi = 1;
+    int g = 2; const char *p = id;
+    if (!strncmp(p, "L.", 2)) { g = 0; p += 2; } else if (!strncmp(p, "R.", 2)) { g = 1; p += 2; } else if (!strncmp(p, "808.", 4)) { g = 2; p += 4; }
+    Grp *q = &G.g[g];
+    if (!strcmp(p, "level")) return &q->level;
+    if (!strcmp(p, "gain")) return &q->gain;
+    if (!strcmp(p, "hi")) return &q->eq[0];
+    if (!strcmp(p, "mid")) return &q->eq[1];
+    if (!strcmp(p, "low")) return &q->eq[2];
+    if (!strcmp(p, "filter")) { *lo = -1; return &q->filter; }
+    if (strlen(p) > 2 && p[1] == '.' && p[0] >= 'A' && p[0] < 'A' + q->ntr) {
+        Trk *k = &q->t[p[0] - 'A']; const char *s = p + 2;
+        if (!strcmp(s, "level")) return &k->level;
+        if (!strcmp(s, "decay")) return &k->decay;
+        if (!strcmp(s, "tune")) return &k->tune;
+        if (!strcmp(s, "drive")) return &k->drive;
     }
-    return 0;
+    return NULL;
 }
-const char *groove_voice_name(int t) { return t >= 0 && t < NT ? VOICE_NAME[TRACK_VOICE[t]] : "?"; }
+int groove_param_set(const char *id, float v) {
+    float lo, hi; float *p = param_ptr(id, &lo, &hi);
+    if (!p) return 0;
+    *p = v < lo ? lo : v > hi ? hi : v;
+    for (int g = 0; g < NG; g++) for (int t = 0; t < G.g[g].ntr; t++) voices_sync(&G.g[g].t[t], g * 8 + t);
+    return 1;
+}
+float groove_param_get(const char *id) { float lo, hi; float *p = param_ptr(id, &lo, &hi); return p ? *p : 0; }
 
-/* ---- audio ------------------------------------------------------------ */
-/* the deck the groove follows: the louder playing one with a grid */
+/* ======================================================================
+ *  audio
+ * ====================================================================== */
 static int lead_deck(const float *gain) {
     int best = -1; float bg = 0.f;
     for (int k = 0; k < 2; k++) {
@@ -389,60 +530,101 @@ static int lead_deck(const float *gain) {
     }
     return best;
 }
-
-static void step_fire(int step) {
-    for (int t = 0; t < NT; t++) {
-        int c = atomic_load_explicit(&G.play[t], memory_order_relaxed);
-        if (c < 0) continue;
-        const Clip *cl = &G.clip[t][c];
-        if (cl->vel[step]) voice_trig(&G.v[t], cl->vel[step] / 127.f, cl->note[step]);
+static int group_live(const Grp *p) {
+    for (int t = 0; t < p->ntr; t++) {
+        if (atomic_load_explicit(&p->t[t].play, memory_order_relaxed) >= 0 || atomic_load_explicit(&p->t[t].want, memory_order_relaxed) >= 0) return 1;
+        for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) return 1;
     }
-}
-static void bar_start(void) {
-    for (int t = 0; t < NT; t++) {
-        int w = atomic_exchange(&G.want[t], -2);
-        if (w != -2) atomic_store(&G.play[t], w);
-    }
-    atomic_fetch_add(&G.bar, 1);
+    return 0;
 }
 
-/* add the groove to o[2n]. ph[k] = beat phase of deck k at the block start
- * (or < -1e8), gain[k] = its crossfader gain. Called once per sub-block. */
-void groove_render(float *o, int n, const double *ph, const float *gain) {
-    int any = 0;
-    for (int t = 0; t < NT; t++) if (atomic_load_explicit(&G.play[t], memory_order_relaxed) >= 0 || atomic_load_explicit(&G.want[t], memory_order_relaxed) >= 0) any = 1;
-    for (int t = 0; t < NT; t++) any |= G.v[t].on;
+/* once per sub-block, before the decks: advance the shared clock and note
+ * where in the block each 1/16 step starts */
+void groove_block_begin(int n, const double *ph, const float *gain) {
+    G.nev = 0;
+    int any = 0; for (int g = 0; g < NG; g++) any |= group_live(&G.g[g]);
+    G.any = any;
     int k = lead_deck(gain);
-    if (!(any && G.run) && k < 0) { G.locked = 0; return; }    /* the clock runs with a deck, or with clips */
+    if (!any && k < 0) { G.locked = 0; return; }
     double bpm = G.free_bpm;
     if (k >= 0 && ph[k] > -1e8) {
         Deck *d = &g_eng.deck[k];
         bpm = deck_bpm(d); G.free_bpm = bpm;
-        double e = ph[k] - G.beat;
-        double ef = e - floor(e + 0.5);                        /* phase error, -0.5..0.5 beat */
-        if (!G.locked) {                                       /* first lock: take the deck's beat and bar */
-            G.beat = ph[k] - 1e-6; G.locked = 1;
-            G.last_step = (int)floor(G.beat * 4) - 1;
-        } else if (hyper_pending(k) == 0 && !d->loop_on && fabs(ef) < 0.2) {
-            G.beat += ef * 0.05;                               /* gentle pull, not during hyperedits */
-        }
+        double e = ph[k] - G.beat, ef = e - floor(e + 0.5);
+        if (!G.locked) { G.beat = ph[k] - 1e-6; G.locked = 1; G.last_step = (int)floor(G.beat * 4) - 1; }
+        else if (hyper_pending(k) == 0 && !d->loop_on && fabs(ef) < 0.2) G.beat += ef * 0.05;
     } else G.locked = 0;
     double inc = bpm / 60.0 / G.rate;
-    float inv = 1.f / G.rate;
-    for (int i = 0; i < n; i++) {
-        int s = (int)floor(G.beat * 4);
-        while (G.last_step < s) {
-            G.last_step++;
-            int st = ((G.last_step % 16) + 16) % 16;
-            if (st == 0) bar_start();
-            step_fire(st);
+    double b0 = G.beat;
+    G.beat += inc * n;
+    int s1 = (int)floor(G.beat * 4);
+    while (G.last_step < s1 && G.nev < 8) {
+        G.last_step++;
+        double at = (G.last_step / 4.0 - b0) / inc;
+        int off = at < 0 ? 0 : at >= n ? n - 1 : (int)at;
+        G.ev_off[G.nev] = off; G.ev_step[G.nev] = ((G.last_step % 16) + 16) % 16; G.nev++;
+        if (G.ev_step[G.nev - 1] == 0) {                /* a bar starts: queued clips take over in every group */
+            for (int g = 0; g < NG; g++) for (int t = 0; t < G.g[g].ntr; t++) {
+                int w = atomic_exchange(&G.g[g].t[t].want, -2);
+                if (w != -2) atomic_store(&G.g[g].t[t].play, w);
+            }
+            atomic_fetch_add(&G.bar, 1);
         }
-        float y = 0;
-        if (any) for (int t = 0; t < NT; t++) y += voice_tick(&G.v[t], inv);
-        y *= G.level;
-        o[2 * i] += y; o[2 * i + 1] += y;
-        G.beat += inc;
     }
+}
+
+static void step_fire(Grp *p, int step) {
+    for (int t = 0; t < p->ntr; t++) {
+        int c = atomic_load_explicit(&p->t[t].play, memory_order_relaxed);
+        if (c < 0) continue;
+        const Clip *cl = &p->t[t].clip[c];
+        for (int r = 0; r < NR; r++) if (cl->vel[r][step]) voice_trig(&p->t[t].v[r], cl->vel[r][step] / 127.f, p->t[t].note[r]);
+    }
+}
+
+static inline float onepole(float *z, float x, float a) { *z += a * (x - *z); return *z; }
+
+/* render group g, added to o[2n]. Deck groups go inside the deck channel
+ * (call after the deck's gain stage); the 808 has its own strip and goes
+ * to the master. */
+void groove_group_render(int g, float *o, int n) {
+    if (g < 0 || g >= NG || !G.any) return;
+    Grp *p = &G.g[g];
+    if (!group_live(p)) return;
+    float inv = 1.f / G.rate;
+    int e = 0;
+    float gl = p->level * (g == 2 ? powf(4.f, p->gain - 0.5f) : 1.f);
+    float aL = 1 - expf(-6.2831853f * 250.f * inv), aH = 1 - expf(-6.2831853f * 2500.f * inv);
+    float gH = 0, gM = 0, gLo = 0;
+    if (g == 2) { gH = eq_band_gain(p->eq[0]); gM = eq_band_gain(p->eq[1]); gLo = eq_band_gain(p->eq[2]); }
+    float fa = 0; int fmode = 0;
+    if (g == 2 && fabsf(p->filter) > 0.02f) {
+        fmode = p->filter < 0 ? -1 : 1;                 /* - low-pass, + high-pass */
+        float hz = fmode < 0 ? 18000.f * powf(150.f / 18000.f, -p->filter) : 20.f * powf(4000.f / 20.f, p->filter);
+        fa = 1 - expf(-6.2831853f * hz * inv);
+    }
+    float pk = 0;
+    for (int i = 0; i < n; i++) {
+        while (e < G.nev && G.ev_off[e] <= i) step_fire(p, G.ev_step[e++]);
+        float y = 0;
+        for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) y += voice_tick(&p->t[t].v[r], inv);
+        y *= gl;
+        if (g == 2) {
+            float lo = onepole(&p->lo_z[0], y, aL), hi = y - onepole(&p->hi_z[0], y, aH), mid = y - lo - hi;
+            y = lo * gLo + mid * gM + hi * gH;
+            if (fmode < 0) y = onepole(&p->f2[0], onepole(&p->f1[0], y, fa), fa);
+            else if (fmode > 0) { float l1 = onepole(&p->f1[0], y, fa); y = y - l1; }
+        }
+        o[2 * i] += y; o[2 * i + 1] += y;
+        float a = fabsf(y); if (a > pk) pk = a;
+    }
+    if (pk > p->vu) p->vu = pk;
+}
+
+/* v1 entry point, kept for callers: the 808 alone */
+void groove_render(float *o, int n, const double *ph, const float *gain) {
+    groove_block_begin(n, ph, gain);
+    groove_group_render(2, o, n);
 }
 
 /* ======================================================================
@@ -451,44 +633,44 @@ void groove_render(float *o, int n, const double *ph, const float *gain) {
 static unsigned rnd(void) { G.seed ^= G.seed << 13; G.seed ^= G.seed >> 17; G.seed ^= G.seed << 5; return G.seed; }
 static unsigned fhash(const char *s) { unsigned h = 2166136261u; while (*s) h = (h ^ (unsigned char)*s++) * 16777619u; return h; }
 
-void groove_auto(int on, unsigned seed) {
-    G.autof = on; if (seed) G.seed = seed;
-    G.auto_last_bar = atomic_load(&G.bar);
-    if (on && !G.formula[0]) groove_formula("A1+D1+H1");
+void groove_auto_g(int g, int on) {
+    if (g < 0 || g >= NG) return;
+    G.g[g].autof = on; G.g[g].auto_last_bar = atomic_load(&G.bar);
+    char cur[64]; groove_formula_text_g(g, 0, cur, sizeof cur);
+    if (on && !cur[0]) groove_formula_g(g, g == 2 ? "A1+D1+H1" : "A1+D1");
 }
+void groove_auto(int on, unsigned seed) { if (seed) G.seed = seed; groove_auto_g(2, on); }
 void hyper_auto(int on) { G.autoh = on; G.autoh_last_bar = atomic_load(&G.bar); }
 
-static void auto_mutate(void) {
-    char cur[64]; formula_now(cur, sizeof cur);
-    int c[NT]; for (int t = 0; t < NT; t++) c[t] = -1;
-    for (const char *p = cur; *p; p++) if (*p >= 'A' && *p <= 'H') c[*p - 'A'] = atoi(p + 1) - 1;
+static void auto_mutate(int g) {
+    Grp *p = &G.g[g];
+    int c[NT]; for (int t = 0; t < NT; t++) c[t] = t < p->ntr ? atomic_load(&p->t[t].play) : -1;
     char out[64];
     for (int tries = 0; tries < 12; tries++) {
         int n2[NT]; memcpy(n2, c, sizeof n2);
         int changes = 1 + (int)(rnd() % 2);
         for (int j = 0; j < changes; j++) {
-            int t = (int)(rnd() % NT);
-            if (t == 0 && n2[0] >= 0 && rnd() % 4) t = 1 + (int)(rnd() % 7);   /* the kick changes less */
+            int t = (int)(rnd() % p->ntr);
+            if (t == 0 && n2[0] >= 0 && rnd() % 4) t = 1 + (int)(rnd() % (p->ntr - 1));   /* the beat changes less */
             int r = (int)(rnd() % (NC + 2));
-            n2[t] = r >= NC ? -1 : r;                          /* sometimes a track drops out */
+            n2[t] = r >= NC ? -1 : r;
         }
-        if (n2[0] < 0 && n2[7] < 0) n2[0] = 0;                 /* keep a floor */
+        int floor_t = g == 2 ? 7 : 3;
+        if (n2[0] < 0 && n2[floor_t] < 0) n2[0] = 0;
         out[0] = 0; int any = 0;
-        for (int t = 0; t < NT; t++) if (n2[t] >= 0) { int l = (int)strlen(out); snprintf(out + l, sizeof out - l, "%s%c%d", any ? "+" : "", 'A' + t, n2[t] + 1); any = 1; }
+        for (int t = 0; t < p->ntr; t++) if (n2[t] >= 0) { int l = (int)strlen(out); snprintf(out + l, sizeof out - l, "%s%c%d", any ? "+" : "", 'A' + t, n2[t] + 1); any = 1; }
         unsigned h = fhash(out); int seen = 0;
-        for (int i = 0; i < G.nhist; i++) if (G.hist[i] == h) seen = 1;
+        for (int i = 0; i < p->nhist; i++) if (p->hist[i] == h) seen = 1;
         if (!seen || tries == 11) {
-            G.hist[G.nhist < 8 ? G.nhist++ : (memmove(G.hist, G.hist + 1, 7 * sizeof *G.hist), 7)] = h;
-            groove_formula(out);
-            od2_log("groove: formula %s", out);
-            ui_toast("MONOLITH // %s", out);
+            if (p->nhist < 8) p->hist[p->nhist++] = h; else { memmove(p->hist, p->hist + 1, 7 * sizeof *p->hist); p->hist[7] = h; }
+            groove_formula_g(g, out);
+            od2_log("groove: %s formula %s", g == 2 ? "808" : g ? "R" : "L", out);
             return;
         }
     }
 }
 
 static void auto_gesture(int bar) {
-    /* on the audible deck: 8-bar phrase, gestures on bars 4 and 8 */
     int k = -1; float best = 0;
     for (int i = 0; i < 2; i++) { Deck *d = &g_eng.deck[i]; if (d->playing && deck_has_grid(d) && d->volume > best) { best = d->volume; k = i; } }
     if (k < 0 || hyper_pending(k)) return;
@@ -506,6 +688,9 @@ static void auto_gesture(int bar) {
 
 void groove_tick(void) {
     int bar = atomic_load(&G.bar);
-    if (G.autof && bar - G.auto_last_bar >= G.auto_every) { G.auto_last_bar = bar; auto_mutate(); }
+    for (int g = 0; g < NG; g++) {
+        Grp *p = &G.g[g];
+        if (p->autof && bar - p->auto_last_bar >= 8) { p->auto_last_bar = bar; auto_mutate(g); }
+    }
     if (G.autoh && bar != G.autoh_last_bar) { G.autoh_last_bar = bar; auto_gesture(bar); }
 }

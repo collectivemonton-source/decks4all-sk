@@ -507,6 +507,26 @@ int     hyper_fastjump(int k, int beats, unsigned seed);
 void    hyper_auto(int on);
 void    groove_init(int rate);
 void    groove_render(float *o, int n, const double *ph, const float *gain);
+/* GROOVE_V2: groups 0 = deck L, 1 = deck R (tracks A-D), 2 = 808 (A-H) */
+void    groove_block_begin(int n, const double *ph, const float *gain);
+void    groove_group_render(int g, float *o, int n);
+int     groove_formula_g(int g, const char *f);
+void    groove_formula_text_g(int g, int queued, char *b, int n);
+void    groove_stop_g(int g);
+void    groove_launch_g(int g, int t, int c);
+int     groove_playing_g(int g, int t);
+int     groove_queued_g(int g, int t);
+int     groove_ntracks(int g);
+double  groove_beat(void);
+float   groove_vu(int g);
+int     groove_auto_on(int g);
+void    groove_auto_g(int g, int on);
+int     groove_kind(int g, int t);
+const char *groove_kind_name(int g, int t);
+int     groove_step(int g, int t, int c, int row, int step);
+void    groove_step_toggle(int g, int t, int c, int row, int step);
+int     groove_clip_used(int g, int t, int c);
+float   groove_param_get(const char *id);
 int     groove_formula(const char *f);
 const char *groove_formula_text(void);
 void    groove_stop(void);
@@ -514,7 +534,6 @@ void    groove_launch(int t, int c);
 int     groove_playing(int t);
 int     groove_bar(void);
 int     groove_param_set(const char *id, float v);
-const char *groove_voice_name(int t);
 void    groove_auto(int on, unsigned seed);
 void    groove_tick(void);                           /* control thread, every frame */
 int     automix_multiplayer(void);                  /* AUTOMIX is off here */
@@ -732,6 +751,7 @@ typedef struct {
     int   scroll;
     int   select_held;
     int   start_held;             /* the START layer is in use (START down and another button pressed) */
+    float touch_filter[2];        /* DJTAB_V1: FILTER on the touch console, -1..1 */
     int   kb_hints;               /* hint bar shows keyboard keys (last input was the keyboard) */
     int   reanalyse;              /* the BPM range changed: re-analyse when Settings closes */
     int   fx_lock[2][2];          /* [deck][0 up, 1 down] stick FX locked (stick + SELECT) */
@@ -1073,6 +1093,12 @@ typedef struct {
     double rel_at[MO_N];          /* when the finger let go (0: not overriding) */
     int    drag;                  /* fader being dragged, -1 none */
 } MonoState;
+float mono_luma(void);                    /* DJTAB_V1 */
+int   mono_dj_touch(int x, int y, int what);
+int   mono_dj_dragging(void);
+void  mono_tab_set(int t);
+void  mono_tab_step(int d);
+int   mono_tab(void);
 int  mono_overridden(int i);
 int  mono_touch(int x, int y, int what);   /* what: 0 down, 1 move, 2 up; returns 1 if MONOLITH used it */
 extern MonoState g_mono;

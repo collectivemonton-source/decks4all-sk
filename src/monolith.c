@@ -728,6 +728,12 @@ void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
     if (t->scan && s >= 2.5f) SDL_RenderCopy(r, t->scan, NULL, &dst);
     SDL_RenderSetClipRect(r, NULL);
 }
+/* DJTAB_V1: mean brightness of the visual, 0..255 (sampled) */
+float mono_luma(void) {
+    unsigned long sum = 0; int n = 0;
+    for (int i = 0; i < MW * MH; i += 37) { uint32_t c = g_out[i]; sum += (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; n++; }
+    return n ? (float)sum / n : 0;
+}
 void mono_forget(SDL_Renderer *r) {
     for (int i = 0; i < 2; i++) if (g_tg[i].r == r) {
         if (g_tg[i].tex) SDL_DestroyTexture(g_tg[i].tex);

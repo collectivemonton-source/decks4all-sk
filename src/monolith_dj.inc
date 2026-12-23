@@ -1,0 +1,499 @@
+/* DJTAB_V1: the MONOLITH DJ tab, included by ui.c after monolith_ui.inc.
+ * Layout from monolith-dj/ux/v7/MEDIDAS_DJ.md (1280 x 720 units, scaled to
+ * the screen). Live visual behind everything, panels at 93 % black.
+ * Decks L / R, tracks A-D, clip grids 4x4 (or one 8x8), console L / 808 / R,
+ * 808 strip at the bottom. Text is English (Monton 2026-12-23). */
+
+enum { TAB_DJ, TAB_LIVE, TAB_VISUAL, TAB_SAMPLER, TAB_808, TAB_SEARCH, NTABS };
+static const char *TAB_NAME[NTABS] = { "DJ", "LIVE", "VISUAL", "SAMPLER", "808", "SEARCH" };
+static int g_mono_tab = TAB_DJ;
+static int g_dj_8x8;                              /* 0: two 4x4 grids, 1: one 8x8 */
+static int g_dj_bank[2];                          /* 0: clips 1-4, 1: clips 5-8 */
+
+void mono_tab_set(int t) {
+    if (t < 0) t = NTABS - 1; if (t >= NTABS) t = 0;
+    if (t == TAB_SEARCH) { g_ui.browser = 1; return; }   /* SEARCH opens the finder */
+    g_mono_tab = t;
+}
+void mono_tab_step(int d) { int t = g_mono_tab + d; if (t == TAB_SEARCH) t += d; mono_tab_set(t < 0 ? NTABS - 2 : t >= NTABS ? 0 : t); }
+int  mono_tab(void) { return g_mono_tab; }
+
+static const Col DJ_L = { 47, 140, 255, 255 }, DJ_LT = { 90, 165, 255, 255 };
+static const Col DJ_R = { 255, 90, 31, 255 }, DJ_RT = { 255, 122, 69, 255 };
+static const Col DJ_PK = { 255, 61, 154, 255 }, DJ_PANEL = { 6, 4, 9, 255 }, DJ_PLUS = { 141, 135, 148, 255 };
+static const Col DJ_TR[4]  = { { 255, 61, 154, 255 }, { 255, 90, 31, 255 }, { 155, 107, 255, 255 }, { 47, 140, 255, 255 } };
+static const Col DJ_TRT[4] = { { 255, 61, 154, 255 }, { 255, 122, 69, 255 }, { 171, 130, 255, 255 }, { 90, 165, 255, 255 } };
+
+/* g_djs, g_djsy: screen px per layout unit (declared in monolith_ui.inc) */
+static inline int UX(float v) { return (int)lroundf(v * g_djs); }
+static inline int UY(float v) { return (int)lroundf(v * g_djsy); }
+static inline int UF(float v) { int p = (int)lroundf(v * g_djsy); return p < 9 ? 9 : p; }
+
+/* ---- touch targets, rebuilt every frame ---- */
+enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL };
+typedef struct { int x, y, w, h, kind, a, b, c; } DjHit;
+static DjHit g_djhit[256];
+static void dj_hit(int x, int y, int w, int h, int kind, int a, int b, int c) {
+    if (g_ndjhit < 256) g_djhit[g_ndjhit++] = (DjHit){ x, y, w, h, kind, a, b, c };
+}
+static struct { int kind, a, b, x, w, y, h; } g_djdrag = { -1, 0, 0, 0, 0, 0, 0 };
+
+static void dj_panel(int x, int y, int w, int h, int a) { cola(DJ_PANEL, (Uint8)a); fill(x, y, w, h); }
+
+/* track icons: pads, wave, granular, bars */
+static void dj_icon(int kind, int x, int y, int s, Col c) {
+    col(c);
+    if (kind == 0) {                                   /* DRUMS: 2 x 3 pads */
+        int q = s / 3 - 1;
+        for (int r = 0; r < 2; r++) for (int k = 0; k < 3; k++) fill(x + k * (q + 2), y + r * (q + 2) + s / 6, q, q);
+    } else if (kind == 1) {                            /* SYNTH: one sine */
+        int px = x, py = y + s / 2;
+        for (int i = 1; i <= s; i++) {
+            int nx = x + i, ny = y + s / 2 - (int)(sinf(i * 6.2831853f / s) * s * 0.38f);
+            SDL_RenderDrawLine(R, px, py, nx, ny); SDL_RenderDrawLine(R, px, py + 1, nx, ny + 1); px = nx; py = ny;
+        }
+    } else if (kind == 2) {                            /* PAD / GRANULAR: zigzag */
+        int pts[7][2] = { {0,90}, {18,15}, {33,75}, {50,15}, {66,75}, {83,15}, {100,90} }, px = x, py = y + s * 90 / 100;
+        for (int i = 1; i < 7; i++) {
+            int nx = x + pts[i][0] * s / 100, ny = y + pts[i][1] * s / 100;
+            SDL_RenderDrawLine(R, px, py, nx, ny); SDL_RenderDrawLine(R, px + 1, py, nx + 1, ny); px = nx; py = ny;
+        }
+    } else {                                           /* BASS: bars */
+        static const int H[7] = { 90, 50, 70, 100, 60, 40, 20 };
+        for (int i = 0; i < 7; i++) { int h = s * H[i] / 100; fill(x + i * s / 7, y + (s - h) / 2, s / 14 + 1, h); }
+    }
+}
+
+/* the formula as colored letters: A1+B3 ... (track colors, gray +) */
+static float dj_formula(int font, int px, float x, float y, const char *f, int dim, int right) {
+    if (!f[0]) return 0;
+    char tok[8]; float w = 0;
+    /* measure first when right-aligned */
+    if (right) {
+        float tw = 0;
+        for (const char *p = f; *p; ) {
+            if (*p == '+') { tw += text_w(font, px, "+"); p++; continue; }
+            int n = 0; while (p[n] && p[n] != '+' && n < 6) n++;
+            memcpy(tok, p, n); tok[n] = 0; tw += text_w(font, px, tok); p += n;
+        }
+        x -= tw;
+    }
+    for (const char *p = f; *p; ) {
+        if (*p == '+') { w += text(font, px, x + w, y, DJ_PLUS, "+"); p++; continue; }
+        int n = 0; while (p[n] && p[n] != '+' && n < 6) n++;
+        memcpy(tok, p, n); tok[n] = 0;
+        int t = tok[0] - 'A'; Col c = t >= 0 && t < 4 ? DJ_TRT[t] : DJ_PK;
+        w += text(font, px, x + w, y, dim ? WHITE_ : c, tok); p += n;
+    }
+    return w;
+}
+
+/* a small waveform from the track's analysis columns: zoomed view + whole track */
+static void dj_wave(const Deck *d, int x, int y, int w, int h) {
+    const Track *t = d->track;
+    dj_panel(x, y, w, h, 237);
+    if (!t || !t->wave) return;
+    int cols = atomic_load(&((Track *)t)->wave_cols);
+    if (cols <= 0) return;
+    int zh = h * 7 / 10, oh = h - zh - UY(4), cy = y + zh / 2;
+    double pos = g_disp[d->id];
+    double span = deck_has_grid(d) ? 16 * 60.0 / t->bpm : 8.0;   /* 16 beats across */
+    double spp = span / w;
+    static SDL_Rect r[1024]; int n = 0;
+    for (int i = 0; i < w && n < 1024; i++) {
+        double s = pos + (i - w / 2) * spp;
+        int c = (int)(s * WAVE_CPS);
+        if (c < 0 || c >= cols) continue;
+        const uint8_t *m = t->wave + c * NBANDS;
+        int v = m[BAND_LOW] > m[BAND_MID] ? m[BAND_LOW] : m[BAND_MID]; if (m[BAND_HIGH] > v) v = m[BAND_HIGH];
+        float g = t->wave_gain > 0 ? t->wave_gain : 1.f;
+        int a = (int)(v * g * (zh / 2 - 2) / 255.f); if (a > zh / 2 - 1) a = zh / 2 - 1;
+        r[n++] = (SDL_Rect){ x + i, cy - a, 1, 2 * a + 1 };
+    }
+    cola(DJ_PK, 230); SDL_RenderFillRects(R, r, n);
+    /* beat lines */
+    if (deck_has_grid(d)) {
+        double per = 60.0 / t->bpm;
+        long k0 = (long)ceil((pos - span / 2 - t->first_beat) / per), k1 = (long)floor((pos + span / 2 - t->first_beat) / per);
+        for (long k = k0; k <= k1; k++) {
+            int bx = x + w / 2 + (int)((t->first_beat + k * per - pos) / spp);
+            cola(WHITE_, (k % 4 + 4) % 4 == 0 ? 120 : 40); fill(bx, y, 1, zh);
+        }
+    }
+    col(WHITE_); fill(x + w / 2 - 1, y, 2, zh);
+    /* whole track */
+    double len = deck_length(d);
+    if (len <= 0) return;
+    int oy = y + zh + UY(4), ocy = oy + oh / 2; n = 0;
+    for (int i = 0; i < w && n < 1024; i++) {
+        int c = (int)((double)i / w * len * WAVE_CPS);
+        if (c >= cols) break;
+        const uint8_t *m = t->wave + c * NBANDS;
+        int v = m[BAND_LOW] > m[BAND_MID] ? m[BAND_LOW] : m[BAND_MID];
+        int a = v * (oh / 2) / 255; r[n++] = (SDL_Rect){ x + i, ocy - a, 1, 2 * a + 1 };
+    }
+    cola(DJ_PK, 150); SDL_RenderFillRects(R, r, n);
+    int px = x + (int)(pos / len * w);
+    cola(BLACK_, 110); fill(x, oy, px - x, oh);
+    col(WHITE_); fill(px, oy, 2, oh);
+}
+
+/* one clip cell: notes (4 lanes), name bottom right, states */
+static void dj_clip(int g, int t, int c, int x, int y, int w, int h, int fsz) {
+    int used = groove_clip_used(g, t, c), play = groove_playing_g(g, t) == c, q = groove_queued_g(g, t) == c && !play;
+    int tc = t & 3;
+    dj_hit(x, y, w, h, HT_CLIP, g, t, c);
+    if (!used) {
+        cola(BLACK_, 36); fill(x, y, w, h); cola(WHITE_, 77); frame(x, y, w, h);
+        text_c(F_BOLD, fsz, x + w / 2.f, y + h / 2.f - fsz * 0.6f, WHITE_, "+");
+        return;
+    }
+    if (play) { col(DJ_TR[tc]); fill(x, y, w, h); }
+    else { cola(BLACK_, 232); fill(x, y, w, h); cola(DJ_TR[tc], 48); fill(x, y, w, h); }
+    /* notes: 4 lanes, 16 steps */
+    int lx = x + UX(6), lw = w - UX(12), ly = y + UY(8), lh = (h - UY(8) - fsz - UY(10)) / 4;
+    if (lh < 2) lh = 2;
+    Col nc = play ? BLACK_ : DJ_TRT[tc];
+    for (int r = 0; r < 4; r++) {
+        cola(play ? BLACK_ : DJ_TRT[tc], 50); fill(lx, ly + r * lh + lh / 2, lw, 1);
+        for (int s = 0; s < 16; s++) {
+            int v = groove_step(g, t, c, r, s);
+            if (!v) continue;
+            cola(nc, (Uint8)(play ? 255 : 120 + v)); fill(lx + s * lw / 16, ly + r * lh + 1, lw / 16 - 1 > 1 ? lw / 16 - 1 : 1, lh - 2 > 2 ? lh - 2 : 2);
+        }
+    }
+    char nm[4] = { (char)('A' + (g == 2 ? t : tc)), (char)('1' + c), 0, 0 };
+    text_r(F_BOLD, fsz, x + w - UX(7), y + h - UY(6) - fsz, play ? BLACK_ : DJ_TRT[tc], nm);
+    if (play) {
+        col(WHITE_); frame(x, y, w, h); frame(x + 1, y + 1, w - 2, h - 2);
+        double b = groove_beat(); float f = (float)(b / 4 - floor(b / 4));
+        col(WHITE_); fill(x, y + h - UY(6), (int)(w * f), UY(6));
+    } else if (q) {
+        col(WHITE_); for (int i = 0; i < UX(4); i++) frame(x + i, y + i, w - 2 * i, h - 2 * i);
+    }
+}
+
+/* a horizontal mini slider row of the console: label + rail + knob */
+static void dj_knob_row(int x, int y, int w, const char *label, float v, int ch, int row, Col kc) {
+    text(F_BOLD, UF(21), x, y, WHITE_, label);
+    int ry = y + UY(27), rh = UY(4); if (rh < 2) rh = 2;
+    cola(WHITE_, 60); fill(x, ry, w, rh);
+    int kx = x + (int)(v * (w - UX(8)));
+    float c = fabsf(v - 0.5f) > 0.02f ? 1 : 0;
+    col(c ? kc : WHITE_); fill(kx, ry - UY(5), UX(8), UY(14));
+    if (c) { cola(kc, 200); int a = x + w / 2, b = kx + UX(4); fill(a < b ? a : b, ry, abs(b - a), rh); }
+    dj_hit(x - UX(4), y - UY(2), w + UX(8), UY(38), HT_KNOB, ch, row, 0);
+}
+
+static float dj_knob_get(int ch, int row) {
+    if (ch == 1) {
+        static const char *ID[5] = { "808.gain", "808.hi", "808.mid", "808.low", "808.filter" };
+        float v = groove_param_get(ID[row]);
+        return row == 4 ? (v + 1) / 2 : v;
+    }
+    Deck *d = &g_eng.deck[ch == 0 ? 0 : 1];
+    switch (row) {
+    case 0: return (d->trim_db + 12.f) / 24.f;
+    case 1: return d->eq[0];
+    case 2: return d->eq[1];
+    case 3: return d->eq[2];
+    default: return (g_ui.touch_filter[ch == 0 ? 0 : 1] + 1) / 2;
+    }
+}
+static void dj_knob_set(int ch, int row, float v) {
+    if (v < 0) v = 0; if (v > 1) v = 1;
+    if (fabsf(v - 0.5f) < 0.03f) v = 0.5f;              /* snaps to the middle */
+    if (ch == 1) {
+        static const char *ID[5] = { "808.gain", "808.hi", "808.mid", "808.low", "808.filter" };
+        groove_param_set(ID[row], row == 4 ? v * 2 - 1 : v);
+        return;
+    }
+    Deck *d = &g_eng.deck[ch == 0 ? 0 : 1];
+    switch (row) {
+    case 0: deck_trim(d, v * 24.f - 12.f); break;
+    case 1: d->eq[0] = v; break;
+    case 2: d->eq[1] = v; break;
+    case 3: d->eq[2] = v; break;
+    default: g_ui.touch_filter[ch == 0 ? 0 : 1] = v * 2 - 1;
+    }
+}
+static float dj_fader_get(int ch) { return ch == 1 ? groove_param_get("808.level") / 0.5f : g_eng.deck[ch == 0 ? 0 : 1].volume; }
+static void  dj_fader_set(int ch, float v) {
+    if (v < 0) v = 0; if (v > 1) v = 1;
+    if (ch == 1) groove_param_set("808.level", v * 0.5f); else g_eng.deck[ch == 0 ? 0 : 1].volume = v;
+}
+
+static void dj_console(void) {
+    int cx = UX(496), cy = UY(84), cw = UX(288), chh = UY(548);
+    dj_panel(cx, cy, cw, chh, 237);
+    static const char *CH[3] = { "L", "808", "R" };
+    const Col CC[3] = { DJ_L, DJ_PK, DJ_R };
+    static const char *ROW[5] = { "GAIN", "HI", "MID", "LOW", "FILTER" };
+    for (int c = 0; c < 3; c++) {
+        int x = UX(508 + 92 * c), w = UX(80);
+        col(CC[c]); fill(x, UY(90), w, UY(32));
+        text_c(F_BOLD, UF(24), x + w / 2.f, UY(92), BLACK_, CH[c]);
+        for (int r = 0; r < 5; r++) dj_knob_row(x, UY(130 + 38 * r), w, ROW[r], dj_knob_get(c, r), c, r, CC[c]);
+        /* fader + meter */
+        int fy = UY(334), fh = UY(232), rx = x + UX(20);
+        cola(WHITE_, 50); fill(rx, fy, UX(6), fh);
+        float v = dj_fader_get(c);
+        int ky = fy + (int)((1 - v) * (fh - UY(26)));
+        cola(CC[c], 230); fill(rx, ky + UY(13), UX(6), fy + fh - ky - UY(13));
+        col(WHITE_); fill(rx + UX(3) - UX(28), ky, UX(56), UY(26));
+        col(BLACK_); fill(rx + UX(3) - UX(28), ky + UY(12), UX(56), UY(2));
+        dj_hit(x, fy - UY(10), w, fh + UY(20), HT_FADER, c, 0, 0);
+        float vu = c == 1 ? groove_vu(2) : g_ui.vu[c == 0 ? 0 : 1];
+        static float hold[3]; hold[c] = fmaxf(vu, hold[c] * 0.9f);
+        int segs = 24, mx = x + w - UX(14), sh = fh / segs, lit = (int)(fminf(1.f, sqrtf(hold[c])) * segs);
+        for (int s = 0; s < segs; s++) {
+            int sy = fy + fh - (s + 1) * sh;
+            if (s < lit) col(s >= segs - 2 ? DJ_R : CC[c]); else cola(WHITE_, 30);
+            fill(mx, sy + 1, UX(9), sh - 2 > 1 ? sh - 2 : 1);
+        }
+    }
+    /* crossfader */
+    int xx = UX(508), xy = UY(578), xw = UX(264), xh = UY(46);
+    text(F_BOLD, UF(24), xx, xy + UY(8), DJ_LT, "L");
+    text_r(F_BOLD, UF(24), xx + xw, xy + UY(8), DJ_RT, "R");
+    int rx0 = xx + UX(26), rw = xw - UX(52);
+    cola(WHITE_, 50); fill(rx0, xy + xh / 2 - UY(2), rw, UY(4));
+    int kx = rx0 + (int)(g_eng.xfade * (rw - UX(26)));
+    col(WHITE_); fill(kx, xy + UY(3), UX(26), UY(40)); col(BLACK_); fill(kx + UX(12), xy + UY(3), UX(2), UY(40));
+    dj_hit(rx0 - UX(10), xy, rw + UX(20), xh, HT_XF, 0, 0, 0);
+}
+
+/* one deck block: title, wave, formula, track headers, 4x4 clips, banks */
+static void dj_deck(int k) {
+    const Deck *d = &g_eng.deck[k];
+    int x0 = k == 0 ? UX(24) : UX(800), w = UX(456);
+    Col dc = k ? DJ_R : DJ_L;
+    /* title */
+    dj_panel(x0, UY(84), w, UY(38), 237);
+    col(dc); fill(k ? x0 : x0, UY(84), UY(38), UY(38));
+    text_c(F_BOLD, UF(26), x0 + UY(19), UY(86), BLACK_, k ? "R" : "L");
+    char title[300] = "NO TRACK", tm[32] = "", bpm[32] = "";
+    if (d->track) {
+        mono_upper(title, sizeof title, d->track->title[0] ? d->track->title : "UNTITLED");
+        double left = deck_length(d) - g_disp[k]; if (left < 0) left = 0;
+        snprintf(tm, sizeof tm, "-%02d:%02d", (int)left / 60, (int)left % 60);
+        if (deck_has_grid(d)) snprintf(bpm, sizeof bpm, "%.1f", deck_bpm(d));
+    }
+    float bw = text_w(F_BOLD, UF(27), bpm), tw2 = text_w(F_SEMI, UF(21), tm);
+    text_r(F_BOLD, UF(27), x0 + w - UX(10), UY(87), WHITE_, bpm);
+    text_r(F_SEMI, UF(21), x0 + w - UX(20) - bw, UY(92), (Col){ 200, 200, 200, 255 }, tm);
+    text_fit(F_BOLD, UF(25), x0 + UY(38) + UX(12), UY(88), w - UY(38) - UX(40) - bw - tw2, WHITE_, title);
+    /* wave */
+    dj_wave(d, x0, UY(126), w, UY(80));
+    /* formula: playing big, NEXT queued */
+    cola(DJ_PANEL, 245); fill(x0, UY(210), w, UY(42));
+    char now[64], nx[64];
+    groove_formula_text_g(k, 0, now, sizeof now);
+    groove_formula_text_g(k, 1, nx, sizeof nx);
+    if (k == 0) {
+        if (now[0]) dj_formula(F_BOLD, UF(36), x0 + UX(10), UY(212), now, 0, 0);
+        else text(F_BOLD, UF(25), x0 + UX(10), UY(219), (Col){ 120, 120, 120, 255 }, "NO CLIPS");
+        if (nx[0]) {
+            float fw = dj_formula(F_BOLD, now[0] ? UF(25) : UF(34), x0 + w - UX(10), UY(now[0] ? 219 : 213), nx, now[0], 1);
+            text_r(F_SEMI, UF(23), x0 + w - UX(22) - fw, UY(220), WHITE_, "NEXT");
+        }
+    } else {
+        float nw = 0;
+        if (nx[0]) {
+            nw = text(F_SEMI, UF(23), x0 + UX(10), UY(220), WHITE_, "NEXT") + UX(12);
+            nw += dj_formula(F_BOLD, now[0] ? UF(25) : UF(34), x0 + UX(10) + nw, UY(now[0] ? 219 : 213), nx, now[0], 0);
+        }
+        if (now[0]) dj_formula(F_BOLD, UF(36), x0 + w - UX(10), UY(212), now, 0, 1);
+        else text_r(F_BOLD, UF(25), x0 + w - UX(10), UY(219), (Col){ 120, 120, 120, 255 }, "NO CLIPS");
+    }
+    /* track headers + clips */
+    int gx = k == 0 ? UX(90) : UX(800), cw = UX(92), cs = UX(98);
+    for (int t = 0; t < 4; t++) {
+        int x = gx + t * cs;
+        dj_panel(x, UY(256), cw, UY(40), 237);
+        char L[2] = { (char)('A' + t), 0 };
+        text(F_BOLD, UF(28), x + UX(8), UY(258), DJ_TRT[t], L);
+        dj_icon(t, x + UX(36), UY(260), UY(32), DJ_TR[t]);
+        col(DJ_TR[t]); fill(x, UY(293), cw, UY(3));
+        for (int r = 0; r < 4; r++) dj_clip(k, t, g_dj_bank[k] * 4 + r, x, UY(300 + 84 * r), cw, UY(78), UF(24));
+    }
+    /* banks */
+    int bx = k == 0 ? UX(24) : UX(1196);
+    for (int b = 0; b < 2; b++) {
+        int y = UY(256 + 190 * b), on = g_dj_bank[k] == b;
+        if (on) { col(dc); fill(bx, y, UX(60), UY(186)); }
+        else { cola(BLACK_, 236); fill(bx, y, UX(60), UY(186)); cola(dc, 160); frame(bx, y, UX(60), UY(186)); }
+        text_c(F_BOLD, UF(25), bx + UX(30), y + UY(80), on ? BLACK_ : WHITE_, b ? "5-8" : "1-4");
+        dj_hit(bx, y, UX(60), UY(186), HT_BANK, k, b, 0);
+    }
+}
+
+/* the 8x8 view: L A-D and R A-D, 8 clips each, ROW buttons launch a whole row */
+static void dj_grid8(void) {
+    int x0 = UX(24), cw = UX(139), cs = UX(145), y0 = UY(84);
+    for (int c8 = 0; c8 < 8; c8++) {
+        int g = c8 / 4, t = c8 % 4, x = x0 + c8 * cs;
+        dj_panel(x, y0, cw, UY(40), 237);
+        dj_icon(t, x + UX(8), y0 + UY(6), UY(28), DJ_TR[t]);
+        char L[2] = { (char)('A' + t), 0 };
+        text(F_BOLD, UF(26), x + UX(46), y0 + UY(5), DJ_TRT[t], L);
+        text_r(F_BOLD, UF(24), x + cw - UX(8), y0 + UY(6), g ? DJ_RT : DJ_LT, g ? "R" : "L");
+        col(DJ_TR[t]); fill(x, y0 + UY(37), cw, UY(3));
+        for (int c = 0; c < 8; c++) dj_clip(g, t, c, x, UY(130 + 56 * c), cw, UY(52), UF(22));
+    }
+    int rx = x0 + 8 * cs, rw = UX(1256) - rx;
+    dj_panel(rx, y0, rw, UY(40), 237);
+    text_c(F_BOLD, UF(24), rx + rw / 2.f, y0 + UY(6), WHITE_, "ROW");
+    for (int c = 0; c < 8; c++) {
+        int y = UY(130 + 56 * c);
+        cola(BLACK_, 236); fill(rx, y, rw, UY(52));
+        char nb[8]; snprintf(nb, sizeof nb, "%d", c + 1);
+        text(F_BOLD, UF(24), rx + UX(14), y + UY(12), WHITE_, nb);
+        tri(rx + UX(40), y + UY(14), rx + UX(40), y + UY(38), rx + UX(58), y + UY(26), WHITE_);
+        dj_hit(rx, y, rw, UY(52), HT_SCENE, c, 0, 0);
+    }
+    /* both formulas */
+    int fy = UY(582);
+    cola(DJ_PANEL, 245); fill(x0, fy, UX(1232), UY(44));
+    char now[64], nx[64]; float w;
+    for (int g = 0; g < 2; g++) {
+        float xx = x0 + UX(10) + g * UX(616);
+        w = text(F_BOLD, UF(26), xx, fy + UY(7), g ? DJ_RT : DJ_LT, g ? "R" : "L") + UX(14);
+        groove_formula_text_g(g, 0, now, sizeof now); groove_formula_text_g(g, 1, nx, sizeof nx);
+        if (now[0]) w += dj_formula(F_BOLD, UF(32), xx + w, fy + UY(3), now, 0, 0) + UX(20);
+        if (nx[0]) { w += text(F_SEMI, UF(22), xx + w, fy + UY(10), WHITE_, "NEXT") + UX(10); dj_formula(F_BOLD, UF(24), xx + w, fy + UY(9), nx, 1, 0); }
+    }
+}
+
+/* 808 strip: AI / YOU, the playing pattern of kick, snare, hat, bass */
+static void dj_808(void) {
+    int y = UY(640), h = UY(80);
+    dj_panel(0, y, SCREEN_W, h, 237);
+    col(DJ_PK); fill(UX(24), y + UY(16), UX(8), UY(48));
+    text(F_BOLD, UF(31), UX(44), y + UY(20), WHITE_, "808");
+    int ai = groove_auto_on(2);
+    int bx = UX(182), bw = UX(84);
+    for (int b = 0; b < 2; b++) {
+        int on = b == 0 ? ai : !ai, x = bx + b * bw;
+        if (on) { col(DJ_PK); fill(x, UY(644), bw, UY(72)); } else { cola(BLACK_, 236); fill(x, UY(644), bw, UY(72)); }
+        text_c(F_BOLD, UF(25), x + bw / 2.f, UY(666), on ? BLACK_ : WHITE_, b ? "YOU" : "AI");
+        dj_hit(x, UY(644), bw, UY(72), HT_AI, b, 0, 0);
+    }
+    static const int ROWS[4] = { 0, 1, 3, 7 };       /* kick, snare, hat, 808 bass */
+    int sx = UX(352), sw = UX(904), sy = UY(650), shh = UY(62), cw = sw / 16, rh = shh / 4;
+    int cur = (int)floor(groove_beat() * 4); cur = ((cur % 16) + 16) % 16;
+    for (int r = 0; r < 4; r++) {
+        int t = ROWS[r], c = groove_playing_g(2, t);
+        for (int s = 0; s < 16; s++) {
+            int on = c >= 0 && groove_step(2, t, c, 0, s);
+            if (on) col(s == cur ? WHITE_ : DJ_PK);
+            else if (s == cur) cola(WHITE_, 90);
+            else cola(WHITE_, s % 4 == 0 ? 64 : 28);
+            fill(sx + s * cw + 1, sy + r * rh + 1, cw - 3, rh - 3);
+            dj_hit(sx + s * cw, sy + r * rh, cw, rh, HT_STEP, t, s, 0);
+        }
+    }
+    col(DJ_R); fill(sx + cur * cw - 1, sy - UY(4), 2, shh + UY(8));
+    /* 808 level, right of the steps */
+    int lx = UX(1272) - UX(0), lw = SCREEN_W - (sx + sw) - UX(40);
+    if (lw > UX(40)) {
+        lx = sx + sw + UX(20);
+        float v = dj_fader_get(1);
+        cola(WHITE_, 50); fill(lx, y + h / 2 - UY(2), lw, UY(4));
+        col(DJ_PK); fill(lx, y + h / 2 - UY(2), (int)(v * lw), UY(4));
+        col(DJ_PK); fill(lx + (int)(v * (lw - UX(12))), y + h / 2 - UY(16), UX(12), UY(32));
+        dj_hit(lx, y, lw, h, HT_808LVL, 0, 0, 0);
+    }
+}
+
+/* top bar: MONOLITH, 4X4 / 8X8, tabs */
+static void dj_topbar(void) {
+    dj_panel(UX(24), UY(4), UX(190), UY(72), 236);
+    col(WHITE_); fill(UX(24), UY(4), UX(5), UY(72));
+    text(F_BOLD, UF(31), UX(44), UY(20), WHITE_, "MONOLITH");
+    for (int b = 0; b < 2; b++) {
+        int x = UX(330 + 72 * b), on = g_mono_tab == TAB_DJ && g_dj_8x8 == b;
+        if (on) { col(WHITE_); fill(x, UY(4), UX(72), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(72), UY(72)); }
+        text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
+        dj_hit(x, UY(4), UX(72), UY(72), HT_GRIDMODE, b, 0, 0);
+    }
+    for (int t = 0; t < NTABS; t++) {
+        int x = UX(566 + 116 * t), on = g_mono_tab == t;
+        if (on) { col(WHITE_); fill(x, UY(4), UX(110), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(110), UY(72)); }
+        text_c(F_SEMI, UF(22), x + UX(55), UY(27), on ? BLACK_ : WHITE_, TAB_NAME[t]);
+        dj_hit(x, UY(4), UX(110), UY(72), HT_TAB, t, 0, 0);
+    }
+}
+
+/* the veil over the video: darker for bright images (control screen only) */
+static void dj_veil(void) {
+    float L = mono_luma(), a = 0.10f;
+    if (L > 110) { float l2 = L * L / 255.f * 0.52f; float v = 1.f - 85.f / (l2 > 1 ? l2 : 1); if (v > a) a = v; }
+    if (a > 0.6f) a = 0.6f;
+    cola(BLACK_, (Uint8)(a * 255)); fill(0, 0, SCREEN_W, SCREEN_H);
+}
+
+static void draw_mono_dj(void) {
+    g_djs = SCREEN_W / 1280.f; g_djsy = SCREEN_H / 720.f;
+    g_ndjhit = 0;
+    dj_veil();
+    dj_topbar();
+    if (g_mono_tab == TAB_DJ) {
+        if (g_dj_8x8) dj_grid8();
+        else { dj_deck(0); dj_deck(1); dj_console(); }
+        dj_808();
+    } else {                                           /* tabs not approved for code yet */
+        int w = UX(560), h = UY(150), x = (SCREEN_W - w) / 2, y = UY(280);
+        dj_panel(x, y, w, h, 237);
+        text_c(F_BOLD, UF(40), SCREEN_W / 2.f, y + UY(36), WHITE_, TAB_NAME[g_mono_tab]);
+        text_c(F_SEMI, UF(22), SCREEN_W / 2.f, y + UY(94), (Col){ 170, 170, 170, 255 }, "NEXT VERSION");
+        dj_808();
+    }
+}
+
+/* touch on the DJ tab. what: 0 down, 1 move, 2 up. Returns 1 if used. */
+static int dj_drag_apply(int x, int y) {
+    switch (g_djdrag.kind) {
+    case HT_KNOB:  dj_knob_set(g_djdrag.a, g_djdrag.b, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
+    case HT_FADER: dj_fader_set(g_djdrag.a, 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1)); return 1;
+    case HT_XF: { float v = (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1); g_eng.xfade = v < 0 ? 0 : v > 1 ? 1 : v; return 1; }
+    case HT_808LVL: dj_fader_set(1, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
+    }
+    return 0;
+}
+int mono_dj_touch(int x, int y, int what) {
+    if (what == 1) return g_djdrag.kind >= 0 ? dj_drag_apply(x, y) : 0;
+    if (what == 2) { int u = g_djdrag.kind >= 0; g_djdrag.kind = -1; return u; }
+    for (int i = g_ndjhit - 1; i >= 0; i--) {
+        DjHit *h = &g_djhit[i];
+        if (x < h->x || x >= h->x + h->w || y < h->y || y >= h->y + h->h) continue;
+        switch (h->kind) {
+        case HT_TAB: mono_tab_set(h->a); return 1;
+        case HT_GRIDMODE: g_mono_tab = TAB_DJ; g_dj_8x8 = h->a; return 1;
+        case HT_BANK: g_dj_bank[h->a] = h->b; return 1;
+        case HT_CLIP: {
+            int g = h->a, t = h->b, c = h->c;
+            if (groove_playing_g(g, t) == c && groove_queued_g(g, t) == -2) groove_launch_g(g, t, -1);   /* tap the playing clip: stop */
+            else if (groove_queued_g(g, t) == c) groove_launch_g(g, t, groove_playing_g(g, t) >= 0 ? groove_playing_g(g, t) : -1);   /* tap a queued one: cancel */
+            else if (groove_clip_used(g, t, c)) groove_launch_g(g, t, c);
+            return 1; }
+        case HT_SCENE: for (int g = 0; g < 2; g++) for (int t = 0; t < 4; t++) groove_launch_g(g, t, groove_clip_used(g, t, h->a) ? h->a : -1); return 1;
+        case HT_AI: groove_auto_g(2, h->a == 0); return 1;
+        case HT_STEP: {
+            int t = h->a, c = groove_playing_g(2, t);
+            if (c < 0) { c = 0; groove_launch_g(2, t, 0); }
+            groove_step_toggle(2, t, c, 0, h->b);
+            if (groove_auto_on(2)) groove_auto_g(2, 0);  /* a touch hands the 808 to YOU */
+            return 1; }
+        case HT_KNOB: case HT_FADER: case HT_XF: case HT_808LVL:
+            g_djdrag.kind = h->kind; g_djdrag.a = h->a; g_djdrag.b = h->b;
+            if (h->kind == HT_KNOB) { g_djdrag.x = h->x + UX(4); g_djdrag.w = h->w - UX(8); }
+            else if (h->kind == HT_FADER) { g_djdrag.y = UY(334) + UY(13); g_djdrag.h = UY(232) - UY(26); }
+            else if (h->kind == HT_XF) { g_djdrag.x = UX(508 + 26) + UX(13); g_djdrag.w = UX(264 - 52) - UX(26); }
+            else { g_djdrag.x = h->x; g_djdrag.w = h->w; }
+            return dj_drag_apply(x, y);
+        }
+    }
+    return 0;
+}
+int mono_dj_dragging(void) { return g_djdrag.kind >= 0; }

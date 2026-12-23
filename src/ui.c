@@ -3819,6 +3819,7 @@ static void draw_double_deck(void) {
 }
 
 #include "monolith_ui.inc"
+#include "monolith_dj.inc"   /* DJTAB_V1 */
 
 void ui_draw(SDL_Renderer *r) {
     if (R != r) { R = r; }

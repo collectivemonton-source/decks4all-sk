@@ -14,8 +14,12 @@ static struct { int x, y, w, h; } g_mono_helpchip;
 void mono_help_toggle(void) { g_mono_help = !g_mono_help; }
 
 /* TOUCH_V1: finger / mouse on the faders. what: 0 down, 1 move, 2 up */
+static void draw_mono_dj(void); static void dj_topbar(void);   /* DJTAB_V1: monolith_dj.inc */
+static float g_djs, g_djsy; static int g_ndjhit;
 int mono_touch(int x, int y, int what) {
     MonoState *g = &g_mono;
+    if (!g_mono_help && mono_dj_touch(x, y, what)) return 1;      /* DJTAB_V1: tabs, clips, console */
+    if (mono_tab() != 2 && !g_mono_help) return what == 0;         /* DJ tab: nothing else under the finger */
     if (g_mono_help) { if (what == 0) g_mono_help = 0; return 1; }   /* HELP_V1: a tap closes it */
     if (what == 0 && x >= g_mono_helpchip.x && x < g_mono_helpchip.x + g_mono_helpchip.w && y >= g_mono_helpchip.y && y < g_mono_helpchip.y + g_mono_helpchip.h) {
         g_mono_help = 1; return 1;
@@ -155,6 +159,7 @@ static void draw_monolith(void) {
     mono_update(dt, now);
     const int SH = mono_strip_h(), strips = 2 * SH + 4;
     mono_draw(R, 0, 0, SCREEN_W, SCREEN_H);
+    if (mono_tab() != 2 /* TAB_VISUAL */ && !g_mono_help) { draw_mono_dj(); return; }   /* DJTAB_V1 */
     const MonoMods *m = &g_mono.mods;
     const int big = SCREEN_H >= 1000;
     if (g_mono_help) { draw_mono_help(big); return; }   /* HELP_V1: alone, text is drawn in its own pass */
@@ -174,7 +179,7 @@ static void draw_monolith(void) {
         snprintf(sub, sizeof sub, "%s%sDECK %c  /  %.1f BPM%s%s%s", a, a[0] ? "  //  " : "", 'A' + lead, bpm,
                  d->track->key[0] ? "  /  " : "", d->track->key, automix_on() ? "  /  AUTOMIX" : "");
     }
-    int hx = 24, hy = 20;
+    int hx = 24, hy = 20 + (int)(80 * SCREEN_H / 720.f);   /* DJTAB_V1: under the tab bar */
     float tw = text_w(F_BOLD, f2, title); if (tw > SCREEN_W * 0.55f) tw = SCREEN_W * 0.55f;
     float sw = text_w(F_SEMI, f3, sub); if (sw > tw) tw = sw;
     int hh = f1 + f2 + f3 + 40;
@@ -197,7 +202,7 @@ static void draw_monolith(void) {
 
     /* ---- pages (top right): SELECT steps them ---- */
     static const char *PG[4] = { "DJ1 DECKS", "DJ2 LOOP", "DJ3 HOTCUE", "DJ4 FX" };
-    int px = SCREEN_W - 24, py = 20, ph = f3 + 12;
+    int px = SCREEN_W - 24, py = 20 + (int)(80 * SCREEN_H / 720.f), ph = f3 + 12;
     for (int i = 3; i >= 0; i--) {
         float w = text_w(F_BOLD, f3, PG[i]) + 22;
         px -= (int)w;
@@ -337,4 +342,5 @@ static void draw_monolith(void) {
     col(BLACK_); fill(0, y0, SCREEN_W, strips);
     if (g_wr[0].px) draw_wave(&g_eng.deck[0], y0 + 1, SH);
     if (g_wr[1].px) draw_wave(&g_eng.deck[1], y0 + SH + 3, SH);
+    g_djs = SCREEN_W / 1280.f; g_djsy = SCREEN_H / 720.f; g_ndjhit = 0; dj_topbar();   /* DJTAB_V1 */
 }

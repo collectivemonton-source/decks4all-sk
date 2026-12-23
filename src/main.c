@@ -296,7 +296,10 @@ static void remote_set(void) {
             Deck *dk = &g_eng.deck[b[0] - 'A'];
             if (dk->track && !dk->playing) deck_play(dk);
         }
-        else if (!strcmp(a, "formula")) { if (groove_formula(b)) ui_toast("MONOLITH // %s", b); }   /* GROOVE_V1 */
+        else if (!strcmp(a, "formula")) {                     /* GROOVE_V1: formula<TAB>A1+B3 [<TAB>L|R|808] */
+            int g = !c ? 2 : !strcmp(c, "L") ? 0 : !strcmp(c, "R") ? 1 : 2;
+            if (groove_formula_g(g, b)) ui_toast("MONOLITH // %s", b);
+        }
         else if (!strcmp(a, "groove")) {
             if (!strcmp(b, "off")) { groove_stop(); groove_auto(0, 0); }
             else if (!strcmp(b, "auto")) groove_auto(1, 0);
@@ -1478,6 +1481,9 @@ static void continuous(float dt) {
         float jog=d->jog;
         link_sticks(k,&jog,tg);
         d->jog=jog;
+        { float tf = g_ui.touch_filter[k];               /* DJTAB_V1: FILTER on the touch console */
+          if (tf > 0.02f && tg[0] < tf) tg[0] = tf;
+          if (tf < -0.02f && tg[1] < -tf) tg[1] = -tf; }
         float a = dt * 18; if (a > 1) a = 1;
         for (int i = 0; i < 2; i++) {
             d->fx_amt[i] += (tg[i] - d->fx_amt[i]) * a;
@@ -1849,9 +1855,15 @@ static void run_cmd(const char *c) {
     else if (IS("pq")) { g_set.play_quant = (int)v; g_eng.play_quant = (int)v; }
     else if (IS("automix")) g_set.automix = (int)v & 3;
     else if (IS("formula") && eq) od2_log("groove: formula %s -> %d tracks", eq + 1, groove_formula(eq + 1));   /* GROOVE_V1 */
+    else if (IS("fl") && eq) od2_log("groove: L formula %s -> %d", eq + 1, groove_formula_g(0, eq + 1));   /* GROOVE_V2 */
+    else if (IS("fr") && eq) od2_log("groove: R formula %s -> %d", eq + 1, groove_formula_g(1, eq + 1));
+    else if (IS("gautol")) groove_auto_g(0, (int)v);
+    else if (IS("gautor")) groove_auto_g(1, (int)v);
     else if (IS("gauto")) groove_auto((int)v, 0);
     else if (IS("hauto")) hyper_auto((int)v);
     else if (IS("gstop")) groove_stop();
+    else if (IS("mtab")) { g_mono.on = 1; mono_tab_set((int)v); }   /* DJTAB_V1 */
+    else if (IS("mtouch") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_touch(tx, ty, w); }
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
     else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
         automix_state(), g_eng.deck[0].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[0]), g_eng.deck[0].volume, g_eng.deck[0].eq[2], g_eng.deck[0].sync,
@@ -2536,7 +2548,7 @@ int main(int argc, char **argv) {
                 }
                 break;
             case SDL_MOUSEMOTION:
-                if (g_mono.drag >= 0) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 */
+                if (g_mono.drag >= 0 || mono_dj_dragging()) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 + DJTAB_V1 */
                 if (e.motion.windowID == SDL_GetWindowID(win) && g_ui.settings && !g_ui.sub)
                     ui_settings_hover(e.motion.y);
                 break;
@@ -2591,6 +2603,9 @@ int main(int argc, char **argv) {
                     break;
                 case SDLK_F1: case SDLK_SLASH:         /* HELP_V1: the controls screen ("?" = shift + /) */
                     if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_help_toggle();
+                    break;
+                case SDLK_F2: case SDLK_F3:            /* DJTAB_V1: next / previous tab (START / SELECT come with the mapping) */
+                    if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_tab_step(e.key.keysym.sym == SDLK_F2 ? 1 : -1);
                     break;
                 case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
                     if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }

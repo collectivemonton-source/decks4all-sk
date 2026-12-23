@@ -910,6 +910,7 @@ void engine_render(float *out, int frames) {
         }
         double phs[2];                                  /* beat phases at the sub-block start */
         for (int k = 0; k < 2; k++) phs[k] = deck_has_grid(&g_eng.deck[k]) ? deck_beat_phase(&g_eng.deck[k]) : -1e9;
+        { float gg[2] = { pa, pb }; groove_block_begin(n, phs, gg); }   /* GROOVE_V2: the clips' clock */
         for (int k = 0; k < 2; k++) {
             Deck *d = &g_eng.deck[k];
             if (k && layout_single_deck()) break;
@@ -928,6 +929,7 @@ void engine_render(float *out, int frames) {
                 hyper_deck_render(d, db, n);               /* HYPER_V1 */
             }
             gain_stage(d, db, n, d->playing || d->cue_preview);
+            groove_group_render(k, db, n);                 /* GROOVE_V2: the deck's clips play in its channel */
             eq_run(d, db, n, g_eng.rate);                  /* deck -> GAIN -> EQ -> FX -> cue / fader */
             double bpm = deck_bpm(d);
             fx_process(&d->fx[0], g_eng.fx_type[k][0], d->fx_amt[0], db, n, bpm, ph0, g_eng.rate);
@@ -955,7 +957,7 @@ void engine_render(float *out, int frames) {
             }
             if (pk > d->vu) d->vu = pk;
         }
-        { float gg[2] = { na, nb }; groove_render(o, n, phs, gg); }   /* GROOVE_V1: track C */
+        groove_group_render(2, o, n);                  /* GROOVE_V2: the 808 channel */
         pa = na; pb = nb;
         /* grid editor preview + metronome */
         Track *et = g_eng.ed_track;
