@@ -929,7 +929,6 @@ void engine_render(float *out, int frames) {
                 hyper_deck_render(d, db, n);               /* HYPER_V1 */
             }
             gain_stage(d, db, n, d->playing || d->cue_preview);
-            groove_group_render(k, db, n);                 /* GROOVE_V2: the deck's clips play in its channel */
             eq_run(d, db, n, g_eng.rate);                  /* deck -> GAIN -> EQ -> FX -> cue / fader */
             double bpm = deck_bpm(d);
             fx_process(&d->fx[0], g_eng.fx_type[k][0], d->fx_amt[0], db, n, bpm, ph0, g_eng.rate);
@@ -956,8 +955,14 @@ void engine_render(float *out, int frames) {
                 float av = fabsf(v0) > fabsf(v1) ? fabsf(v0) : fabsf(v1); if (av > pk) pk = av;
             }
             if (pk > d->vu) d->vu = pk;
+            /* DECK34_V1: the clips of this side are deck 3 (left) / 4 (right): their own fader
+             * (the group level), on the crossfader with their side's song (1+3 vs 2+4) */
+            float gb[SUB * 2]; memset(gb, 0, sizeof(float) * 2 * n);
+            groove_group_render(k, gb, n);
+            float x0 = k == 0 ? pa : pb, x1 = k == 0 ? na : nb, xs = (x1 - x0) / n;
+            for (int i = 0; i < n; i++) { float g = x0 + xs * (i + 1); o[2 * i] += gb[2 * i] * g; o[2 * i + 1] += gb[2 * i + 1] * g; }
         }
-        groove_group_render(2, o, n);                  /* GROOVE_V2: the 808 channel */
+        groove_group_render(2, o, n);                  /* GROOVE_V2: the 808 channel (not on the crossfader) */
         pa = na; pb = nb;
         /* grid editor preview + metronome */
         Track *et = g_eng.ed_track;

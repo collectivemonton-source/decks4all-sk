@@ -540,6 +540,7 @@ void    groove_variation(int g);                    /* TABS_V1: one AI change no
 int     hyper_auto_on(void);
 void    groove_step_set(int g, int t, int c, int row, int step, int vel);
 void    groove_clip_clear(int g, int t, int c);
+void    groove_remix_g(int g);                      /* REMIX_V1 */
 int     mono_load_path(int k, const char *path);   /* TABS_V1 (main.c): load a file on deck k, toast on refusal */
 void    mono_browse(const char *dir);
 void    mono_set_add(const char *path, const char *title);

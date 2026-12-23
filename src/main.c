@@ -1877,6 +1877,7 @@ static void run_cmd(const char *c) {
     else if (IS("gauto")) groove_auto((int)v, 0);
     else if (IS("hauto")) hyper_auto((int)v);
     else if (IS("gstop")) groove_stop();
+    else if (IS("gp") && eq) { char id[24]; float gv = 0; if (sscanf(eq + 1, "%23[^:]:%f", id, &gv) == 2) groove_param_set(id, gv); }   /* DECK34_V1 test */
     else if (IS("mtab")) { g_mono.on = 1; mono_tab_set((int)v); }   /* DJTAB_V1 */
     else if (IS("mtouch") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_touch(tx, ty, w); }
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */

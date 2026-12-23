@@ -519,7 +519,7 @@ static void live_fx(int i, int down) {
 static int g_8trk, g_8mute; static float g_8mute_lvl = 0.18f; static Uint32 g_8clear_at;
 static const char *TRK8[8] = { "KICK", "SNARE", "CLAP", "HAT", "OPEN HAT", "TOM", "COWBELL", "808 BASS" };
 static int t8_clip(int t) { int c = groove_playing_g(2, t); return c >= 0 ? c : groove_queued_g(2, t) >= 0 ? groove_queued_g(2, t) : 0; }
-static void t8_touch_you(void) { if (groove_auto_on(2)) { groove_auto_g(2, 0); ui_toast("808: YOU PLAY IT NOW (AI OFF)"); } }
+static void t8_touch_you(void) { if (groove_auto_on(2)) { groove_auto_g(2, 0); ui_toast(BEAT_NAME ": YOU PLAY IT NOW (AI OFF)"); } }
 static void t8_ensure_playing(int t) { if (groove_playing_g(2, t) < 0 && groove_queued_g(2, t) < 0) groove_launch_g(2, t, t8_clip(t)); }
 
 static float t8_sl_get(int i) {
@@ -548,7 +548,7 @@ static void draw_808(void) {
     double bpm = 0; for (int i = 0; i < 2; i++) { Deck *d = &g_eng.deck[i]; if (d->playing && deck_has_grid(d)) { bpm = deck_bpm(d); break; } }
     if (bpm > 0) snprintf(sub, sizeof sub, "%.1f BPM  -  FOLLOWS THE DECKS  -  %s", bpm, groove_auto_on(2) ? "AI PLAYS IT" : "YOU PLAY IT");
     else snprintf(sub, sizeof sub, "FOLLOWS THE DECKS  -  %s", groove_auto_on(2) ? "AI PLAYS IT" : "YOU PLAY IT");
-    dj_header("MONOLITH // DRUMS", "808", sub);
+    dj_header("MONOLITH // DRUMS", BEAT_NAME, sub);
     if (f[0]) dj_formula(F_BOLD, UF(30), UX(120), UY(22), f, 0, 0);
     int cur = (int)floor(groove_beat() * 4); cur = ((cur % 16) + 16) % 16;
     /* instruments */
@@ -689,7 +689,7 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
         for (int t = 0; t < 8; t++) if (groove_playing_g(2, t) >= 0 || groove_queued_g(2, t) >= 0) { groove_launch_g(2, t, h->a); any = 1; }
         if (!any) { groove_launch_g(2, 0, h->a); groove_launch_g(2, 1, h->a); groove_launch_g(2, 3, h->a); groove_launch_g(2, 7, h->a); }
         return 1; }
-    case HT_8VAR: groove_variation(2); ui_toast("808: AI VARIATION ON THE NEXT BAR"); return 1;
+    case HT_8VAR: groove_variation(2); ui_toast(BEAT_NAME ": AI VARIATION ON THE NEXT BAR"); return 1;
     case HT_8MUTE:
         if (!g_8mute) { g_8mute_lvl = groove_param_get("808.level"); groove_param_set("808.level", 0); g_8mute = 1; }
         else { groove_param_set("808.level", g_8mute_lvl); g_8mute = 0; }

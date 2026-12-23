@@ -306,6 +306,7 @@ typedef struct {
 typedef struct {
     int    ntr;
     Trk    t[NT];
+    float  sgone;                              /* DECK34_V1: 0 sounding .. 1 silenced after a stop */
     float  level, gain, eq[3], filter;         /* channel strip (808); level used for the decks too */
     float  lo_z[2], hi_z[2], f1[2], f2[2];
     float  vu;
@@ -447,7 +448,7 @@ void groove_init(int rate) {
     bank_deck(&G.g[0], 0); bank_deck(&G.g[1], 1); bank_808(&G.g[2]);
     for (int g = 0; g < NG; g++) {
         Grp *p = &G.g[g];
-        p->level = g == 2 ? 0.18f : 0.2f; p->gain = 0.5f; p->eq[0] = p->eq[1] = p->eq[2] = 0.5f; p->filter = 0;
+        p->level = g == 2 ? 0.18f : 0.2f;   /* decks 3 / 4: fader 0.4 */ p->gain = 0.5f; p->eq[0] = p->eq[1] = p->eq[2] = 0.5f; p->filter = 0;
         p->glitch = g == 2 ? 0.65f : 0.3f; p->grnd = 0xC0FFEEu + g * 977u;
         p->rlen = G.rate * 4;
         if (!p->ring) p->ring = calloc((size_t)p->rlen, sizeof(float));
@@ -713,24 +714,26 @@ void groove_group_render(int g, float *o, int n) {
     if (!group_live(p)) return;
     float inv = 1.f / G.rate;
     int e = 0;
-    float gl = p->level * (g == 2 ? powf(4.f, p->gain - 0.5f) : 1.f);
+    float gl = p->level * powf(4.f, p->gain - 0.5f);              /* DECK34_V1: gain on every group */
+    int playing = 0; for (int t = 0; t < p->ntr; t++) playing |= atomic_load_explicit(&p->t[t].play, memory_order_relaxed) >= 0;
+    if (!playing && p->gleft > 0) p->gleft = 0;                     /* clips stopped: no glitch replays the past */
     float aL = 1 - expf(-6.2831853f * 250.f * inv), aH = 1 - expf(-6.2831853f * 2500.f * inv);
     float gH = 0, gM = 0, gLo = 0;
-    if (g == 2) { gH = eq_band_gain(p->eq[0]); gM = eq_band_gain(p->eq[1]); gLo = eq_band_gain(p->eq[2]); }
+    gH = eq_band_gain(p->eq[0]); gM = eq_band_gain(p->eq[1]); gLo = eq_band_gain(p->eq[2]);
     float fa = 0; int fmode = 0;
-    if (g == 2 && fabsf(p->filter) > 0.02f) {
+    if (fabsf(p->filter) > 0.02f) {
         fmode = p->filter < 0 ? -1 : 1;                 /* - low-pass, + high-pass */
         float hz = fmode < 0 ? 18000.f * powf(150.f / 18000.f, -p->filter) : 20.f * powf(4000.f / 20.f, p->filter);
         fa = 1 - expf(-6.2831853f * hz * inv);
     }
     float pk = 0;
     for (int i = 0; i < n; i++) {
-        while (e < G.nev && G.ev_off[e] <= i) { glitch_decide(p, G.ev_step[e]); step_fire(p, G.ev_step[e++]); }
+        while (e < G.nev && G.ev_off[e] <= i) { if (playing) glitch_decide(p, G.ev_step[e]); step_fire(p, G.ev_step[e++]); }
         float y = 0;
         for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) y += voice_tick(&p->t[t].v[r], inv);
-        y *= gl;
-        y = glitch_tick(p, y);                         /* GLITCH_V1 */
-        if (g == 2) {
+        if (!playing) { p->sgone += inv / 0.12f; if (p->sgone > 1) p->sgone = 1; } else p->sgone = 0;   /* stopped: tails fade out in 120 ms */
+        y = glitch_tick(p, y) * gl * (1 - p->sgone);                    /* GLITCH_V1; the level after it, so a fader at 0 is silence */
+        {
             float lo = onepole(&p->lo_z[0], y, aL), hi = y - onepole(&p->hi_z[0], y, aH), mid = y - lo - hi;
             y = lo * gLo + mid * gM + hi * gH;
             if (fmode < 0) y = onepole(&p->f2[0], onepole(&p->f1[0], y, fa), fa);
@@ -740,6 +743,7 @@ void groove_group_render(int g, float *o, int n) {
         float a = fabsf(y); if (a > pk) pk = a;
     }
     if (pk > p->vu) p->vu = pk;
+    if (!playing && p->sgone >= 1) for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) p->t[t].v[r].on = 0;
 }
 
 /* v1 entry point, kept for callers: the 808 alone */
@@ -837,4 +841,27 @@ void groove_step_set(int g, int t, int c, int row, int step, int vel) {
 void groove_clip_clear(int g, int t, int c) {
     if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC) return;
     memset(&G.g[g].t[t].clip[c], 0, sizeof(Clip));
+}
+/* REMIX_V1: a variation of the clips playing in group g, in place: some
+ * off-beat steps flip, a row may shift by one 16th; downbeats stay. */
+void groove_remix_g(int g) {
+    if (g < 0 || g >= NG) return;
+    Grp *p = &G.g[g];
+    for (int t = 0; t < p->ntr; t++) {
+        int c = atomic_load(&p->t[t].play); if (c < 0) continue;
+        Clip *k = &p->t[t].clip[c];
+        for (int r = 0; r < NR; r++) {
+            int any = 0; for (int s = 0; s < 16; s++) any |= k->vel[r][s];
+            if (!any) continue;
+            if (rnd() % 4 == 0 && !(t == 0 && r == 0)) {          /* shift the row by one 16th */
+                uint8_t tmp = k->vel[r][15]; memmove(&k->vel[r][1], &k->vel[r][0], 15); k->vel[r][0] = tmp;
+            }
+            int flips = 1 + (int)(rnd() % 3);
+            for (int i = 0; i < flips; i++) {
+                int s = (int)(rnd() % 16); if (s % 4 == 0) s++;      /* never a downbeat */
+                k->vel[r][s] = k->vel[r][s] ? 0 : (uint8_t)(rnd() % 2 ? 90 : 120);
+            }
+        }
+    }
+    p->burst = 0.35f;                                         /* a little glitch on the change */
 }
