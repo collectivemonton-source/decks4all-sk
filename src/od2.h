@@ -1112,6 +1112,8 @@ float mono_luma(void);                    /* DJTAB_V1 */
 int   mono_dj_touch(int x, int y, int what);
 int   mono_dj_dragging(void);
 void  mono_tab_set(int t);
+void  mono_open_soulseek(void);
+void  mono_open_settings(void);
 void  mono_tab_step(int d);
 int   mono_tab(void);
 int  mono_overridden(int i);

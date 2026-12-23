@@ -83,7 +83,7 @@ static void dj_slider(int x, int y, int w, int h, const char *label, float v, co
 enum { HT_SMODE = 40, HT_SROW, HT_SBTN, HT_SBAR, HT_SKEY, HT_LPAD, HT_FXPAD, HT_HDECK, HT_HGEST, HT_HSIZE, HT_HAUTO,
        HT_8TRK, HT_8STEP, HT_8ACC, HT_8GRID, HT_8SL, HT_8PAT, HT_8VAR, HT_8MUTE, HT_8CLR, HT_SMAC };
 enum { SM_SONGS, SM_FOLDERS, SM_SETS, SM_SETTRACKS };
-enum { SB_L, SB_R, SB_OPEN, SB_ADD, SB_PLAYSET, SB_BACK, SB_KEYS, SB_CLEARQ };
+enum { SB_L, SB_R, SB_OPEN, SB_ADD, SB_PLAYSET, SB_BACK, SB_KEYS, SB_CLEARQ, SB_SOULSEEK, SB_SETTINGS };
 
 typedef struct { char *path; char *disp; char *sub; char *low; } SIdx;
 static struct {
@@ -282,7 +282,7 @@ static void draw_search(void) {
     else snprintf(sub, sizeof sub, "%d %s%s", g_ss.mode == SM_SETTRACKS ? g_ss.nf - 1 : g_ss.nf, g_ss.mode == SM_SETS ? "SETS" : g_ss.mode == SM_FOLDERS ? "ITEMS" : "SONGS", g_ss.q[0] ? " FOUND" : "");
     dj_header("MONOLITH // SEARCH", title, sub);
     /* search bar */
-    int bx = UX(24), by = UY(84), bw = UX(1112), bh = UY(58);
+    int bx = UX(24), by = UY(84), bw = UX(876), bh = UY(58);
     cola(BLACK_, 236); fill(bx, by, bw, bh); col(g_ss.kb ? DJ_PK : WHITE_); frame(bx, by, bw, bh); if (g_ss.kb) frame(bx + 1, by + 1, bw - 2, bh - 2);
     if (g_ss.q[0]) {
         char up[80]; mono_upper(up, sizeof up, g_ss.q);
@@ -291,6 +291,8 @@ static void draw_search(void) {
     } else text(F_SEMI, UF(24), bx + UX(20), by + UY(15), (Col){ 170, 170, 170, 255 }, "SEARCH SONG, ARTIST OR SET");
     dj_hit(bx, by, bw, bh, HT_SBAR, 0, 0, 0);
     if (g_ss.q[0]) dj_btn(bx + bw - UX(120), by + UY(6), UX(112), bh - UY(12), 0, DJ_PK, "CLEAR", UF(20), HT_SBTN, SB_CLEARQ, 0);
+    dj_btn(UX(908), by, UX(112), bh, 0, WHITE_, "SOULSEEK", UF(20), HT_SBTN, SB_SOULSEEK, 0);   /* PADMAP_V1 */
+    dj_btn(UX(1026), by, UX(112), bh, 0, WHITE_, "SETTINGS", UF(20), HT_SBTN, SB_SETTINGS, 0);
     dj_btn(UX(1144), by, UX(112), bh, g_ss.kb, WHITE_, "KEYS", UF(22), HT_SBTN, SB_KEYS, 0);
     /* left column */
     static const char *LM[5] = { "SONGS", "FOLDERS", "SETS", "MEMORY", "IMAGES" };
@@ -373,6 +375,8 @@ static void ss_button(int act, int r) {
         if (r >= 0 && r < g_ss.nf) { sets_set_active(g_ss.f[r]); if (!automix_on()) automix_toggle(); ui_toast("PLAYING SET %s -- AUTOMIX ON", sets_name(g_ss.f[r])); }
         break;
     case SB_KEYS: g_ss.kb = !g_ss.kb; break;
+    case SB_SOULSEEK: mono_open_soulseek(); break;
+    case SB_SETTINGS: mono_open_settings(); break;
     case SB_CLEARQ: g_ss.q[0] = 0; g_ss.sel = 0; g_ss.scroll = 0; break;
     }
 }

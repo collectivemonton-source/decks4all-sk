@@ -209,6 +209,7 @@ static void remote_load_one(int k) {
 }
 /* SK_REMOTE_SEARCH_V5: $DATA/remote_search.txt = a search text from the MCP */
 static void sk_send_query(void);
+static int g_br_allow;                                /* PADMAP_V1: the old finder was opened on purpose */
 static void remote_search(void) {
     char f[1100]; snprintf(f, sizeof f, "%s/remote_search.txt", g_data);
     FILE *fp = fopen(f, "r");
@@ -218,7 +219,7 @@ static void remote_search(void) {
     size_t n = strlen(q); while (n && (q[n-1] == '\n' || q[n-1] == '\r')) q[--n] = 0;
     for (char *c = q; *c; c++) if (*c == '\t') *c = ' ';
     snprintf(g_sk.q, sizeof g_sk.q, "%s", q);
-    g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1;
+    g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1; g_br_allow = 1;
     sk_send_query();
     ui_toast("Claude: %s", q[0] ? q : "your music");
     od2_log("sk: remote search seq %d: %s", g_sk.sent_seq, q);
@@ -1390,6 +1391,7 @@ static void release(int b) {
                 if(remote_library_client()) link_remote_command(LINK_CMD_GRID_BUTTON,B_START);
                 else editor_toggle_play();
             }
+            else if (g_mono.on) mono_tab_step(1);       /* PADMAP_V1: in MONOLITH, START only changes tab (next) */
             else mapping_pad_press(B_START, LAYER_PLAIN), mapping_pad_release(B_START);
         }
         return;
@@ -1399,11 +1401,14 @@ static void release(int b) {
     if (b == B_SELECT && !g_ui.sel_used && !g_held[B_START] && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
         /* SELMODE_V1: SELECT alone, with no other button or stick: a tap steps the
          * mode, half a second or more goes back to NORMAL */
-        if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
+        if (g_mono.on) {                               /* PADMAP_V1: in MONOLITH, SELECT only changes tab (previous) */
+            if (SDL_GetTicks() - g_ui.sel_down_at < 500) mono_tab_step(-1);
+            g_ui.sel_mode = 0;
+        } else if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
             g_ui.sel_mode = (g_ui.sel_mode + 1) % 4;
             ui_toast("MODE: %s%s", mapping_mode_name(g_ui.sel_mode), g_ui.sel_mode ? "   (hold SELECT: back to NORMAL)" : "");
-        } else {   /* MONOLITH_V1: a long SELECT always switches the view (and goes back to NORMAL) */
-            g_ui.sel_mode = 0; g_mono.on = !g_mono.on;
+        } else {   /* classic view: a long SELECT goes back to MONOLITH (never away from it) */
+            g_ui.sel_mode = 0; g_mono.on = 1;
             ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW   (hold SELECT: back to MONOLITH)");
         }
     }
@@ -1424,6 +1429,10 @@ static float reach_scale(int a, float v) {
 /* continuous controls, every frame */
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
+    /* PADMAP_V1: in MONOLITH every way into the old finder lands on SEARCH, except
+     * the explicit SOULSEEK button (and Claude's remote search), which keep the launcher */
+    if (g_mono.on && g_ui.browser && !g_br_allow && !g_ui.settings) { g_ui.browser = 0; g_sk.open = 0; mono_tab_set(5); }
+    if (!g_ui.browser) g_br_allow = 0;
     if (g_quit_hold) {                                 /* MONOLITH: quitting needs SELECT+START held 2 s */
         if (!g_held[B_SELECT] || !g_held[B_START]) g_quit_hold = 0;
         else if (now - g_quit_hold >= 2000) {
@@ -1666,6 +1675,8 @@ static void browse_to(const char *dir, const char *select_path) {
 }
 
 /* TABS_V1: the SEARCH tab loads and browses through these */
+void mono_open_soulseek(void) { g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1; g_br_allow = 1; }   /* PADMAP_V1 */
+void mono_open_settings(void) { g_ui.settings = 1; }
 int mono_load_path(int k, const char *path) {
     if (layout_single_deck()) k = 0;
     if (k < 0 || k > 1 || !path || !path[0]) return 0;
@@ -1814,7 +1825,7 @@ static void run_cmd(const char *c) {
             deck_bpm(a),a->track?a->track->first_beat:0,a->loop_on,!!a->slipping,deck_seconds(a));
     }
     else if (IS("browser")) g_ui.browser = (int)v;
-    else if (IS("skq")) { snprintf(g_sk.q, sizeof g_sk.q, "%s", eq ? eq + 1 : ""); g_sk.open = 1; sk_send_query(); }
+    else if (IS("skq")) { snprintf(g_sk.q, sizeof g_sk.q, "%s", eq ? eq + 1 : ""); g_sk.open = 1; g_ui.browser = 1; g_br_allow = 1; sk_send_query(); }
     else if (IS("skwait")) {                       /* wait up to v s for the bridge */
         for (int i = 0; i < (int)(v * 4); i++) { SDL_Delay(250); g_sk.force = 1; sk_read(); if (g_sk.got && strncmp(g_sk.status, "Search", 6)) break; }
         od2_log("sk: %d shown, %d here, %d on soulseek | %s", g_sk.n, g_sk.nl, g_sk.nc, g_sk.status);
@@ -1878,6 +1889,8 @@ static void run_cmd(const char *c) {
     else if (IS("hauto")) hyper_auto((int)v);
     else if (IS("gstop")) groove_stop();
     else if (IS("gp") && eq) { char id[24]; float gv = 0; if (sscanf(eq + 1, "%23[^:]:%f", id, &gv) == 2) groove_param_set(id, gv); }   /* DECK34_V1 test */
+    else if (IS("pdown")) press((int)v);              /* PADMAP_V1 test: button down / up by index */
+    else if (IS("pup")) release((int)v);
     else if (IS("mtab")) { g_mono.on = 1; mono_tab_set((int)v); }   /* DJTAB_V1 */
     else if (IS("mtouch") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_touch(tx, ty, w); }
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
@@ -2381,7 +2394,7 @@ int main(int argc, char **argv) {
         const char *c = getenv("OD2_MONO_CLEAN");
         if (c && (!strcmp(c, "1") || (!strcmp(c, "auto") && SDL_GetNumVideoDisplays() > 1))) mono_clean_toggle();
     }
-    g_ui.browser = 1;
+    g_ui.browser = !g_mono.on;                         /* PADMAP_V1: MONOLITH starts on its tabs, not the old finder */
     if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;   /* start on the first thing in the folder */
 
     int vsync = (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
