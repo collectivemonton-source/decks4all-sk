@@ -1013,9 +1013,9 @@ static void backdrop(void) {
 
 /* ---- fonts ------------------------------------------------------------- */
 enum { F_SEMI, F_BOLD, NFONTS };
-#define NSIZES 6
-static const int SIZES[NSIZES] = { 13, 15, 17, 20, 24, 30 };
-#define ATLAS 1024
+#define NSIZES 10
+static const int SIZES[NSIZES] = { 13, 15, 17, 20, 22, 24, 26, 28, 30, 36 };   /* DJTAB_V1: 22 26 28 36 for the DJ tab */
+#define ATLAS 2048
 
 typedef struct {
     stbtt_packedchar latin[224];    /* 32..255 */

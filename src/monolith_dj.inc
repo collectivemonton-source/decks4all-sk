@@ -163,7 +163,7 @@ static void dj_clip(int g, int t, int c, int x, int y, int w, int h, int fsz) {
         }
     }
     char nm[4] = { (char)('A' + (g == 2 ? t : tc)), (char)('1' + c), 0, 0 };
-    text_r(F_BOLD, fsz, x + w - UX(7), y + h - UY(6) - fsz, play ? BLACK_ : DJ_TRT[tc], nm);
+    text_r(F_BOLD, fsz, x + w - UX(7), y + h - UY(6) - fsz, play ? BLACK_ : WHITE_, nm);
     if (play) {
         col(WHITE_); frame(x, y, w, h); frame(x + 1, y + 1, w - 2, h - 2);
         double b = groove_beat(); float f = (float)(b / 4 - floor(b / 4));
@@ -290,21 +290,11 @@ static void dj_deck(int k) {
     char now[64], nx[64];
     groove_formula_text_g(k, 0, now, sizeof now);
     groove_formula_text_g(k, 1, nx, sizeof nx);
-    if (k == 0) {
-        if (now[0]) dj_formula(F_BOLD, UF(36), x0 + UX(10), UY(212), now, 0, 0);
-        else text(F_BOLD, UF(25), x0 + UX(10), UY(219), (Col){ 120, 120, 120, 255 }, "NO CLIPS");
-        if (nx[0]) {
-            float fw = dj_formula(F_BOLD, now[0] ? UF(25) : UF(34), x0 + w - UX(10), UY(now[0] ? 219 : 213), nx, now[0], 1);
-            text_r(F_SEMI, UF(23), x0 + w - UX(22) - fw, UY(220), WHITE_, "NEXT");
-        }
-    } else {
-        float nw = 0;
-        if (nx[0]) {
-            nw = text(F_SEMI, UF(23), x0 + UX(10), UY(220), WHITE_, "NEXT") + UX(12);
-            nw += dj_formula(F_BOLD, now[0] ? UF(25) : UF(34), x0 + UX(10) + nw, UY(now[0] ? 219 : 213), nx, now[0], 0);
-        }
-        if (now[0]) dj_formula(F_BOLD, UF(36), x0 + w - UX(10), UY(212), now, 0, 1);
-        else text_r(F_BOLD, UF(25), x0 + w - UX(10), UY(219), (Col){ 120, 120, 120, 255 }, "NO CLIPS");
+    if (now[0]) dj_formula(F_BOLD, UF(36), x0 + UX(10), UY(211), now, 0, 0);
+    else text(F_BOLD, UF(25), x0 + UX(10), UY(219), (Col){ 120, 120, 120, 255 }, "NO CLIPS");
+    if (nx[0]) {
+        float fw = dj_formula(F_BOLD, now[0] ? UF(25) : UF(34), x0 + w - UX(10), UY(now[0] ? 219 : 213), nx, now[0], 1);
+        text_r(F_SEMI, UF(23), x0 + w - UX(22) - fw, UY(220), WHITE_, "NEXT");
     }
     /* track headers + clips */
     int gx = k == 0 ? UX(90) : UX(800), cw = UX(92), cs = UX(98);
