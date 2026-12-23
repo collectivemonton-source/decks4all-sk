@@ -12,10 +12,9 @@ static int g_dj_bank[2];                          /* 0: clips 1-4, 1: clips 5-8 
 
 void mono_tab_set(int t) {
     if (t < 0) t = NTABS - 1; if (t >= NTABS) t = 0;
-    if (t == TAB_SEARCH) { g_ui.browser = 1; return; }   /* SEARCH opens the finder */
     g_mono_tab = t;
 }
-void mono_tab_step(int d) { int t = g_mono_tab + d; if (t == TAB_SEARCH) t += d; mono_tab_set(t < 0 ? NTABS - 2 : t >= NTABS ? 0 : t); }
+void mono_tab_step(int d) { mono_tab_set(g_mono_tab + d); }
 int  mono_tab(void) { return g_mono_tab; }
 
 static const Col DJ_L = { 47, 140, 255, 255 }, DJ_LT = { 90, 165, 255, 255 };
@@ -37,6 +36,11 @@ static void dj_hit(int x, int y, int w, int h, int kind, int a, int b, int c) {
     if (g_ndjhit < 256) g_djhit[g_ndjhit++] = (DjHit){ x, y, w, h, kind, a, b, c };
 }
 static struct { int kind, a, b, x, w, y, h; } g_djdrag = { -1, 0, 0, 0, 0, 0, 0 };
+static int  tabs_touch_down(DjHit *h, int x, int y);   /* TABS_V1, monolith_tabs.inc */
+static int  tabs_touch_move(int x, int y);
+static void tabs_touch_up(int x, int y);
+static void draw_tab_body(void);
+static void dj_header(const char *label, const char *title, const char *sub);
 
 static void dj_panel(int x, int y, int w, int h, int a) { cola(DJ_PANEL, (Uint8)a); fill(x, y, w, h); }
 
@@ -398,10 +402,16 @@ static void dj_808(void) {
 
 /* top bar: MONOLITH, 4X4 / 8X8, tabs */
 static void dj_topbar(void) {
+    if (g_mono_tab == TAB_VISUAL) {
+        char sub[64]; snprintf(sub, sizeof sub, "IMAGE %d/%d  -  %s", mono_current() + 1, mono_image_count(), mono_auto() ? "FOLLOWS THE CUTS" : "HELD");
+        dj_header("MONOLITH // VISUAL", "VISUAL", sub);
+    }
+    if (g_mono_tab == TAB_DJ) {
     dj_panel(UX(24), UY(4), UX(190), UY(72), 236);
     col(WHITE_); fill(UX(24), UY(4), UX(5), UY(72));
     text(F_BOLD, UF(31), UX(44), UY(20), WHITE_, "MONOLITH");
-    for (int b = 0; b < 2; b++) {
+    }
+    for (int b = 0; b < 2 && g_mono_tab == TAB_DJ; b++) {
         int x = UX(330 + 72 * b), on = g_mono_tab == TAB_DJ && g_dj_8x8 == b;
         if (on) { col(WHITE_); fill(x, UY(4), UX(72), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(72), UY(72)); }
         text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
@@ -432,13 +442,7 @@ static void draw_mono_dj(void) {
         if (g_dj_8x8) dj_grid8();
         else { dj_deck(0); dj_deck(1); dj_console(); }
         dj_808();
-    } else {                                           /* tabs not approved for code yet */
-        int w = UX(560), h = UY(150), x = (SCREEN_W - w) / 2, y = UY(280);
-        dj_panel(x, y, w, h, 237);
-        text_c(F_BOLD, UF(40), SCREEN_W / 2.f, y + UY(36), WHITE_, TAB_NAME[g_mono_tab]);
-        text_c(F_SEMI, UF(22), SCREEN_W / 2.f, y + UY(94), (Col){ 170, 170, 170, 255 }, "NEXT VERSION");
-        dj_808();
-    }
+    } else draw_tab_body();                            /* TABS_V1 */
 }
 
 /* touch on the DJ tab. what: 0 down, 1 move, 2 up. Returns 1 if used. */
@@ -452,8 +456,8 @@ static int dj_drag_apply(int x, int y) {
     return 0;
 }
 int mono_dj_touch(int x, int y, int what) {
-    if (what == 1) return g_djdrag.kind >= 0 ? dj_drag_apply(x, y) : 0;
-    if (what == 2) { int u = g_djdrag.kind >= 0; g_djdrag.kind = -1; return u; }
+    if (what == 1) return g_djdrag.kind >= 0 ? (dj_drag_apply(x, y) || tabs_touch_move(x, y)) : 0;
+    if (what == 2) { int u = g_djdrag.kind >= 0; if (u) tabs_touch_up(x, y); g_djdrag.kind = -1; return u; }
     for (int i = g_ndjhit - 1; i >= 0; i--) {
         DjHit *h = &g_djhit[i];
         if (x < h->x || x >= h->x + h->w || y < h->y || y >= h->y + h->h) continue;
@@ -482,6 +486,7 @@ int mono_dj_touch(int x, int y, int what) {
             else if (h->kind == HT_XF) { g_djdrag.x = UX(508 + 26) + UX(13); g_djdrag.w = UX(264 - 52) - UX(26); }
             else { g_djdrag.x = h->x; g_djdrag.w = h->w; }
             return dj_drag_apply(x, y);
+        default: if (tabs_touch_down(h, x, y)) return 1;
         }
     }
     return 0;

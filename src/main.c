@@ -1341,6 +1341,7 @@ static void press(int b) {
     }
     if (g_ui.sets_open) { sets_press(b); return; }
     if (g_ui.browser) { browser_press(b); return; }
+    if (g_mono.on && !g_held[B_SELECT] && !g_held[B_START] && mono_search_press(b)) return;   /* TABS_V1 */
     if (g_ui.mixer_open && layout_single_deck() && !g_set.hide_mixer && b>=B_UP && !g_held[B_SELECT] && !g_held[B_START]) {
         int count=mixer_count();
         if (b==B_LEFT || b==B_RIGHT)
@@ -1663,6 +1664,20 @@ static void browse_to(const char *dir, const char *select_path) {
         for (int i = 0; i < g_lib.n; i++) if (!strcmp(g_lib.e[i].path, select_path)) { g_ui.sel = i; break; }
     } else if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;  /* the first thing inside */
 }
+
+/* TABS_V1: the SEARCH tab loads and browses through these */
+int mono_load_path(int k, const char *path) {
+    if (layout_single_deck()) k = 0;
+    if (k < 0 || k > 1 || !path || !path[0]) return 0;
+    Deck *d = &g_eng.deck[k];
+    if (d->playing) { ui_toast("DECK %c IS PLAYING -- PAUSE IT TO LOAD", k ? 'R' : 'L'); return 0; }
+    FILE *chk = fopen(path, "rb"); if (!chk) { ui_toast("FILE NOT FOUND -- MOVED OR DELETED?"); return 0; } fclose(chk);
+    deck_load(d, track_load(path, g_eng.rate, g_cache, 1));
+    g_pending_cue[k] = 1;
+    return 1;
+}
+void mono_browse(const char *dir) { char p[1024]; snprintf(p, sizeof p, "%s", dir); browse_to(p, NULL); }
+void mono_set_add(const char *path, const char *title) { sets_add_path(path, title); }
 
 /* desktop: a folder (or a track in it) dropped on the window becomes the music folder */
 static void drop_path(const char *p) {
@@ -2476,6 +2491,7 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_TEXTINPUT:
+                if (mono_search_typing() && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) { mono_search_text(e.text.text); break; }   /* TABS_V1 */
                 if (g_ui.sets_open && g_ui.sets_ren && !g_ui.settings && !g_ed.open) { sets_ren_add(e.text.text); break; }   /* SETS_V2 */
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open) {
                     if (g_sk.login) sk_kb_add(e.text.text);          /* SK_LOGIN_V1 into the focused field */
@@ -2561,6 +2577,10 @@ int main(int argc, char **argv) {
                 break;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
+                if (mono_search_typing() && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* TABS_V1: typing in SEARCH */
+                    if (e.type == SDL_KEYDOWN) mono_search_key(e.key.keysym.sym);
+                    break;
+                }
                 if (g_ui.sets_open && g_ui.sets_ren && !g_ui.settings && !g_ed.open) {   /* SETS_V2: typing a set name */
                     if (e.type != SDL_KEYDOWN) break;
                     SDL_Keycode k = e.key.keysym.sym;

@@ -826,3 +826,15 @@ void groove_tick(void) {
     }
     if (G.autoh && bar != G.autoh_last_bar) { G.autoh_last_bar = bar; auto_gesture(bar); }
 }
+
+/* ---- TABS_V1: helpers for the 808 / LIVE tabs ---------------------------- */
+void groove_variation(int g) { if (g >= 0 && g < NG) auto_mutate(g); }
+int  hyper_auto_on(void) { return G.autoh; }
+void groove_step_set(int g, int t, int c, int row, int step, int vel) {
+    if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC || row < 0 || row >= NR || step < 0 || step >= 16) return;
+    G.g[g].t[t].clip[c].vel[row][step] = (uint8_t)(vel < 0 ? 0 : vel > 127 ? 127 : vel);
+}
+void groove_clip_clear(int g, int t, int c) {
+    if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC) return;
+    memset(&G.g[g].t[t].clip[c], 0, sizeof(Clip));
+}

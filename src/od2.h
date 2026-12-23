@@ -535,7 +535,18 @@ int     groove_playing(int t);
 int     groove_bar(void);
 int     groove_param_set(const char *id, float v);
 void    groove_auto(int on, unsigned seed);
-void    groove_tick(void);                           /* control thread, every frame */
+void    groove_tick(void);
+void    groove_variation(int g);                    /* TABS_V1: one AI change now */
+int     hyper_auto_on(void);
+void    groove_step_set(int g, int t, int c, int row, int step, int vel);
+void    groove_clip_clear(int g, int t, int c);
+int     mono_load_path(int k, const char *path);   /* TABS_V1 (main.c): load a file on deck k, toast on refusal */
+void    mono_browse(const char *dir);
+void    mono_set_add(const char *path, const char *title);
+int     mono_search_press(int b);                   /* TABS_V1 (ui.c): gamepad on the SEARCH tab, 1 = used */
+int     mono_search_typing(void);
+void    mono_search_text(const char *t);
+void    mono_search_key(int sym);                           /* control thread, every frame */
 int     automix_multiplayer(void);                  /* AUTOMIX is off here */
 const char *automix_state(void);
 /* ---- SETS (sets.c) ------------------------------------------------------ */
