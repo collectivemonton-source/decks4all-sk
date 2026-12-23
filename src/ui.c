@@ -1244,10 +1244,25 @@ static int band_h(uint8_t v, float gain, int half) {
  * Same picture the old per-frame rectangles drew, built once. */
 static void wave_column(Uint32 *p, int pitch, int h, int cy, int half, const uint8_t m[NBANDS], float gain) {
     int hl = band_h(m[0], gain * BANDG[0], half), hm = band_h(m[1], gain * BANDG[1], half), hh = band_h(m[2], gain * BANDG[2], half);
-    Uint32 cb = argb(BG), cl = argb(LINE), c0 = argb(W_LOW), c1 = argb(W_MID), c2 = argb(W_HIGH);
+    Uint32 cb = argb(BG), cl = argb(LINE);
+    /* MONOLITH_IRIDESCENT_V1: the colour follows the distance from the centre line
+     * (cream > orange > magenta > violet), each band a little darker than the one above */
+    static Uint32 lut[3][64]; static int built;
+    if (!built) {
+        static const int K[4][3] = { { 255, 190, 225 }, { 255, 61, 154 }, { 170, 60, 255 }, { 255, 110, 40 } };
+        for (int b = 0; b < 3; b++) for (int i = 0; i < 64; i++) {
+            float t = i / 63.f * 3; int k = (int)t; if (k > 2) k = 2; float f = t - k;
+            float s = b == 2 ? 1.f : b == 1 ? 0.82f : 0.62f;
+            Col c = { (Uint8)((K[k][0] + (K[k + 1][0] - K[k][0]) * f) * s), (Uint8)((K[k][1] + (K[k + 1][1] - K[k][1]) * f) * s),
+                      (Uint8)((K[k][2] + (K[k + 1][2] - K[k][2]) * f) * s), 255 };
+            lut[b][i] = argb(c);
+        }
+        built = 1;
+    }
     for (int y = 0; y < h; y++) {
         int d = y > cy ? y - cy : cy - y;
-        Uint32 c = d <= hh ? c2 : d <= hm ? c1 : d <= hl ? c0 : (d == 0 ? cl : cb);
+        int i = half > 0 ? d * 63 / half : 0; if (i > 63) i = 63;
+        Uint32 c = d <= hh ? lut[2][i] : d <= hm ? lut[1][i] : d <= hl ? lut[0][i] : (d == 0 ? cl : cb);
         p[y * pitch] = c;
     }
 }
@@ -2447,21 +2462,50 @@ static void draw_sets(void) {
     }
 }
 
-int g_sets_chip_x0 = -1, g_sets_chip_x1 = -1, g_chip_x0[3], g_chip_x1[3];   /* SETS_V2: chip spans, for clicks */
+int g_sets_chip_x0 = -1, g_sets_chip_x1 = -1, g_chip_x0[3], g_chip_x1[3];
+int g_sk_gear_x0 = -1, g_sk_gear_x1 = -1;            /* MONO_FINDER_V1: the settings gear */   /* SETS_V2: chip spans, for clicks */
 static void draw_soulseek(void) {
     const int W = SCREEN_W, H = SCREEN_H, u14 = SK_U(14), u24 = SK_U(24), u32 = SK_U(32);
     char b[512], nm[256];
     Col card = mixc(BG, WHITE_, 0.07f), card2 = mixc(BG, WHITE_, 0.13f);
-    col(BG); fill(0, 0, W, H);
-    /* a wash of the highlighted track's colour behind the top, as launchers do */
-    Col acc = g_sk.n ? sk_hue(g_sk.e[g_sk.sel].name) : DECKC[0];
-    grad(0, 0, W, SK_U(420), mixc(BG, acc, 0.38f), BG);
+    const int mono = g_mono.on;                       /* MONO_FINDER_V1: see-through, over the visual */
+    const Col PINK = { 255, 61, 154, 255 };
+    Col acc;
+    if (mono) {
+        mono_tick(now_seconds()); mono_draw(R, 0, 0, W, H);
+        cola(BLACK_, 165); fill(0, 0, W, H);
+        grad(0, 0, W, SK_U(300), rgba(0, 0, 0, 120), rgba(0, 0, 0, 0));
+        card = rgba(255, 255, 255, 22); card2 = rgba(255, 255, 255, 48);
+        acc = PINK;
+        col(WHITE_); fill(u32, SK_U(22), SK_U(5), SK_HDR - SK_U(44));
+        text(F_SEMI, H >= 1000 ? 15 : 12, u32 + SK_U(20), SK_HDR / 2.f - SK_U(20), rgba(170, 170, 170, 255), "MONOLITH  //  FINDER");
+        text(F_BOLD, H >= 1000 ? 30 : 21, u32 + SK_U(20), SK_HDR / 2.f - SK_U(2), TEXT, "TRACKS");
+        /* the settings gear, left of the search pill */
+        float gs = SK_HDR - SK_U(36), gx1 = W * 0.27f - SK_U(18), gx0 = gx1 - gs, gy0 = SK_U(18), gcx = (gx0 + gx1) / 2, gcy = gy0 + gs / 2;
+        g_sk_gear_x0 = (int)gx0; g_sk_gear_x1 = (int)gx1;
+        cola(BLACK_, 150); fill((int)gx0, (int)gy0, (int)gs, (int)gs); col(PINK); frame((int)gx0, (int)gy0, (int)gs, (int)gs);
+        float ro = gs * 0.34f, ri = gs * 0.16f;
+        col(WHITE_);
+        for (int k = 0; k < 8; k++) {                  /* eight teeth round a ring */
+            float a = k * 0.785398f, tx = gcx + cosf(a) * ro, ty = gcy + sinf(a) * ro, t = gs * 0.075f;
+            disc(tx, ty, t);
+        }
+        disc(gcx, gcy, ro * 0.92f); cola(BLACK_, 255); disc(gcx, gcy, ri);
+    } else {
+        g_sk_gear_x0 = g_sk_gear_x1 = -1;
+        col(BG); fill(0, 0, W, H);
+        /* a wash of the highlighted track's colour behind the top, as launchers do */
+        acc = g_sk.n ? sk_hue(g_sk.e[g_sk.sel].name) : DECKC[0];
+        grad(0, 0, W, SK_U(420), mixc(BG, acc, 0.38f), BG);
+    }
 
     /* top bar: name, search pill, status */
+    if (!mono) {
     col(TEXT); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(17)); { Col h = BG; col(h); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(5)); }
     col(acc); disc(u32 + SK_U(14), SK_HDR / 2.f, SK_U(3));
     text(F_BOLD, SK_U(30) >= 26 ? 24 : 17, u32 + SK_U(40), SK_HDR / 2.f - SK_U(16), TEXT, "decks4all");
     text(F_BOLD, H >= 1000 ? 15 : 13, u32 + SK_U(40), SK_HDR / 2.f + SK_U(8), acc.r + acc.g + acc.b > 60 ? mixc(acc, WHITE_, 0.35f) : TEXT, "VERSI\xC3\x93N MONTON");
+    }
     float px0 = W * 0.27f, px1 = fminf(W * 0.73f, (float)(W - u32 - SK_ACCT_W - u14)), py0 = SK_U(16), py1 = SK_HDR - SK_U(16);
     if (g_sk.kb) sk_pill(px0 - 4, py0 - 4, px1 + 4, py1 + 4, acc);   /* SK_OSK_V4: lit while typing */
     sk_pill(px0, py0, px1, py1, g_sk.typed || g_sk.kb ? card2 : card);
@@ -3774,6 +3818,8 @@ static void draw_double_deck(void) {
     if (g_hints_on) draw_pane_hints(yo + 34 + HDR_H + 4 + mix + 2, 0);
 }
 
+#include "monolith_ui.inc"
+
 void ui_draw(SDL_Renderer *r) {
     if (R != r) { R = r; }
     if (draw_splash()) return;
@@ -3788,6 +3834,8 @@ void ui_draw(SDL_Renderer *r) {
     int player = layout_single_deck() || g_set.dual==1;
     int height = player ? SCREEN_H - 5*player_unit() - 64 - guide_height() - (g_set.dual ? mix : 0) :
         (SCREEN_H - (HDR_H + 2) - 36 - 2 - 28 - 4 - 34 - (HDR_H + 4) - mix - (g_hints_on ? 46 : 0)) / 2;
+    int mono_main = g_mono.on && !screen_index && g_set.dual != 2 && !g_ui.settings && !g_ed.open && !g_ui.sets_open && !g_ui.browser;   /* MONOLITH_V1 */
+    if (mono_main) height = mono_strip_h();
     if (height != g_wave_h || (!layout_single_deck() && !g_wr[1].px)) {
         g_wave_h = height; textures_reset();
     }
@@ -3806,10 +3854,11 @@ void ui_draw(SDL_Renderer *r) {
     else if (!screen_index && g_set.dual!=2 && g_ed.open) { draw_editor(); }
     else if (!screen_index && g_set.dual!=2 && g_ui.sets_open) draw_sets();   /* SETS_V1 */
     else if (!screen_index && g_set.dual!=2 && g_ui.browser) { if (g_sk.open) draw_soulseek(); else draw_browser(); }
+    else if (mono_main) draw_monolith();                /* MONOLITH_V1 */
     else if (player) draw_player();
     else draw_double_deck();
     text_flush();                                   /* everything above lies over text */
-    if (g_ui.sel_mode && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* SELMODE_V1 indicator */
+    if (g_ui.sel_mode && !mono_main && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* SELMODE_V1 indicator */
         Col mc = mode_col(g_ui.sel_mode);
         col(mc);
         for (int k = 0; k < 4; k++) frame(k, k, SCREEN_W - 2 * k, SCREEN_H - 2 * k);   /* a coloured edge round the screen */

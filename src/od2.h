@@ -1007,7 +1007,7 @@ extern SkState g_sk;
 extern const char *const SK_KEYS[SK_KROWS - 1][SK_KCOLS];
 extern const char *const SK_KEYS_UP[SK_KROWS - 1][SK_KCOLS];   /* SK_LOGIN_V1 shifted, account screen */
 extern int g_sk_shift;
-extern int g_sets_chip_x0, g_sets_chip_x1, g_chip_x0[3], g_chip_x1[3];   /* SETS_V2: where the launcher drew the SETS chip */
+extern int g_sets_chip_x0, g_sets_chip_x1, g_chip_x0[3], g_chip_x1[3], g_sk_gear_x0, g_sk_gear_x1;   /* SETS_V2: where the launcher drew the SETS chip */
 extern const char *const SET_KEYS[SK_KROWS - 1][SK_KCOLS];   /* SETS_V2 rename keyboard */
 int sk_xbox(void);                       /* 1: the pad prints Xbox labels (A bottom, Y top) */
 /* tempo analysis range (analysis.c): 0 = AUTO, else the lowest BPM of a one-octave range
@@ -1034,5 +1034,50 @@ extern const char *BACKDROP_NAMES[NBACKDROPS];
 /* misc */
 double now_seconds(void);
 void   od2_log(const char *fmt, ...);
+
+/* ---- MONOLITH visual engine (monolith.c, MONOLITH_V1) ------------------- */
+typedef struct {                  /* what the visual is doing now, 0..1, for the HUD */
+    float warp, sat, pixel, blur, poster, trails, stutter, mosh, split, tear, kick, xf;
+    int img, nimg, lead;
+} MonoMods;
+enum { MO_WARP, MO_SAT, MO_PIXEL, MO_BLUR, MO_TRAILS, MO_STUTTER, MO_MOSH, MO_SPLIT, MO_MIX, MO_N };
+typedef struct {
+    int on;                       /* 1: the main screen is the visual (default), 0: classic deck view */
+    MonoMods mods;
+    /* TOUCH_V1: faders touched on screen */
+    float  ovr[MO_N];             /* value set by the finger, 0..1 */
+    int    held[MO_N], lock[MO_N];
+    double rel_at[MO_N];          /* when the finger let go (0: not overriding) */
+    int    drag;                  /* fader being dragged, -1 none */
+} MonoState;
+int  mono_overridden(int i);
+int  mono_touch(int x, int y, int what);   /* what: 0 down, 1 move, 2 up; returns 1 if MONOLITH used it */
+extern MonoState g_mono;
+void mono_init(const char *data_dir);
+void mono_update(float dt, double now);
+void mono_draw(SDL_Renderer *r, int x, int y, int w, int h);
+void mono_forget(SDL_Renderer *r);
+void mono_tick(double now);
+void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (visual only) */
+int  mono_clean_open(void);
+void mono_screens_swap(void);             /* SWAP_V1 */
+void mono_pick(int i);                    /* PICK_V1 */
+int  mono_auto(void);
+void mono_auto_toggle(void);
+int  mono_current(void);
+int  mono_paste(char *msg, size_t n);      /* PASTE_V1 */
+void mono_help_toggle(void);
+void mono_look_reset(void);               /* LOOKS_V1 */
+int  mono_look_saved(int img);              /* HELP_V1 */
+#define MONO_NLAYER 6                     /* LAYERS_V1 */
+const char *mono_layer_name(int i);
+int   mono_layer_on(int i);
+float mono_layer_wet(int i);
+int   mono_layer_sel(void);
+void  mono_layer_tap(int i);
+void  mono_layer_set_wet(float v);
+void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
+const char *mono_image_dir(void);
+int  mono_image_count(void);
 
 #endif

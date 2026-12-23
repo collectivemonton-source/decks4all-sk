@@ -73,6 +73,7 @@ static float envf(const char *k, float d) { const char *v = getenv(k); return v 
 static const char *envs(const char *k, const char *d) { const char *v = getenv(k); return v && *v ? v : d; }
 
 static char g_music[1024], g_data[1024], g_cache[1024];
+static Uint32 g_quit_hold;   /* MONOLITH: when SELECT+START went down, 0 none */
 static int  g_pending_cue[2];
 static int  g_quit;                 /* SK_ESC_FIX_V3 */
 static double g_esc_t = -10;
@@ -287,6 +288,14 @@ static void remote_set(void) {
         } else if (!strcmp(a, "active")) { if (i < 0) i = sets_create(b); if (i >= 0) { sets_set_active(i); ui_toast("SET ACTIVE: %s", sets_name(i)); } }
         else if (!strcmp(a, "new")) { if (i < 0 && sets_create(b) >= 0) ui_toast("NEW SET: %s", b); }
         else if (!strcmp(a, "rename") && c && i >= 0) sets_rename(i, c);
+        else if (!strcmp(a, "automix")) {                     /* REMOTE_AUTOMIX_V1: automix<TAB>on|off */
+            int want = !strcmp(b, "on") || !strcmp(b, "1");
+            if ((g_set.automix != 0) != want) automix_toggle();
+        }
+        else if (!strcmp(a, "play") && (b[0] == 'A' || b[0] == 'B')) {   /* REMOTE_AUTOMIX_V1: play<TAB>A|B */
+            Deck *dk = &g_eng.deck[b[0] - 'A'];
+            if (dk->track && !dk->playing) deck_play(dk);
+        }
         else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
     }
     fclose(fp); remove(f);
@@ -691,6 +700,7 @@ static void sk_click(int x, int y) {
         return;
     }
     if (y < SK_HDR && x >= SCREEN_W - SK_U(32) - SK_ACCT_W) { sk_login_open(); return; }
+    if (y < SK_HDR && x >= g_sk_gear_x0 && x < g_sk_gear_x1) { g_ui.settings = 1; return; }   /* MONO_FINDER_V1 gear */
     if (y < SK_HDR) { if (x > SCREEN_W * 0.27f && x < SCREEN_W - SK_U(32) - SK_ACCT_W) sk_kb_open(); else if (g_sk.typed) sk_send_query(); return; }
     if (y >= SK_CHIPY && y < SK_CHIPY + SK_CHIPH) {
         for (int c = 0; c < 3; c++) if (x >= g_chip_x0[c] && x < g_chip_x1[c]) { sk_filter(c); return; }
@@ -1290,7 +1300,9 @@ static void press(int b) {
      * releasing START cannot accidentally dispatch its plain BROWSE action. */
     if (b != B_START && b != B_SELECT && g_held[B_START] && g_start_armed) g_start_used = 1;
     if (b == B_SELECT && g_held[B_START] && g_start_armed && !g_ui.settings && !g_ed.open && !g_ui.browser) {
-        g_start_used = 1; automix_toggle(); return;   /* START + SELECT: AUTOMIX on / off */
+        g_start_used = 1; automix_toggle();   /* START + SELECT: AUTOMIX on / off */
+        g_ui.sel_used = 1; g_ui.sel_down_at = SDL_GetTicks();   /* MONOLITH: this SELECT is not a tap / long hold */
+        return;
     }
     if (b != B_SELECT && g_held[B_SELECT]) g_ui.sel_used = 1;   /* SELMODE_V1: SELECT was a modifier, not a tap */
     if (b == B_SELECT) {
@@ -1302,9 +1314,9 @@ static void press(int b) {
         }
         return;
     }
-    if (g_held[B_SELECT] && b == B_START) {          /* QUITASK_V1: ask first, A quits, B stays */
-        g_ui.quit_ask = SDL_GetTicks(); if (!g_ui.quit_ask) g_ui.quit_ask = 1;
-        od2_log("quit: asked (SELECT+START)");
+    if (g_held[B_SELECT] && b == B_START) {          /* QUITASK_V1 + MONOLITH: hold 2 s, then the card asks */
+        g_quit_hold = SDL_GetTicks(); if (!g_quit_hold) g_quit_hold = 1;
+        ui_toast("HOLD SELECT+START 2 s TO QUIT");
         return;
     }
     if (g_ui.settings) { settings_press(b); return; }
@@ -1373,13 +1385,16 @@ static void release(int b) {
     }
     if (b == B_SELECT && !g_ui.sel_used && g_ui.browser && g_sk.open && !g_sk.kb && !g_sk.login && !g_ui.settings && !g_ed.open
         && SDL_GetTicks() - g_ui.sel_down_at < 500) sk_login_open();   /* SK_LOGIN_V1: a SELECT tap in the launcher */
-    if (b == B_SELECT && !g_ui.sel_used && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+    if (b == B_SELECT && !g_ui.sel_used && !g_held[B_START] && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
         /* SELMODE_V1: SELECT alone, with no other button or stick: a tap steps the
          * mode, half a second or more goes back to NORMAL */
         if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
             g_ui.sel_mode = (g_ui.sel_mode + 1) % 4;
             ui_toast("MODE: %s%s", mapping_mode_name(g_ui.sel_mode), g_ui.sel_mode ? "   (hold SELECT: back to NORMAL)" : "");
-        } else if (g_ui.sel_mode) { g_ui.sel_mode = 0; ui_toast("MODE: NORMAL"); }
+        } else {   /* MONOLITH_V1: a long SELECT always switches the view (and goes back to NORMAL) */
+            g_ui.sel_mode = 0; g_mono.on = !g_mono.on;
+            ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW   (hold SELECT: back to MONOLITH)");
+        }
     }
     mapping_pad_release(b);
 }
@@ -1398,6 +1413,14 @@ static float reach_scale(int a, float v) {
 /* continuous controls, every frame */
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
+    if (g_quit_hold) {                                 /* MONOLITH: quitting needs SELECT+START held 2 s */
+        if (!g_held[B_SELECT] || !g_held[B_START]) g_quit_hold = 0;
+        else if (now - g_quit_hold >= 2000) {
+            g_quit_hold = 0;
+            g_ui.quit_ask = now ? now : 1;
+            od2_log("quit: asked (SELECT+START held 2 s)");
+        }
+    }
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
     if (g_held[B_SELECT]) {                            /* SELMODE_V1 */
         for (int a = 0; a < 4; a++) if (fabsf(st[a]) > 0.3f) g_ui.sel_used = 1;   /* SELECT + stick: tempo / volume */
@@ -1613,6 +1636,7 @@ static void setup_paths(const char *arg_music) {
         if (!g_music[0]) plat_music_dir(g_music, sizeof g_music);
     }
     snprintf(g_cache, sizeof g_cache, "%s/cache", g_data);
+    if (getenv("OD2_CACHE") && *getenv("OD2_CACHE")) snprintf(g_cache, sizeof g_cache, "%s", getenv("OD2_CACHE"));   /* SHARED_CACHE_V1: one analysis cache for every MONOLITH version */
     plat_mkdir(g_data); plat_mkdir(g_cache);
 }
 
@@ -1857,6 +1881,13 @@ static void run_cmd(const char *c) {
                                   g_eng.deck[1].playing, g_eng.deck[1].keylock, g_eng.deck[1].sync, g_eng.xfade, g_ui.zoom, g_eng.quantize, g_ui.browser, g_eng.pfl[0]);
     else if (IS("range")) { g_set.range_pct = (int)v; for (int k = 0; k < 2; k++) g_eng.deck[k].range = v / 100.0; }
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
+    else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
+    else if (IS("mpick")) mono_pick((int)v);
+    else if (IS("mhelp")) mono_help_toggle();
+    else if (IS("mpaste")) { char pm[160]; mono_paste(pm, sizeof pm); od2_log("mpaste: %s", pm); fprintf(stderr, "mpaste: %s\n", pm); fflush(stderr); }
+    else if (IS("mlayer")) mono_layer_tap((int)v);                        /* LAYERS_V1 test */
+    else if (IS("mwet")) mono_layer_set_wet((float)v);                              /* PICK_V1 test */
+    else if (IS("mtouch")) { int i = (int)v; if (i >= 0 && i < MO_N) { g_mono.ovr[i] = (float)(v - i) * 10; g_mono.held[i] = 1; g_mono.drag = i; } }   /* TOUCH_V1 test: i + value/10 */
     else if (IS("look")) { g_set.skin = (int)v; ui_apply_look(); }
     else if (IS("pal")) { g_set.palette = (int)v; ui_apply_look(); }
     else if (IS("wave")) { g_set.wave = (int)v; ui_apply_look(); }
@@ -1961,7 +1992,7 @@ static int run_test(void) {
     { int w = 720, h = 720; env_res(&w, &h); screen_pick(w, h); }
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), 512, 1);
-    load_settings();
+    load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
     if (envi("OD2_TEST_DESKTOP", 0)) {
         int w = 1280, h = 800;
         env_res(&w, &h);
@@ -2100,6 +2131,67 @@ static int run_test(void) {
 static SDL_Window *secondary;
 static SDL_Renderer *second_renderer;
 
+/* CLEAN_V1: the clean output -- only the MONOLITH visual, no HUD, faders or
+ * waveforms. On a second monitor it fills it (borderless); with one monitor
+ * it is a 1280x720 window that OBS can capture. */
+static SDL_Window *g_clean_win, *g_main_win;
+static SDL_Renderer *g_clean_r;
+static int g_clean_swap;      /* SWAP_V1: 1 = clean output on monitor 1, controls on monitor 2 (data/monolith_screens.txt) */
+static void mono_screens_load(void) {
+    char p[1100]; snprintf(p, sizeof p, "%s/monolith_screens.txt", g_data);
+    FILE *f = fopen(p, "r"); if (f) { g_clean_swap = fgetc(f) == '1'; fclose(f); }
+}
+static void mono_screens_save(void) {
+    char p[1100]; snprintf(p, sizeof p, "%s/monolith_screens.txt", g_data);
+    FILE *f = fopen(p, "w"); if (f) { fputs(g_clean_swap ? "1\n" : "0\n", f); fclose(f); }
+}
+/* put a window on a display, filling it */
+static void place_on_display(SDL_Window *w, int disp, int fullscreen) {
+    SDL_Rect b; if (!w || SDL_GetDisplayBounds(disp, &b) != 0) return;
+    Uint32 fl = SDL_GetWindowFlags(w);
+    if (fl & SDL_WINDOW_FULLSCREEN) SDL_SetWindowFullscreen(w, 0);
+    SDL_SetWindowPosition(w, b.x, b.y); SDL_SetWindowSize(w, b.w, b.h);
+    if (fullscreen) SDL_SetWindowFullscreen(w, SDL_WINDOW_FULLSCREEN_DESKTOP);
+}
+static void mono_screens_apply(void) {
+    if (!g_clean_win || SDL_GetNumVideoDisplays() < 2) return;
+    int cd = g_clean_swap ? 0 : 1;
+    place_on_display(g_clean_win, cd, 0);
+    if (g_main_win && g_desktop) place_on_display(g_main_win, 1 - cd, (SDL_GetWindowFlags(g_main_win) & SDL_WINDOW_FULLSCREEN) != 0);
+}
+void mono_screens_swap(void) {
+    g_clean_swap = !g_clean_swap; mono_screens_save(); mono_screens_apply();
+    ui_toast(g_clean_swap ? "SWAP: CLEAN ON MONITOR 1, CONTROLS ON MONITOR 2" : "SWAP: CONTROLS ON MONITOR 1, CLEAN ON MONITOR 2");
+}
+int mono_clean_open(void) { return g_clean_win != NULL; }
+void mono_clean_toggle(void) {
+    if (g_clean_win) {
+        if (g_clean_r) { mono_forget(g_clean_r); SDL_DestroyRenderer(g_clean_r); }
+        SDL_DestroyWindow(g_clean_win); g_clean_win = NULL; g_clean_r = NULL;
+        ui_toast("CLEAN OUTPUT OFF"); return;
+    }
+    int n = SDL_GetNumVideoDisplays();
+    SDL_Rect b = { 0, 0, 1280, 720 };
+    Uint32 fl = SDL_WINDOW_SHOWN;
+    if (n > 1 && SDL_GetDisplayBounds(g_clean_swap ? 0 : 1, &b) == 0) fl |= SDL_WINDOW_BORDERLESS;
+    else { b.x = SDL_WINDOWPOS_CENTERED; b.y = SDL_WINDOWPOS_CENTERED; b.w = 1280; b.h = 720; fl |= SDL_WINDOW_RESIZABLE; }
+    g_clean_win = SDL_CreateWindow("MONOLITH CLEAN", b.x, b.y, b.w, b.h, fl);
+    if (!g_clean_win) { ui_toast("CLEAN OUTPUT: %s", SDL_GetError()); return; }
+    g_clean_r = SDL_CreateRenderer(g_clean_win, -1, SDL_RENDERER_ACCELERATED);
+    if (!g_clean_r) g_clean_r = SDL_CreateRenderer(g_clean_win, -1, SDL_RENDERER_SOFTWARE);
+    od2_log("clean output: %s, %dx%d", n > 1 ? (g_clean_swap ? "monitor 1 (swapped)" : "monitor 2") : "window", b.w, b.h);
+    if (n > 1 && g_clean_swap) mono_screens_apply();
+    ui_toast(n > 1 ? "CLEAN OUTPUT ON A 2ND MONITOR   (F10 / TAP SWAP: swap screens)" : "CLEAN OUTPUT WINDOW (capture it in OBS)");
+}
+static void mono_clean_draw(void) {
+    if (!g_clean_r) return;
+    mono_tick(now_seconds());
+    int w, h; SDL_GetRendererOutputSize(g_clean_r, &w, &h);
+    SDL_SetRenderDrawColor(g_clean_r, 0, 0, 0, 255); SDL_RenderClear(g_clean_r);
+    mono_draw(g_clean_r, 0, 0, w, h);
+    SDL_RenderPresent(g_clean_r);
+}
+
 static void close_second(void) {
     if (second_renderer) {
         SDL_DestroyRenderer(second_renderer);
@@ -2185,7 +2277,7 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     g_set.single=1;
 #endif
-    load_settings();
+    load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
     mapping_load(g_data);
     sets_init(g_data);                              /* SETS_V1 */
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
@@ -2240,6 +2332,11 @@ int main(int argc, char **argv) {
     g_ui.show_pad_debug = envi("OD2_PAD_DEBUG", 0);
     g_ui.kb_hints = g_desktop && !g_gc && !g_joy;  /* a computer with no gamepad: key names */
     if (!audio_ok) ui_toast("NO AUDIO DEVICE -- check log.txt");
+    g_main_win = win; mono_screens_load();   /* SWAP_V1 */
+    {   /* CLEAN_V1: OD2_MONO_CLEAN=1 always, =auto only with a second monitor */
+        const char *c = getenv("OD2_MONO_CLEAN");
+        if (c && (!strcmp(c, "1") || (!strcmp(c, "auto") && SDL_GetNumVideoDisplays() > 1))) mono_clean_toggle();
+    }
     g_ui.browser = 1;
     if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;   /* start on the first thing in the folder */
 
@@ -2261,6 +2358,8 @@ int main(int argc, char **argv) {
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {
                     if (secondary && e.window.windowID==SDL_GetWindowID(secondary)) {
                         g_set.dual=0; close_second(); settings_save();
+                    } else if (g_clean_win && e.window.windowID==SDL_GetWindowID(g_clean_win)) {
+                        mono_clean_toggle();                /* CLEAN_V1 */
                     } else if (e.window.windowID==SDL_GetWindowID(win)) QUIT("window closed");
                 }
                 break;
@@ -2359,6 +2458,7 @@ int main(int argc, char **argv) {
                 }
                 break;
                         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
+                if (g_clean_win && e.button.windowID == SDL_GetWindowID(g_clean_win)) break;   /* CLEAN_V1: no input there */
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open && e.button.button == SDL_BUTTON_LEFT) {   /* Soulseek panel */
                     if (e.type == SDL_MOUSEBUTTONDOWN) sk_click(e.button.x, e.button.y);
                     break;
@@ -2413,12 +2513,14 @@ int main(int argc, char **argv) {
                             int i=g_ui.scroll+(y-54)/50;
                             if (i>=0 && i<g_lib.n) { g_ui.sel=i; load_to(x>=SCREEN_W*3/4); }
                         }
+                    } else if (!second && g_mono.on && !g_ui.sets_open && mono_touch(x, y, down ? 0 : 2)) {   /* TOUCH_V1 */
                     } else player_click(x,y,down);
                     ui_screen(0);
                     g_last_input = now_seconds();
                 }
                 break;
             case SDL_MOUSEMOTION:
+                if (g_mono.drag >= 0) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 */
                 if (e.motion.windowID == SDL_GetWindowID(win) && g_ui.settings && !g_ui.sub)
                     ui_settings_hover(e.motion.y);
                 break;
@@ -2466,6 +2568,23 @@ int main(int argc, char **argv) {
                 case SDLK_F6:                          /* SETS_V1: the SETS screen */
                     if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) { if (g_ui.sets_open) g_ui.sets_open = 0; else sets_open_screen(); }
                     break;
+                case SDLK_v:                           /* PASTE_V1: Ctrl+V pastes a picture into MONOLITH */
+                    if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_CTRL) && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+                        char m[160]; mono_paste(m, sizeof m); ui_toast("%s", m);
+                    }
+                    break;
+                case SDLK_F1: case SDLK_SLASH:         /* HELP_V1: the controls screen ("?" = shift + /) */
+                    if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_help_toggle();
+                    break;
+                case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
+                    if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }
+                    break;
+                case SDLK_F10:                         /* SWAP_V1: swap the two monitors */
+                    if (e.type == SDL_KEYDOWN) mono_screens_swap();
+                    break;
+                case SDLK_F9:                          /* CLEAN_V1: clean output on / off */
+                    if (e.type == SDL_KEYDOWN) mono_clean_toggle();
+                    break;
                 case SDLK_F5:                          /* AUTOMIX on / off */
                     if (e.type == SDL_KEYDOWN && !g_ui.settings && !g_ed.open) automix_toggle();
                     break;
@@ -2510,6 +2629,7 @@ int main(int argc, char **argv) {
         double drawn = now_seconds();
         work_acc += drawn - now; work_n++;
         SDL_RenderPresent(r);
+        mono_clean_draw();                             /* CLEAN_V1 */
         frames++;
         if (now - fps_t >= 1) { g_ui.fps = frames / (float)(now - fps_t); frames = 0; fps_t = now; }
         if (now >= next_mem) {
