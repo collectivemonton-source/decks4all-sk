@@ -541,6 +541,21 @@ int     hyper_auto_on(void);
 void    groove_step_set(int g, int t, int c, int row, int step, int vel);
 void    groove_clip_clear(int g, int t, int c);
 int     groove_cur_step(void);
+/* SAMPLER_V1 (sampler.c) */
+void  sampler_init(int rate);
+void  sampler_render(float *o, int n);
+void  sampler_play(int k, int part);
+void  sampler_stop(void);
+int   sampler_playing(void);
+int   sampler_deck(void);
+float sampler_vu(void);
+int   sampler_parts(int k, int *by_cues);
+const char *sampler_part_name(int k, int i, char *b, int n);
+float sampler_macro_get(int i);
+void  sampler_macro_set(int i, float v);
+void  sampler_toggle_rev(void);
+void  sampler_cycle_type(void);
+void  sampler_values(float *v);
 void    groove_audition(int g, int t, int r);
 const char *groove_row_name(int g, int t, int r, char *b, int n);
 void    groove_remix_g(int g);                      /* REMIX_V1 */

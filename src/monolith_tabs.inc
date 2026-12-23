@@ -81,7 +81,7 @@ static void dj_slider(int x, int y, int w, int h, const char *label, float v, co
  *  SEARCH
  * ==================================================================== */
 enum { HT_SMODE = 40, HT_SROW, HT_SBTN, HT_SBAR, HT_SKEY, HT_LPAD, HT_FXPAD, HT_HDECK, HT_HGEST, HT_HSIZE, HT_HAUTO,
-       HT_8TRK, HT_8STEP, HT_8ACC, HT_8GRID, HT_8SL, HT_8PAT, HT_8VAR, HT_8MUTE, HT_8CLR, HT_SMAC };
+       HT_8TRK, HT_8STEP, HT_8ACC, HT_8GRID, HT_8SL, HT_8PAT, HT_8VAR, HT_8MUTE, HT_8CLR, HT_SMAC, HT_SPART, HT_SMOD };
 enum { SM_SONGS, SM_FOLDERS, SM_SETS, SM_SETTRACKS };
 enum { SB_L, SB_R, SB_OPEN, SB_ADD, SB_PLAYSET, SB_BACK, SB_KEYS, SB_CLEARQ, SB_SOULSEEK, SB_SETTINGS };
 
@@ -625,35 +625,80 @@ static void draw_808(void) {
 /* ====================================================================
  *  SAMPLER (drawn only for now: the granular engine comes next)
  * ==================================================================== */
-static float g_smac[8] = { 0.62f, 0.38f, 0.40f, 0.50f, 0.35f, 0.55f, 0.25f, 0.45f };
-static void draw_sampler(void) {
-    int k = live_k(); const Deck *d = &g_eng.deck[k];
-    char sub[160]; snprintf(sub, sizeof sub, "DECK %c  -  %.1f BPM  -  PREVIEW: THE SOUND COMES IN THE NEXT VERSION", k ? 'R' : 'L', deck_has_grid(d) ? deck_bpm(d) : 0.0);
-    dj_header("MONOLITH // GRANULAR SAMPLER", "HOOK IN THE SAMPLER", sub);
-    static const char *SEC[7] = { "INTRO", "VERSE", "HOOK", "BREAK", "DROP", "HOOK 2", "OUTRO" };
-    for (int i = 0; i < 7; i++) dj_btn(UX(24 + i * 176), UY(84), UX(170), UY(52), i == 2, DJ_PK, SEC[i], UF(22), -1, 0, 0);
-    static const char *MOD[4][5] = { { "SAMPLER", "START 1.2", "LENGTH 1/2", "PITCH +3", "REVERSE OFF" }, { "GRANULAR", "GRAIN 87 MS", "DENSITY 33", "POSITION 40 %", "SPRAY 18 %" },
-                                     { "FILTER", "CUTOFF 830 HZ", "RESO 35 %", "TYPE HP", "MIX 100 %" }, { "ECHO", "TIME 3/4", "FEEDBACK 55 %", "WIDTH 25 %", "MIX 37 %" } };
-    for (int m = 0; m < 4; m++) {
-        int x = UX(24 + m * 310), y = UY(144);
-        dj_panel(x, y, UX(300), UY(148), 236);
-        text(F_BOLD, UF(22), x + UX(14), y + UY(8), WHITE_, MOD[m][0]);
-        for (int p = 0; p < 4; p++) text(F_SEMI, UF(17), x + UX(14 + (p % 2) * 144), y + UY(48 + (p / 2) * 50), (Col){ 210, 210, 210, 255 }, MOD[m][p + 1]);
+
+/* SAMPLER_V1: layout from ux/v8 (v8_21), the sound from sampler.c */
+static void smod(int x, int y, const char *name, const char *lab[4], const char *val[4], const float fr[4], const int mac[4], int tap[4]) {
+    int w = UX(282), h = UY(150);
+    dj_panel(x, y, w, h, 240); cola(WHITE_, 40); frame(x, y, w, h);
+    text(F_BOLD, UF(24), x + UX(12), y + UY(8), WHITE_, name);
+    for (int p = 0; p < 4; p++) {
+        int px = x + UX(12 + (p % 2) * 136), py = y + UY(44 + (p / 2) * 56), pw = UX(124);
+        text(F_SEMI, UF(15), px, py, (Col){ 200, 200, 200, 255 }, lab[p]);
+        text(F_BOLD, UF(21), px, py + UY(18), WHITE_, val[p]);
+        if (fr[p] >= 0) { cola(WHITE_, 40); fill(px, py + UY(46), pw - UX(36), UY(4)); col(DJ_PK); fill(px, py + UY(46), (int)((pw - UX(36)) * fminf(1, fmaxf(0, fr[p]))), UY(4)); }
+        if (mac[p]) { char nb[4]; snprintf(nb, sizeof nb, "%d", mac[p]); col(DJ_PK); fill(px + pw - UX(30), py + UY(2), UX(26), UY(28)); text_c(F_BOLD, UF(20), px + pw - UX(17), py + UY(4), BLACK_, nb); }
+        if (tap[p] >= 0) { cola(WHITE_, 60); frame(px - UX(4), py - UY(2), pw, UY(52)); dj_hit(px - UX(4), py - UY(2), pw, UY(52), HT_SMOD, tap[p], 0, 0); }
     }
+}
+static void draw_sampler(void) {
+    int k = live_k(), pl = sampler_playing(), pk = sampler_deck();
+    const Deck *d = &g_eng.deck[k];
+    int cues; int np = sampler_parts(k, &cues);
+    char sub[160], title[64], nm[24];
+    snprintf(sub, sizeof sub, "DECK %c  -  %.1f BPM  -  %s", k ? 'R' : 'L', deck_has_grid(d) ? deck_bpm(d) : 0.0, cues ? "PARTS FROM YOUR HOT CUES" : "PARTS BY POSITION (SET 2+ HOT CUES TO MARK THEM)");
+    if (pl >= 0) snprintf(title, sizeof title, "%s IN THE SAMPLER", sampler_part_name(pk, pl, nm, sizeof nm)); else snprintf(title, sizeof title, "TAP A PART TO PLAY IT");
+    dj_header("MONOLITH // GRANULAR SAMPLER", title, sub);
+    /* deck L / R + parts */
+    int y0 = UY(114), h0 = UY(52);
+    dj_btn(UX(24), y0, UX(56), h0, k == 0, DJ_L, "L", UF(26), HT_HDECK, 0, 0);
+    dj_btn(UX(84), y0, UX(56), h0, k == 1, DJ_R, "R", UF(26), HT_HDECK, 1, 0);
+    int cx = UX(148), cw = (UX(1256) - cx) / np;
+    for (int i = 0; i < np; i++) {
+        int on = pl == i && pk == k;
+        dj_btn(cx + i * cw, y0, cw - UX(6), h0, on, DJ_PK, sampler_part_name(k, i, nm, sizeof nm), UF(22), HT_SPART, i, 0);
+    }
+    /* modules */
+    float v[16]; sampler_values(v);
+    char b[16][24];
+    snprintf(b[0], 24, "%s", pl >= 0 ? sampler_part_name(pk, pl, nm, sizeof nm) : "-");
+    { float L = v[1]; if (L < 1) snprintf(b[1], 24, "1/%d BEAT", (int)lroundf(1 / L)); else snprintf(b[1], 24, "%d BEAT%s", (int)L, L > 1 ? "S" : ""); }
+    snprintf(b[2], 24, "%+d", (int)v[2]); snprintf(b[3], 24, "%s", v[3] > 0.5f ? "ON" : "OFF");
+    snprintf(b[4], 24, "%d MS", (int)v[4]); snprintf(b[5], 24, "%d / S", (int)v[5]); snprintf(b[6], 24, "%d %%", (int)lroundf(v[6] * 100)); snprintf(b[7], 24, "%d %%", (int)lroundf(v[0] * 100));
+    if (v[8] >= 1000) snprintf(b[8], 24, "%.1f KHZ", v[8] / 1000); else snprintf(b[8], 24, "%d HZ", (int)v[8]);
+    snprintf(b[9], 24, "%d %%", (int)lroundf(v[9] * 100)); snprintf(b[10], 24, "%s", (int)v[10] == 0 ? "LP" : (int)v[10] == 1 ? "HP" : "BP"); snprintf(b[11], 24, "%d %%", (int)lroundf(v[11] * 100));
+    { static const char *ET[6] = { "1/8", "1/4", "3/8", "1/2", "3/4", "1" }; static const float EV[6] = { 0.125f, 0.25f, 0.375f, 0.5f, 0.75f, 1 };
+      int e = 0; for (int i = 0; i < 6; i++) if (fabsf(EV[i] - v[12]) < 0.01f) e = i; snprintf(b[12], 24, "%s BEAT", ET[e]); }
+    snprintf(b[13], 24, "%d %%", (int)lroundf(v[13] * 100)); snprintf(b[14], 24, "%d %%", (int)lroundf(v[14] * 100)); snprintf(b[15], 24, "%d %%", (int)lroundf(v[15] * 100));
+    { const char *l[4] = { "PART", "LENGTH", "PITCH", "REVERSE" }, *vv[4] = { b[0], b[1], b[2], b[3] };
+      float fr[4] = { -1, log2f(v[1] / 0.25f) / 5, (v[2] + 12) / 24, -1 }; int m[4] = { 0, 8, 4, 0 }, t[4] = { -1, -1, -1, 0 };
+      smod(UX(24), UY(176), "SAMPLER", l, vv, fr, m, t); }
+    { const char *l[4] = { "GRAIN", "DENSITY", "SPRAY", "POSITION" }, *vv[4] = { b[4], b[5], b[6], b[7] };
+      float fr[4] = { (v[4] - 40) / 260, (v[5] - 4) / 36, v[6] / 0.8f, v[0] }; int m[4] = { 1, 1, 3, 3 }, t[4] = { -1, -1, -1, -1 };
+      smod(UX(318), UY(176), "GRANULAR", l, vv, fr, m, t); }
+    { const char *l[4] = { "CUTOFF", "RESO", "TYPE", "MIX" }, *vv[4] = { b[8], b[9], b[10], b[11] };
+      float fr[4] = { logf(v[8] / 200) / logf(80), v[9] / 0.9f, -1, v[11] }; int m[4] = { 2, 5, 0, 5 }, t[4] = { -1, -1, 1, -1 };
+      smod(UX(612), UY(176), "FILTER", l, vv, fr, m, t); }
+    { const char *l[4] = { "TIME", "FEEDBACK", "WIDTH", "MIX" }, *vv[4] = { b[12], b[13], b[14], b[15] };
+      float fr[4] = { v[12], (v[13] - 0.2f) / 0.65f, v[14], v[15] / 0.7f }; int m[4] = { 7, 6, 7, 6 }, t[4] = { -1, -1, -1, -1 };
+      smod(UX(906), UY(176), "ECHO", l, vv, fr, m, t); }
+    { int x = UX(1194), y = UY(176); dj_btn(x, y, UX(62), UY(150), pl >= 0, WHITE_, pl >= 0 ? "STOP" : "-", UF(18), pl >= 0 ? HT_SPART : -1, -1, 0); }
+    /* 8 macros */
     static const char *MAC[8] = { "1 THICK", "2 BRIGHT", "3 CLOUD", "4 PITCH", "5 FILTER", "6 ECHO", "7 AIR", "8 DECAY" };
     for (int i = 0; i < 8; i++) {
-        int x = UX(24 + i * 154), y = UY(300), w = UX(146), h = UY(330);
+        int x = UX(24) + (int)(i * UX(154.6f)), y = UY(334), w = UX(149), h = UY(234);
+        float m = sampler_macro_get(i);
         dj_panel(x, y, w, h, 236);
         text(F_BOLD, UF(20), x + UX(10), y + UY(8), WHITE_, MAC[i]);
-        char nb[8]; snprintf(nb, sizeof nb, "%d", (int)lroundf(g_smac[i] * 100)); text_r(F_BOLD, UF(20), x + w - UX(10), y + UY(8), DJ_PK, nb);
-        int ry = y + UY(50), rh = UY(240), rx = x + w / 2 - UX(3);
+        char nb[8]; snprintf(nb, sizeof nb, "%d", (int)lroundf(m * 100)); text_r(F_BOLD, UF(20), x + w - UX(10), y + UY(8), DJ_PK, nb);
+        int ry = y + UY(50), rh = UY(140), rx = x + w / 2 - UX(3);
         cola(WHITE_, 60); fill(rx, ry, UX(6), rh);
-        int ky = ry + (int)((1 - g_smac[i]) * (rh - UY(24)));
-        col(DJ_PK); fill(rx, ky, UX(6), ry + rh - ky); fill(x + UX(22), ky, w - UX(44), UY(24));
+        int ky = ry + (int)((1 - m) * (rh - UY(20)));
+        col(DJ_PK); fill(rx, ky, UX(6), ry + rh - ky); fill(x + UX(22), ky, w - UX(44), UY(20));
+        text_c(F_BOLD, UF(18), x + w / 2.f, y + h - UY(32), WHITE_, "MOVES 2");
         dj_hit(x, y, w, h, HT_SMAC, i, 0, 0);
-        if (g_djdrag.kind == HT_SMAC && g_djdrag.a == i) { g_djdrag.y = ry + UY(12); g_djdrag.h = rh - UY(24); }
+        if (g_djdrag.kind == HT_SMAC && g_djdrag.a == i) { g_djdrag.y = ry + UY(10); g_djdrag.h = rh - UY(20); }
     }
-    dj_strips();
+    dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72));
 }
 
 /* ---- touch for the tabs: called by mono_dj_touch -------------------------- */
@@ -815,8 +860,10 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
         else g_8clear_at = SDL_GetTicks();
         return 1;
     case HT_8SL: g_djdrag.kind = HT_8SL; g_djdrag.a = h->a; g_djdrag.x = h->x + UX(16); g_djdrag.w = h->w - UX(32); t8_sl_set(h->a, (float)(x - g_djdrag.x) / g_djdrag.w); return 1;
-    case HT_SMAC: g_djdrag.kind = HT_SMAC; g_djdrag.a = h->a; g_djdrag.y = h->y + UY(62); g_djdrag.h = UY(216);
-        g_smac[h->a] = fminf(1, fmaxf(0, 1.f - (float)(y - g_djdrag.y) / g_djdrag.h)); return 1;
+    case HT_SPART: if (h->a < 0 || (sampler_playing() == h->a && sampler_deck() == live_k())) sampler_stop(); else sampler_play(live_k(), h->a); return 1;
+    case HT_SMOD: if (h->a == 0) sampler_toggle_rev(); else sampler_cycle_type(); return 1;
+    case HT_SMAC: g_djdrag.kind = HT_SMAC; g_djdrag.a = h->a; g_djdrag.y = h->y + UY(60); g_djdrag.h = UY(120);
+        sampler_macro_set(h->a, 1.f - (float)(y - g_djdrag.y) / g_djdrag.h); return 1;
     }
     return 0;
 }
@@ -829,7 +876,7 @@ static int tabs_touch_move(int x, int y) {
         return 1; }
     case HT_8SL: t8_sl_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
     case HT_ISL: inst_sl_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
-    case HT_SMAC: g_smac[g_djdrag.a] = fminf(1, fmaxf(0, 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1))); return 1;
+    case HT_SMAC: sampler_macro_set(g_djdrag.a, 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1)); return 1;
     case HT_FXPAD: return 1;
     }
     return 0;

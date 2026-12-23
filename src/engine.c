@@ -963,6 +963,7 @@ void engine_render(float *out, int frames) {
             for (int i = 0; i < n; i++) { float g = x0 + xs * (i + 1); o[2 * i] += gb[2 * i] * g; o[2 * i + 1] += gb[2 * i + 1] * g; }
         }
         groove_group_render(2, o, n);                  /* GROOVE_V2: the 808 channel (not on the crossfader) */
+        sampler_render(o, n);                          /* SAMPLER_V1: on the master too */
         pa = na; pb = nb;
         /* grid editor preview + metronome */
         Track *et = g_eng.ed_track;
@@ -1297,7 +1298,7 @@ int engine_open(int want_rate, int block, int offline) {
     for (int k = 0; k < 2; k++) g_eng.deck[k].g_lin = 1.f;
     g_eng.cue_mix = 0.f; g_eng.cue_level = 0.8f; g_eng.out_channels = 2; g_eng.hp_mix = 1.f; g_eng.hp_auto = 1;
     g_eng.offline = offline;
-    if (offline) { g_eng.rate = want_rate; g_eng.block = block; g_eng.float_out = 1; fx_setup(); master_kw_init(); groove_init(g_eng.rate); return 0; }
+    if (offline) { g_eng.rate = want_rate; g_eng.block = block; g_eng.float_out = 1; fx_setup(); master_kw_init(); groove_init(g_eng.rate); sampler_init(g_eng.rate); return 0; }
 
     SDL_AudioSpec want, have;
     SDL_zero(want);
@@ -1313,7 +1314,7 @@ int engine_open(int want_rate, int block, int offline) {
         if (!g_eng.dev) { od2_log("audio: %s", SDL_GetError()); return -1; }
     }
     g_eng.rate = have.freq; g_eng.block = have.samples;
-    groove_init(g_eng.rate);                          /* GROOVE_V1 */
+    groove_init(g_eng.rate); sampler_init(g_eng.rate);   /* GROOVE_V1, SAMPLER_V1 */
     g_eng.float_out = have.format == AUDIO_F32SYS;
     g_eng.out_channels = have.channels;
     fx_setup(); master_kw_init();
