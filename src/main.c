@@ -296,6 +296,13 @@ static void remote_set(void) {
             Deck *dk = &g_eng.deck[b[0] - 'A'];
             if (dk->track && !dk->playing) deck_play(dk);
         }
+        else if (!strcmp(a, "formula")) { if (groove_formula(b)) ui_toast("MONOLITH // %s", b); }   /* GROOVE_V1 */
+        else if (!strcmp(a, "groove")) {
+            if (!strcmp(b, "off")) { groove_stop(); groove_auto(0, 0); }
+            else if (!strcmp(b, "auto")) groove_auto(1, 0);
+            else if (!strcmp(b, "hold")) groove_auto(0, 0);
+        }
+        else if (!strcmp(a, "hyper")) hyper_auto(!strcmp(b, "on") || !strcmp(b, "1"));   /* HYPER_V1 */
         else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
     }
     fclose(fp); remove(f);
@@ -1745,6 +1752,10 @@ static void run_cmd(const char *c) {
         else if (IS("in")) deck_perform(d,ACT_LOOP_IN,1);
         else if (IS("out")) deck_perform(d,ACT_LOOP_OUT,1);
         else if (IS("keylock")) deck_keylock_toggle(d);
+        else if (IS("hroll")) od2_log("hyper: roll 1/%d %s", (int)v, hyper_roll(d->id, (int)v, 2) ? "queued" : "refused");   /* HYPER_V1 */
+        else if (IS("hjump")) od2_log("hyper: loopjump %+g %s", v, hyper_loopjump(d->id, v, 2) ? "queued" : "refused");
+        else if (IS("hhook")) od2_log("hyper: hook %gs %s", v, hyper_hook(d->id, v, 2, 2) ? "queued" : "refused");
+        else if (IS("hfast")) od2_log("hyper: fastjump %s", hyper_fastjump(d->id, (int)(v ? v : 2), 7) ? "queued" : "refused");
         else if (IS("tempo")) deck_tempo_nudge(d, v - d->tempo);
         else if (IS("jog")) d->jog = (float)v;
         else if (IS("filter")) { d->filter = (float)v; d->fx_amt[0] = v > 0 ? (float)v : 0; d->fx_amt[1] = v < 0 ? (float)-v : 0; }
@@ -1837,6 +1848,10 @@ static void run_cmd(const char *c) {
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
     else if (IS("pq")) { g_set.play_quant = (int)v; g_eng.play_quant = (int)v; }
     else if (IS("automix")) g_set.automix = (int)v & 3;
+    else if (IS("formula") && eq) od2_log("groove: formula %s -> %d tracks", eq + 1, groove_formula(eq + 1));   /* GROOVE_V1 */
+    else if (IS("gauto")) groove_auto((int)v, 0);
+    else if (IS("hauto")) hyper_auto((int)v);
+    else if (IS("gstop")) groove_stop();
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
     else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
         automix_state(), g_eng.deck[0].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[0]), g_eng.deck[0].volume, g_eng.deck[0].eq[2], g_eng.deck[0].sync,
@@ -2061,6 +2076,7 @@ static int run_test(void) {
         while (ci < nc && cmds[ci].t <= t) run_cmd(cmds[ci++].c);
         if (!remote_library_client()) editor_poll();
         automix_tick(g_cache);
+        groove_tick();                                  /* GROOVE_V1 */
         mapping_midi_poll();
         static int was_playing[2];
         engine_render(buf, 512);
@@ -2613,6 +2629,7 @@ int main(int argc, char **argv) {
         apply_pending_cues();
         editor_poll();
         automix_tick(g_cache);
+        groove_tick();                                  /* GROOVE_V1 */
         const char *m = deck_message(); if (m) ui_toast("%s", m);
 
         update_second(pw,ph);

@@ -494,6 +494,29 @@ const char *deck_message(void);                     /* last command feedback */
 /* automix.c */
 extern const char *AUTOMIX_NAMES[4];
 void    automix_tick(const char *cache_dir);        /* UI thread, every frame */
+/* groove.c: HYPER_V1 deck event queue + GROOVE_V1 track C (clips, 808) */
+int     hyper_peek(int k, double *at, double *to);   /* audio thread */
+void    hyper_pop(int k);
+int     hyper_fade_frames(void);
+int     hyper_pending(int k);
+void    hyper_clear(int k);
+int     hyper_roll(int k, int div, double beats);
+int     hyper_loopjump(int k, double away, double len);
+int     hyper_hook(int k, double hook_s, double len, int times);
+int     hyper_fastjump(int k, int beats, unsigned seed);
+void    hyper_auto(int on);
+void    groove_init(int rate);
+void    groove_render(float *o, int n, const double *ph, const float *gain);
+int     groove_formula(const char *f);
+const char *groove_formula_text(void);
+void    groove_stop(void);
+void    groove_launch(int t, int c);
+int     groove_playing(int t);
+int     groove_bar(void);
+int     groove_param_set(const char *id, float v);
+const char *groove_voice_name(int t);
+void    groove_auto(int on, unsigned seed);
+void    groove_tick(void);                           /* control thread, every frame */
 int     automix_multiplayer(void);                  /* AUTOMIX is off here */
 const char *automix_state(void);
 /* ---- SETS (sets.c) ------------------------------------------------------ */

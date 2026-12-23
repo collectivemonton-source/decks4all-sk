@@ -718,6 +718,7 @@ static void sync_update(Deck *d, Deck *lead) {
 }
 
 static double quant_start_frames(const Deck *d, const Deck *lead, double ph_d, double ph_l);
+static void hyper_deck_render(Deck *d, float *o, int n);
 
 /* ---- crossfader curves --------------------------------------------------
  * Every curve is smooth (no corners) so a fast cut never clicks:
@@ -924,7 +925,7 @@ void engine_render(float *out, int frames) {
                 } else memset(db, 0, sizeof(float) * 2 * n);
             } else {
                 if (d->playing) d->play_wait = 0;
-                deck_render(d, db, n);
+                hyper_deck_render(d, db, n);               /* HYPER_V1 */
             }
             gain_stage(d, db, n, d->playing || d->cue_preview);
             eq_run(d, db, n, g_eng.rate);                  /* deck -> GAIN -> EQ -> FX -> cue / fader */
@@ -954,6 +955,7 @@ void engine_render(float *out, int frames) {
             }
             if (pk > d->vu) d->vu = pk;
         }
+        { float gg[2] = { na, nb }; groove_render(o, n, phs, gg); }   /* GROOVE_V1: track C */
         pa = na; pb = nb;
         /* grid editor preview + metronome */
         Track *et = g_eng.ed_track;
@@ -1288,7 +1290,7 @@ int engine_open(int want_rate, int block, int offline) {
     for (int k = 0; k < 2; k++) g_eng.deck[k].g_lin = 1.f;
     g_eng.cue_mix = 0.f; g_eng.cue_level = 0.8f; g_eng.out_channels = 2; g_eng.hp_mix = 1.f; g_eng.hp_auto = 1;
     g_eng.offline = offline;
-    if (offline) { g_eng.rate = want_rate; g_eng.block = block; g_eng.float_out = 1; fx_setup(); master_kw_init(); return 0; }
+    if (offline) { g_eng.rate = want_rate; g_eng.block = block; g_eng.float_out = 1; fx_setup(); master_kw_init(); groove_init(g_eng.rate); return 0; }
 
     SDL_AudioSpec want, have;
     SDL_zero(want);
@@ -1304,6 +1306,7 @@ int engine_open(int want_rate, int block, int offline) {
         if (!g_eng.dev) { od2_log("audio: %s", SDL_GetError()); return -1; }
     }
     g_eng.rate = have.freq; g_eng.block = have.samples;
+    groove_init(g_eng.rate);                          /* GROOVE_V1 */
     g_eng.float_out = have.format == AUDIO_F32SYS;
     g_eng.out_channels = have.channels;
     fx_setup(); master_kw_init();
@@ -1329,6 +1332,38 @@ static void jump_to(Deck *d, double pos) {
     d->pos = pos < 0 ? 0 : pos;
     d->ws_active = 0;
     d->declick = 0;
+}
+
+/* HYPER_V1: a deck block with the beat event queue (groove.c). Each event is
+ * "at track frame AT, continue at TO". The HY_FADE frames before the jump
+ * fade out, the deck's declick fades in after it. */
+static void hyper_deck_render(Deck *d, float *o, int n) {
+    int k = d->id, off = 0, guard = 0;
+    double at, to;
+    while (off < n) {
+        int m = n - off;
+        if (!hyper_peek(k, &at, &to)) { deck_render(d, o + 2 * off, m); return; }
+        if (!d->playing || d->loop_on || !d->track) { hyper_clear(k); deck_render(d, o + 2 * off, m); return; }
+        double sp = d->cur_speed > 0.05 ? d->cur_speed : (1 + d->tempo);
+        double f = (at - d->pos) / sp;
+        if (f < -0.1 * g_eng.rate) { hyper_clear(k); deck_render(d, o + 2 * off, m); return; }   /* stale: a seek or a pause */
+        int fade = hyper_fade_frames();
+        if (f >= m + fade) { deck_render(d, o + 2 * off, m); return; }
+        int s = f <= 0 ? 0 : (int)f; if (s > m) s = m;
+        if (s > 0) {
+            float *p = o + 2 * off;
+            deck_render(d, p, s);
+            for (int i = 0; i < s; i++) {
+                double left = f - i;
+                if (left < fade) { float g = (float)(left / fade); if (g < 0) g = 0; p[2 * i] *= g; p[2 * i + 1] *= g; }
+            }
+        }
+        if (s == m && f >= m) return;                  /* the jump lands in a later block */
+        jump_to(d, to);
+        hyper_pop(k);
+        off += s;
+        if (++guard > 16) { hyper_clear(k); deck_render(d, o + 2 * off, n - off); return; }
+    }
 }
 
 void deck_load(Deck *d, Track *t) {
