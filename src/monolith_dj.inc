@@ -30,7 +30,10 @@ static inline int UY(float v) { return (int)lroundf(v * g_djsy); }
 static inline int UF(float v) { int p = (int)lroundf(v * g_djsy); return p < 9 ? 9 : p; }
 
 /* ---- touch targets, rebuilt every frame ---- */
-enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG };
+enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
+       HT_INST, HT_ICLOSE, HT_ITRK, HT_ISL, HT_ICLIP, HT_ISTEP, HT_IPLAY, HT_ICLR, HT_IDECK, HT_IROW };   /* INST_V1 */
+static struct { int open, g, t, c; Uint32 clr_ms; } g_inst;   /* INST_V1: the instrument open from a track icon */
+static void dj_inst(void);
 typedef struct { int x, y, w, h, kind, a, b, c; } DjHit;
 static DjHit g_djhit[256];
 static void dj_hit(int x, int y, int w, int h, int kind, int a, int b, int c) {
@@ -325,6 +328,7 @@ static void dj_deck(int k) {
         dj_panel(x, UY(256), cw, UY(40), 237);
         char L[2] = { (char)('A' + t), 0 };
         text(F_BOLD, UF(28), x + UX(8), UY(258), DJ_TRT[t], L);
+        dj_hit(x, UY(256), cw, UY(40), HT_INST, k, t, 0);   /* INST_V1: tap the icon = open the instrument */
         dj_icon(t, x + UX(36), UY(260), UY(32), DJ_TR[t]);
         col(DJ_TR[t]); fill(x, UY(293), cw, UY(3));
         for (int r = 0; r < 4; r++) dj_clip(k, t, g_dj_bank[k] * 4 + r, x, UY(300 + 70 * r), cw, UY(64), UF(22));
@@ -360,6 +364,7 @@ static void dj_grid8(void) {
         text_r(F_BOLD, UF(24), x + cw - UX(8), y0 + UY(6), g ? DJ_RT : DJ_LT, g ? "R" : "L");
         col(DJ_TR[t]); fill(x, y0 + UY(37), cw, UY(3));
         for (int c = 0; c < 8; c++) dj_clip(g, t, c, x, UY(130 + 56 * c), cw, UY(52), UF(22));
+        dj_hit(x, y0, cw, UY(40), HT_INST, g, t, 0);
     }
     int rx = x0 + 8 * cs, rw = UX(1256) - rx;
     dj_panel(rx, y0, rw, UY(40), 237);
@@ -439,11 +444,18 @@ static void dj_topbar(void) {
         dj_header("MONOLITH // VISUAL", "VISUAL", sub);
     }
     if (g_mono_tab == TAB_DJ) {
+    if (g_inst.open) {                                  /* INST_V1: the instrument's name in the corner */
+        char nm[48]; snprintf(nm, sizeof nm, "%c \xC2\xB7 %s", 'A' + g_inst.t, groove_kind_name(g_inst.g, g_inst.t));
+        dj_panel(UX(24), UY(4), UX(440), UY(72), 236);
+        col(WHITE_); fill(UX(24), UY(4), UX(5), UY(72));
+        text(F_BOLD, UF(31), UX(44), UY(20), WHITE_, nm);
+    } else {
     dj_panel(UX(24), UY(4), UX(190), UY(72), 236);
     col(WHITE_); fill(UX(24), UY(4), UX(5), UY(72));
     text(F_BOLD, UF(31), UX(44), UY(20), WHITE_, "MONOLITH");
     }
-    for (int b = 0; b < 2 && g_mono_tab == TAB_DJ; b++) {
+    }
+    for (int b = 0; b < 2 && g_mono_tab == TAB_DJ && !g_inst.open; b++) {
         int x = UX(330 + 72 * b), on = g_mono_tab == TAB_DJ && g_dj_8x8 == b;
         if (on) { col(WHITE_); fill(x, UY(4), UX(72), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(72), UY(72)); }
         text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
@@ -471,9 +483,10 @@ static void draw_mono_dj(void) {
     dj_veil();
     dj_topbar();
     if (g_mono_tab == TAB_DJ) {
-        if (g_dj_8x8) dj_grid8();
+        if (g_inst.open) dj_inst();                 /* INST_V1 */
+        else if (g_dj_8x8) dj_grid8();
         else { dj_deck(0); dj_deck(1); dj_console(); }
-        dj_808();
+        if (!g_inst.open) dj_808();
     } else draw_tab_body();                            /* TABS_V1 */
 }
 

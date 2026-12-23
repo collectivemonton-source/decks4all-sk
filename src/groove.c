@@ -301,12 +301,13 @@ typedef struct {
     float  level, decay, tune, drive;
     Voice  v[NR];
     Clip   clip[NC];
-    _Atomic int play, want;                    /* -1 stopped, want -2 = nothing queued */
+    _Atomic int play, want;
+    _Atomic int aud;                           /* INST_V1: row + 1 to sound now (tap on a row name) */                    /* -1 stopped, want -2 = nothing queued */
 } Trk;
 typedef struct {
     int    ntr;
     Trk    t[NT];
-    float  sgone;                              /* DECK34_V1: 0 sounding .. 1 silenced after a stop */
+    float  sgone; int ahold;                   /* ahold: samples an audition may ring while stopped */                              /* DECK34_V1: 0 sounding .. 1 silenced after a stop */
     float  level, gain, eq[3], filter;         /* channel strip (808); level used for the decks too */
     float  lo_z[2], hi_z[2], f1[2], f2[2];
     float  vu;
@@ -575,6 +576,7 @@ static int group_live(const Grp *p) {
     for (int t = 0; t < p->ntr; t++) {
         if (atomic_load_explicit(&p->t[t].play, memory_order_relaxed) >= 0 || atomic_load_explicit(&p->t[t].want, memory_order_relaxed) >= 0) return 1;
         for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) return 1;
+        if (atomic_load_explicit(&p->t[t].aud, memory_order_relaxed)) return 1;
     }
     return 0;
 }
@@ -726,12 +728,17 @@ void groove_group_render(int g, float *o, int n) {
         float hz = fmode < 0 ? 18000.f * powf(150.f / 18000.f, -p->filter) : 20.f * powf(4000.f / 20.f, p->filter);
         fa = 1 - expf(-6.2831853f * hz * inv);
     }
+    for (int t = 0; t < p->ntr; t++) {                  /* INST_V1: audition a row */
+        int a = atomic_exchange_explicit(&p->t[t].aud, 0, memory_order_relaxed);
+        if (a > 0 && a <= NR) { voice_trig(&p->t[t].v[a - 1], 0.9f, p->t[t].note[a - 1]); p->sgone = 0; p->ahold = G.rate * 2; }
+    }
+    int aud_only = p->ahold > 0; if (p->ahold > 0) p->ahold -= n;
     float pk = 0;
     for (int i = 0; i < n; i++) {
         while (e < G.nev && G.ev_off[e] <= i) { if (playing) glitch_decide(p, G.ev_step[e]); step_fire(p, G.ev_step[e++]); }
         float y = 0;
         for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) y += voice_tick(&p->t[t].v[r], inv);
-        if (!playing) { p->sgone += inv / 0.12f; if (p->sgone > 1) p->sgone = 1; } else p->sgone = 0;   /* stopped: tails fade out in 120 ms */
+        if (!playing && !aud_only) { p->sgone += inv / 0.12f; if (p->sgone > 1) p->sgone = 1; } else p->sgone = 0;   /* stopped: tails fade out in 120 ms */
         y = glitch_tick(p, y) * gl * (1 - p->sgone);                    /* GLITCH_V1; the level after it, so a fader at 0 is silence */
         {
             float lo = onepole(&p->lo_z[0], y, aL), hi = y - onepole(&p->hi_z[0], y, aH), mid = y - lo - hi;
@@ -864,4 +871,19 @@ void groove_remix_g(int g) {
         }
     }
     p->burst = 0.35f;                                         /* a little glitch on the change */
+}
+
+/* INST_V1: the step under the playhead (0..15) */
+int groove_cur_step(void) { int s = G.last_step % 16; return s < 0 ? s + 16 : s; }
+void groove_audition(int g, int t, int r) {
+    if (g < 0 || g >= NG || t < 0 || t >= NT || r < 0 || r >= NR) return;
+    atomic_store(&G.g[g].t[t].aud, r + 1);
+}
+const char *groove_row_name(int g, int t, int r, char *b, int n) {
+    static const char *DR[4] = { "KICK", "SNARE", "HAT", "OPEN HAT" };
+    static const char *NN[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    if (g < 0 || g >= NG || t < 0 || t >= NT || r < 0 || r >= NR) { snprintf(b, n, "-"); return b; }
+    if (groove_kind(g, t) == 0) snprintf(b, n, "%s", r < 4 ? DR[r] : "PERC");
+    else { int m = G.g[g].t[t].note[r]; snprintf(b, n, "%s%d", NN[((m % 12) + 12) % 12], m / 12 - 1); }
+    return b;
 }

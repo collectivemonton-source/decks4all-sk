@@ -653,7 +653,119 @@ static void draw_sampler(void) {
 }
 
 /* ---- touch for the tabs: called by mono_dj_touch -------------------------- */
+
+/* ====================================================================
+ *  INST_V1: HYPERSYNTH, the instrument of one track, opened from its icon
+ * ==================================================================== */
+static const char *ISL[4] = { "LEVEL", "DECAY", "TUNE", "DRIVE" };
+static void inst_id(char *id, int n, int i) { snprintf(id, n, "%s.%c.%s", g_inst.g ? "R" : "L", 'A' + g_inst.t, i == 0 ? "level" : i == 1 ? "decay" : i == 2 ? "tune" : "drive"); }
+static void inst_sl_set(int i, float v) { char id[24]; inst_id(id, sizeof id, i); groove_param_set(id, v < 0 ? 0 : v > 1 ? 1 : v); }
+/* layout from ux/v8 (notesV, v8_07 / v8_08), 1280x720 units */
+static void dj_inst(void) {
+    int g = g_inst.g, t = g_inst.t, c = g_inst.c;
+    Col tc = DJ_TR[t], dc = g ? DJ_R : DJ_L;
+    const Col DIM = { 110, 110, 110, 255 };
+    /* header row: back, deck 3/4, tracks, playing, sound name, NOTES */
+    int hy = UY(84), hh = UY(64);
+    cola(BLACK_, 236); fill(UX(24), hy, UX(96), hh);
+    tri(UX(50), hy + hh / 2, UX(66), hy + UY(18), UX(66), hy + hh - UY(18), WHITE_);
+    text(F_BOLD, UF(22), UX(74), hy + UY(20), WHITE_, "DJ");
+    dj_hit(UX(24), hy, UX(96), hh, HT_ICLOSE, 0, 0, 0);
+    col(dc); fill(UX(128), hy, UX(58), hh);
+    text_c(F_BOLD, UF(34), UX(157), hy + UY(10), BLACK_, g ? "4" : "3");
+    dj_hit(UX(128), hy, UX(58), hh, HT_IDECK, 0, 0, 0);
+    for (int k = 0; k < 4; k++) {
+        int x = UX(194 + 98 * k), w = UX(92);
+        char L[2] = { (char)('A' + k), 0 };
+        if (k == t) { col(DJ_TR[k]); fill(x, hy, w, hh); col(WHITE_); frame(x, hy, w, hh); frame(x + 1, hy + 1, w - 2, hh - 2); }
+        else { cola(BLACK_, 236); fill(x, hy, w, hh); }
+        text(F_BOLD, UF(26), x + UX(14), hy + UY(16), k == t ? BLACK_ : DJ_TRT[k], L);
+        dj_icon(k, x + UX(40), hy + UY(18), UY(28), k == t ? BLACK_ : DJ_TR[k]);
+        dj_hit(x, hy, w, hh, HT_ITRK, k, 0, 0);
+    }
+    int pl = groove_playing_g(g, t), qd = groove_queued_g(g, t);
+    { int x = UX(600), w = UX(124);
+      cola(BLACK_, 236); fill(x, hy, w, hh);
+      text_c(F_SEMI, UF(15), x + w / 2.f, hy + UY(6), WHITE_, pl >= 0 ? "PLAYING" : "STOPPED");
+      char nb[8]; if (pl >= 0) snprintf(nb, sizeof nb, "%c%d", 'A' + t, pl + 1); else snprintf(nb, sizeof nb, "-");
+      text_c(F_BOLD, UF(28), x + w / 2.f, hy + UY(26), tc, nb);
+      if (pl >= 0) { col(tc); fill(x, hy + hh - UY(4), (int)(w * (groove_cur_step() + 1) / 16.f), UY(4)); } }
+    { int x = UX(732), w = UX(268);
+      cola(BLACK_, 236); fill(x, hy, w, hh);
+      text_c(F_BOLD, UF(26), x + w / 2.f, hy + UY(16), WHITE_, groove_kind_name(g, t)); }
+    col(WHITE_); fill(UX(1008), hy, UX(248), hh);
+    text_c(F_BOLD, UF(24), UX(1132), hy + UY(18), BLACK_, "NOTES");
+    /* clips 1-8 */
+    for (int k = 0; k < 8; k++) {
+        int x = UX(24) + (int)(k * UX(154.6f)), w = UX(150), y = UY(156), h = UY(54);
+        char nb[8]; snprintf(nb, sizeof nb, "%c%d", 'A' + t, k + 1);
+        int used = groove_clip_used(g, t, k), blink = (SDL_GetTicks() / 250) & 1;
+        if (pl == k && !(qd == -1 && blink)) { col(tc); fill(x, y, w, h); }
+        else if (qd == k && blink) { cola(tc, 120); fill(x, y, w, h); }
+        else { cola(BLACK_, 236); fill(x, y, w, h); }
+        if (k == c) { col(WHITE_); frame(x, y, w, h); frame(x + 1, y + 1, w - 2, h - 2); frame(x + 2, y + 2, w - 4, h - 4); }
+        text_c(F_BOLD, UF(26), x + w / 2.f, y + UY(12), pl == k ? BLACK_ : used ? WHITE_ : DIM, nb);
+        dj_hit(x, y, w, h, HT_ICLIP, k, 0, 0);
+    }
+    /* 4 rows x 16 steps; the row name is a key */
+    int cur = pl == c ? groove_cur_step() : -1;
+    for (int r = 0; r < 4; r++) {
+        int y = UY(218 + 66 * r), h = UY(61);
+        char rn[16]; groove_row_name(g, t, r, rn, sizeof rn);
+        cola(BLACK_, 236); fill(UX(24), y, UX(124), h); cola(tc, 60); frame(UX(24), y, UX(124), h);
+        text(F_BOLD, UF(24), UX(38), y + UY(16), WHITE_, rn);
+        dj_hit(UX(24), y, UX(124), h, HT_IROW, r, 0, 0);
+        for (int st = 0; st < 16; st++) {
+            int x = UX(154) + (int)(st * UX(69.1f)), w = UX(65.6f), v = groove_step(g, t, c, r, st);
+            if (st == cur) { col(WHITE_); fill(x, y, w, h); }
+            else if (v) { cola(tc, (Uint8)(128 + v)); fill(x, y, w, h); }
+            else { cola(BLACK_, (Uint8)(st % 4 == 0 ? 190 : 230)); fill(x, y, w, h); cola(WHITE_, st % 4 == 0 ? 46 : 22); frame(x, y, w, h); }
+            if (st == cur && v) { col(tc); fill(x + UX(8), y + UY(8), w - UX(16), h - UY(16)); }
+            dj_hit(x, y, w, h, HT_ISTEP, r, st, 0);
+        }
+    }
+    /* sound sliders, STOP / PLAY, CLEAR */
+    for (int i = 0; i < 4; i++) {
+        char id[24]; inst_id(id, sizeof id, i);
+        dj_slider(UX(24) + (int)(i * UX(232)), UY(486), UX(225), UY(82), ISL[i], groove_param_get(id), NULL, HT_ISL, i);
+    }
+    const char *pt = pl == c ? (qd == -1 ? "STOPPING" : "STOP CLIP") : qd == c ? "QUEUED" : "PLAY CLIP";
+    col(WHITE_); fill(UX(952), UY(486), UX(150), UY(82));
+    text_c(F_BOLD, UF(24), UX(1027), UY(512), BLACK_, pt);
+    dj_hit(UX(952), UY(486), UX(150), UY(82), HT_IPLAY, 0, 0, 0);
+    int clr = g_inst.clr_ms && SDL_GetTicks() - g_inst.clr_ms < 1500;
+    dj_btn(UX(1106), UY(486), UX(150), UY(82), clr, DJ_R, clr ? "TAP AGAIN" : "CLEAR", UF(24), HT_ICLR, 0, 0);
+    /* the two decks' waves at the bottom */
+    dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72));
+}
+static int inst_touch_down(DjHit *h, int x, int y) {
+    (void)y;
+    switch (h->kind) {
+    case HT_INST: g_inst.open = 1; g_inst.g = h->a; g_inst.t = h->b; g_inst.clr_ms = 0;
+        g_inst.c = groove_playing_g(h->a, h->b) >= 0 ? groove_playing_g(h->a, h->b) : 0; return 1;
+    case HT_ICLOSE: g_inst.open = 0; return 1;
+    case HT_IDECK: g_inst.g = !g_inst.g; g_inst.clr_ms = 0; g_inst.c = groove_playing_g(g_inst.g, g_inst.t) >= 0 ? groove_playing_g(g_inst.g, g_inst.t) : 0; return 1;
+    case HT_IROW: groove_audition(g_inst.g, g_inst.t, h->a); return 1;
+    case HT_ITRK: g_inst.t = h->a; g_inst.clr_ms = 0; g_inst.c = groove_playing_g(g_inst.g, h->a) >= 0 ? groove_playing_g(g_inst.g, h->a) : 0; return 1;
+    case HT_ICLIP: g_inst.c = h->a; g_inst.clr_ms = 0; return 1;
+    case HT_ISTEP: groove_step_toggle(g_inst.g, g_inst.t, g_inst.c, h->a, h->b);
+        if (groove_auto_on(g_inst.g)) { groove_auto_g(g_inst.g, 0); ui_toast("%s CLIPS: YOU PLAY THEM NOW (AI OFF)", g_inst.g ? "R" : "L"); }
+        return 1;
+    case HT_IPLAY: {
+        int g = g_inst.g, t = g_inst.t, c = g_inst.c;
+        if (groove_playing_g(g, t) == c) groove_launch_g(g, t, groove_queued_g(g, t) == -1 ? c : -1);
+        else groove_launch_g(g, t, c);
+        return 1; }
+    case HT_ICLR:
+        if (g_inst.clr_ms && SDL_GetTicks() - g_inst.clr_ms < 1500) { groove_clip_clear(g_inst.g, g_inst.t, g_inst.c); g_inst.clr_ms = 0; ui_toast("CLIP CLEARED"); }
+        else g_inst.clr_ms = SDL_GetTicks();
+        return 1;
+    case HT_ISL: g_djdrag.kind = HT_ISL; g_djdrag.a = h->a; g_djdrag.x = h->x + UX(16); g_djdrag.w = h->w - UX(32); inst_sl_set(h->a, (float)(x - g_djdrag.x) / g_djdrag.w); return 1;
+    }
+    return 0;
+}
 static int tabs_touch_down(DjHit *h, int x, int y) {
+    if (inst_touch_down(h, x, y)) return 1;
     switch (h->kind) {
     case HT_SMODE: g_ss.mode = h->a; g_ss.sel = h->a == SM_FOLDERS && g_lib.n > 1 && g_lib.e[0].kind == LIB_UP ? 1 : h->a == SM_SETS && sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; g_ss.sig = 0; return 1;
     case HT_SBAR: g_ss.kb = 1; return 1;
@@ -712,6 +824,7 @@ static int tabs_touch_move(int x, int y) {
         if (g_ss.moved) { g_ss.scroll = g_ss.scroll0 - dy / g_djsy; ss_clamp_scroll(); }
         return 1; }
     case HT_8SL: t8_sl_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
+    case HT_ISL: inst_sl_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
     case HT_SMAC: g_smac[g_djdrag.a] = fminf(1, fmaxf(0, 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1))); return 1;
     case HT_FXPAD: return 1;
     }
