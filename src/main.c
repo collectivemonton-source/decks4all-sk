@@ -1636,6 +1636,7 @@ static void setup_paths(const char *arg_music) {
         if (!g_music[0]) plat_music_dir(g_music, sizeof g_music);
     }
     snprintf(g_cache, sizeof g_cache, "%s/cache", g_data);
+    if (getenv("OD2_CACHE") && *getenv("OD2_CACHE")) snprintf(g_cache, sizeof g_cache, "%s", getenv("OD2_CACHE"));   /* SHARED_CACHE_V1: one analysis cache for every MONOLITH version */
     plat_mkdir(g_data); plat_mkdir(g_cache);
 }
 
