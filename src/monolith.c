@@ -30,11 +30,12 @@
 #include <windows.h>
 #include <shellapi.h>
 #endif
-extern int stbi_write_png(char const *filename, int w, int h, int comp, const void *data, int stride_in_bytes);
+#include "../third_party/stb_image_write.h"   /* PASTE_V2: the real prototype (stride is ptrdiff_t: an int here broke it on Windows x64) */
 
 #define MW 384
 #define MH 216
 #define MAXIMG 128
+#define PDBG(...) do { if (getenv("OD2_PASTE_DEBUG")) { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); fflush(stderr); } } while (0)
 
 extern unsigned char *stbi_load_from_memory(const unsigned char *buf, int len, int *x, int *y, int *comp, int req);
 extern void stbi_image_free(void *p);
@@ -156,7 +157,7 @@ static void mono_rescan(double now) {
     if (pi < np) {                                   /* read one pending picture */
         char p[2048]; snprintf(p, sizeof p, "%s/%s", pdir, pend[pi]);
         if (g_plasma) { for (int i = 0; i < g_nimg; i++) free(g_img[i]); g_nimg = 0; g_plasma = 0; g_idx[0] = g_idx[1] = 0; snprintf(g_dir, sizeof g_dir, "%s", pdir); }
-        int before = g_nimg; load_one(p);
+        int before = g_nimg; PDBG("rescan: loading %s", p); load_one(p); PDBG("rescan: loaded %d", g_nimg);
         if (g_nimg > before) { g_names[g_nimg - 1] = pend[pi]; g_atl_dirty = 1; od2_log("monolith: new image %s", pend[pi]); }
         else free(pend[pi]);
         pend[pi++] = NULL;
@@ -196,6 +197,7 @@ int mono_paste(char *msg, size_t n) {
     int added = 0;
 #ifdef _WIN32
     CreateDirectoryA(dir, NULL);   /* parent may be missing; best effort */
+    PDBG("paste: dir %s", dir);
     if (!OpenClipboard(NULL)) { snprintf(msg, n, "CLIPBOARD BUSY, TRY AGAIN"); return 0; }
     if (IsClipboardFormatAvailable(CF_HDROP)) {
         HDROP h = (HDROP)GetClipboardData(CF_HDROP);
@@ -209,6 +211,7 @@ int mono_paste(char *msg, size_t n) {
     } else if (IsClipboardFormatAvailable(CF_DIB)) {
         HGLOBAL g = GetClipboardData(CF_DIB);
         const BITMAPINFOHEADER *bi = g ? (const BITMAPINFOHEADER *)GlobalLock(g) : NULL;
+        PDBG("paste: dib %p size %u w %d h %d bpp %d comp %d", (void *)bi, bi ? (unsigned)GlobalSize(g) : 0, bi ? (int)bi->biWidth : 0, bi ? (int)bi->biHeight : 0, bi ? bi->biBitCount : 0, bi ? (int)bi->biCompression : 0);
         if (bi && (bi->biBitCount == 24 || bi->biBitCount == 32) && (bi->biCompression == BI_RGB || bi->biCompression == BI_BITFIELDS)) {
             int w = bi->biWidth, h = bi->biHeight < 0 ? -bi->biHeight : bi->biHeight, bpp = bi->biBitCount / 8;
             const unsigned char *px = (const unsigned char *)bi + bi->biSize + (bi->biCompression == BI_BITFIELDS && bi->biSize == 40 ? 12 : 0) + bi->biClrUsed * 4;
@@ -220,8 +223,11 @@ int mono_paste(char *msg, size_t n) {
                     for (int x = 0; x < w; x++) { rgb[(y * w + x) * 3] = row[x * bpp + 2]; rgb[(y * w + x) * 3 + 1] = row[x * bpp + 1]; rgb[(y * w + x) * 3 + 2] = row[x * bpp]; }
                 }
                 char dst[1400]; snprintf(dst, sizeof dst, "%s/%s.png", dir, stamp);
-                if (stbi_write_png(dst, w, h, 3, rgb, w * 3)) added++;
+                PDBG("paste: converted, writing %s", dst);
+                if (stbi_write_png(dst, w, h, 3, rgb, (ptrdiff_t)w * 3)) added++;
+                PDBG("paste: written %d", added);
                 free(rgb);
+                PDBG("paste: freed");
             }
         }
         if (bi) GlobalUnlock(g);
@@ -236,7 +242,9 @@ int mono_paste(char *msg, size_t n) {
             if (img_ext(b)) { snprintf(dst, sizeof dst, "%s/%s%s", dir, stamp, strrchr(b, '.')); if (CopyFileA(b, dst, TRUE)) added++; }
         }
     }
+    PDBG("paste: closing clipboard");
     CloseClipboard();
+    PDBG("paste: closed");
 #else
     (void)dir;
 #endif

@@ -1883,6 +1883,7 @@ static void run_cmd(const char *c) {
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
     else if (IS("mpick")) mono_pick((int)v);
     else if (IS("mhelp")) mono_help_toggle();
+    else if (IS("mpaste")) { char pm[160]; mono_paste(pm, sizeof pm); od2_log("mpaste: %s", pm); fprintf(stderr, "mpaste: %s\n", pm); fflush(stderr); }
     else if (IS("mlayer")) mono_layer_tap((int)v);                        /* LAYERS_V1 test */
     else if (IS("mwet")) mono_layer_set_wet((float)v);                              /* PICK_V1 test */
     else if (IS("mtouch")) { int i = (int)v; if (i >= 0 && i < MO_N) { g_mono.ovr[i] = (float)(v - i) * 10; g_mono.held[i] = 1; g_mono.drag = i; } }   /* TOUCH_V1 test: i + value/10 */
