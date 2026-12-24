@@ -306,6 +306,16 @@ static void remote_set(void) {
             else if (!strcmp(b, "auto")) groove_auto(1, 0);
             else if (!strcmp(b, "hold")) groove_auto(0, 0);
         }
+        else if (!strcmp(a, "fxsave")) { mono_st_save(); ui_toast("FX STACK SAVED"); }   /* REMOTE_FX_V1: VISUAL stack from outside */
+        else if (!strcmp(a, "fxeye") || !strcmp(a, "fxwet")) {   /* fxeye<TAB>layer<TAB>on|off   fxwet<TAB>layer<TAB>0..100 */
+            int li = -2; for (int k = 0; k < mono_st_count(); k++) if (!strcasecmp(mono_st_name(k), b)) { li = k; break; }
+            if (!strcasecmp(b, "DJ FX")) li = -1;
+            if (li > -2 && c) {
+                if (a[2] == 'e') mono_st_set_on(li, !strcmp(c, "on") || !strcmp(c, "1"));
+                else mono_st_set_wet(li, (float)atof(c) / 100.f);
+                ui_toast("%s: %s %s", b, a[2] == 'e' ? "EYE" : "MIX", c);
+            }
+        }
         else if (!strcmp(a, "hyper")) hyper_auto(!strcmp(b, "on") || !strcmp(b, "1"));   /* HYPER_V1 */
         else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
     }
