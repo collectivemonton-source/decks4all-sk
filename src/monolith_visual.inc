@@ -7,12 +7,12 @@
 
 enum { HT_VIMG = 90, HT_VPAGE, HT_VAUTO, HT_VPASTE, HT_VCLEAN, HT_VSWAP, HT_VEYE, HT_VROW, HT_VWET, HT_VMOVE,
        HT_VADD, HT_VDUP, HT_VREM, HT_VMODE, HT_VTRIG, HT_VCAPT, HT_VFRZ, HT_VPAR, HT_VDJF, HT_VDJLOCK, HT_VLOCKALL,
-       HT_VSAVE, HT_VSAVENEW, HT_VDEF, HT_VPCLOSE, HT_VPENG, HT_VPCLS, HT_VPPRE, HT_VPNEW };
+       HT_VSAVE, HT_VSAVENEW, HT_VDEF, HT_VPCLOSE, HT_VPENG, HT_VPCLS, HT_VPPRE, HT_VPNEW, HT_VIMGX, HT_VIMGUNDO };
 #define V_ROWY 84
 #define V_STEP 52
 #define V_ROWH 49
 #define V_NVIS 8
-static struct { int page, scroll, add, add_eng, moved, y0, scroll0, row, rem_at; Uint32 rem_ms; } g_vis = { 0, 0, 0, 1 };
+static struct { int page, scroll, add, add_eng, moved, y0, scroll0, row, rem_at; Uint32 rem_ms, undo_ms; } g_vis = { 0, 0, 0, 1 };
 
 static void vis_eye(int x, int y, int s, int on, Col c) {   /* an eye; closed = dim with a slash */
     cola(c, on ? 255 : 110);
@@ -45,6 +45,9 @@ static void vis_images(void) {
         cola(BLACK_, 170); fill(x, y, UX(26), UY(20)); text(F_BOLD, UF(15), x + UX(4), y + UY(2), WHITE_, nb);
         if (mono_look_saved(i)) { col(DJ_PK); fill(x + w - UX(12), y + UY(4), UX(8), UY(8)); }
         dj_hit(x, y, w, h, HT_VIMG, i, 0, 0);
+        if (n > 1) { int xs = UX(22), xx = x + w - xs, xy = y;            /* IMGDEL_V1: the X ("tachesito") */
+            cola(BLACK_, 200); fill(xx, xy, xs, xs); text_c(F_BOLD, UF(16), xx + xs / 2.f, xy + UY(1), WHITE_, "X");
+            dj_hit(xx - UX(4), xy, xs + UX(4), xs + UY(4), HT_VIMGX, i, 0, 0); }
     }
     int y = UY(392), h = UY(54);
     dj_btn(UX(24), y, UX(74), h, 0, WHITE_, "<", UF(26), HT_VPAGE, -1, 0);
@@ -53,7 +56,8 @@ static void vis_images(void) {
     dj_btn(UX(183), y, UX(74), h, 0, WHITE_, ">", UF(26), HT_VPAGE, 1, 0);
     y = UY(450);
     dj_btn(UX(24), y, UX(114), h, mono_auto(), WHITE_, mono_auto() ? "AUTO 4 BARS" : "AUTO OFF", UF(18), HT_VAUTO, 0, 0);
-    dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "PASTE", UF(18), HT_VPASTE, 0, 0);
+    if (g_vis.undo_ms && SDL_GetTicks() - g_vis.undo_ms < 8000) dj_btn(UX(143), y, UX(114), h, 1, DJ_PK, "UNDO REMOVE", UF(16), HT_VIMGUNDO, 0, 0);
+    else { g_vis.undo_ms = 0; dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "PASTE", UF(18), HT_VPASTE, 0, 0); }
     y = UY(510); h = UY(58);
     int on = mono_clean_open();
     dj_btn(UX(24), y, UX(114), h, 0, WHITE_, on ? "CLEAN ON" : "CLEAN OFF", UF(17), HT_VCLEAN, 0, 0);
@@ -222,6 +226,8 @@ static void vpar_set(int k, int y) {
 static int vis_touch_down(DjHit *h, int x, int y) {
     (void)x;
     switch (h->kind) {
+    case HT_VIMGX: if (mono_image_remove(h->a)) { mono_undo_push_image(); g_vis.undo_ms = SDL_GetTicks() | 1; ui_toast("IMAGE %02d REMOVED  (UNDO 8 s)", h->a + 1); } else ui_toast("CAN'T REMOVE THAT IMAGE"); return 1;
+    case HT_VIMGUNDO: mono_undo(); g_vis.undo_ms = 0; return 1;
     case HT_VIMG: if (h->a == mono_current()) { mono_look_reset(); ui_toast("IMAGE %02d  LOOK RESET", h->a + 1); } else mono_pick(h->a); return 1;
     case HT_VPAGE: { int n = mono_image_count(), pages = n > 0 ? (n + 14) / 15 : 1; g_vis.page = (g_vis.page + h->a + pages) % pages; return 1; }
     case HT_VAUTO: mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO (every 4 bars)" : "IMAGES: MANUAL (tap to trigger)"); return 1;

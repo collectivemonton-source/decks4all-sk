@@ -818,6 +818,7 @@ static int inst_touch_down(DjHit *h, int x, int y) {
 #include "monolith_macros.inc"   /* MONOPAD_V1 */
 #include "monolith_controls.inc"
 #include "monolith_gamepad.inc"
+#include "monolith_midimap.inc"   /* MIDIMAP_V1 */
 static int mono_macros_up(void) { return g_mac.open && !g_ctl_open; }
 void mono_search_sets(void) { mono_tab_set(TAB_SEARCH); g_ss.mode = SM_SETS; g_ss.sel = sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; }   /* NOFINDER_V1 */
 /* WHEEL_V1: the mouse wheel scrolls the list under the pointer (Monton 12-24: "problemas al hacer scroll con el mouse") */

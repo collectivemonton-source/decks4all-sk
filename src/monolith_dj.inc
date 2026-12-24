@@ -42,6 +42,7 @@ static void dj_hit(int x, int y, int w, int h, int kind, int a, int b, int c) {
 }
 static struct { int kind, a, b, x, w, y, h; } g_djdrag = { -1, 0, 0, 0, 0, 0, 0 };
 static int  tabs_touch_down(DjHit *h, int x, int y);   /* TABS_V1, monolith_tabs.inc */
+static int  mm_tap(const DjHit *h); static void draw_midimap(void);   /* MIDIMAP_V1 */
 static int  tabs_touch_move(int x, int y);
 static void tabs_touch_up(int x, int y);
 static void draw_gamepad(void); static void draw_tab_body(void); static void draw_controls(void); static void draw_macros(void); static void dj_strip(int k, int y, int h);
@@ -483,8 +484,8 @@ static void draw_mono_dj(void) {
     g_ndjhit = 0;
     dj_veil();
     dj_topbar();
-    if (g_ctl_open) { draw_controls(); dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72)); draw_gamepad(); return; }   /* MONOPAD_V1 */
-    if (mono_macros_up()) { draw_macros(); draw_gamepad(); return; }
+    if (g_ctl_open) { draw_controls(); dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72)); draw_gamepad(); draw_midimap(); return; }   /* MONOPAD_V1 */
+    if (mono_macros_up()) { draw_macros(); draw_gamepad(); draw_midimap(); return; }
     if (g_mono_tab == TAB_DJ) {
         if (g_inst.open) dj_inst();                 /* INST_V1 */
         else if (g_dj_8x8) dj_grid8();
@@ -492,6 +493,7 @@ static void draw_mono_dj(void) {
         if (!g_inst.open) dj_808();
     } else draw_tab_body();                            /* TABS_V1 */
     draw_gamepad();                                    /* MONOPAD_V1 */
+    draw_midimap();                                    /* MIDIMAP_V1 */
 }
 
 /* touch on the DJ tab. what: 0 down, 1 move, 2 up. Returns 1 if used. */
@@ -510,6 +512,7 @@ int mono_dj_touch(int x, int y, int what) {
     for (int i = g_ndjhit - 1; i >= 0; i--) {
         DjHit *h = &g_djhit[i];
         if (x < h->x || x >= h->x + h->w || y < h->y || y >= h->y + h->h) continue;
+        if (mm_tap(h)) return 1;                           /* MIDIMAP_V1: picking, not playing */
         switch (h->kind) {
         case HT_TAB: mono_tab_set(h->a); return 1;
         case HT_GRIDMODE: g_mono_tab = TAB_DJ; g_dj_8x8 = h->a; return 1;
@@ -545,3 +548,101 @@ int mono_dj_touch(int x, int y, int what) {
     return 0;
 }
 int mono_dj_dragging(void) { return g_djdrag.kind >= 0; }
+
+/* NANO_V1: factory map for the KORG nanoKONTROL2 (CC mode, its default). A CC he learned in
+ * MIDI learn wins. Faders 1-4 = 3, L, R, 4; fader 5 = BEAT; fader 8 = crossfader.
+ * Knobs 1-3 = L HI MID LOW, 4 = L filter; knobs 5-7 = R HI MID LOW, 8 = R filter.
+ * M 1-5 = mute on / off of that fader. Soft takeover: a control only moves its target once the
+ * physical position reaches the value on screen, so nothing jumps; if the screen moves it, it waits again. */
+static struct { int armed; float sent, phys; } g_nano[128] = { [0 ... 127] = { 0, 0, -1 } };
+static float g_nano_mute[5] = { -1, -1, -1, -1, -1 };
+void mono_nano_reset(void) { for (int i = 0; i < 128; i++) { g_nano[i].armed = 0; g_nano[i].phys = -1; } }
+/* faders follow the open page (Monton 12-24: "a la página se le asignan los faders"):
+ * DJ / LIVE / BEAT / SEARCH = mixer; VISUAL = the selected layer (MIX + its params);
+ * SAMPLER or the SELECT MACROS screen = the 8 macros. Knobs (EQ, filter) and M stay on the mixer. */
+static int nano_page(void) { return mono_macros_open() || g_mono_tab == TAB_SAMPLER ? 2 : g_mono_tab == TAB_VISUAL ? 1 : 0; }
+static float nano_get(int cc) {
+    int pg = nano_page();
+    if (cc <= 7 && pg == 2) return sampler_macro_get(cc);
+    if (cc <= 7 && pg == 1) { int l = mono_st_sel(); if (cc == 0) return mono_st_wet(l); if (l < 0 || cc > mono_st_npar(l)) return -1; return mono_st_par01(l, cc - 1); }
+    if (cc <= 3) return dj_fader_get(cc);
+    if (cc == 4) return f808_get();
+    if (cc == 7) return g_eng.xfade;
+    if (cc >= 16 && cc <= 23) { int ch = cc < 20 ? 1 : 2, r = (cc - 16) % 4; return dj_knob_get(ch, r == 3 ? 4 : r + 1); }
+    return -1;
+}
+static void nano_set(int cc, float v) {
+    int pg = nano_page();
+    if (cc <= 7 && pg == 2) { sampler_macro_set(cc, v); return; }
+    if (cc <= 7 && pg == 1) { int l = mono_st_sel(); if (cc == 0) mono_st_set_wet(l, v); else mono_st_parset01(l, cc - 1, v); return; }
+    if (cc <= 3) dj_fader_set(cc, v);
+    else if (cc == 4) f808_set(v);
+    else if (cc == 7) g_eng.xfade = v;
+    else { int ch = cc < 20 ? 1 : 2, r = (cc - 16) % 4; dj_knob_set(ch, r == 3 ? 4 : r + 1, v); }
+}
+/* his nano may not be factory (it was lent out): a remap table, learned by moving each control
+ * when asked. Starts by itself if a CC arrives that the factory nano does not send; remote_set
+ * "nanolearn" starts it too. Saved in data/monolith_nano.conf ("cc role" lines). */
+static const int NANO_ROLE[] = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 48, 49, 50, 51, 52 };
+#define NANO_NR ((int)(sizeof NANO_ROLE / sizeof NANO_ROLE[0]))
+static int g_nremap[128], g_nremap_ok, g_nlearn = -1, g_nlearn_last = -1;
+static char g_nano_path[1100];
+static const char *nano_role_name(int r, char *b, int n) {
+    int c = NANO_ROLE[r]; if (c <= 7) snprintf(b, n, "FADER %d", c + 1); else if (c <= 23) snprintf(b, n, "KNOB %d", c - 15); else snprintf(b, n, "M BUTTON %d", c - 47); return b; }
+static void nano_remap_init(void) {
+    if (g_nremap_ok) return; g_nremap_ok = 1;
+    for (int i = 0; i < 128; i++) g_nremap[i] = i;       /* factory: each CC is its own role */
+    snprintf(g_nano_path, sizeof g_nano_path, "%s/monolith_nano.conf", od2_data_dir());
+    FILE *f = fopen(g_nano_path, "r"); if (!f) return;
+    int a, b, any = 0; while (fscanf(f, "%d %d", &a, &b) == 2) if (a >= 0 && a < 128 && b >= -1 && b < 128) { if (!any) { for (int i = 0; i < 128; i++) g_nremap[i] = -1; any = 1; } g_nremap[a] = b; }
+    fclose(f);
+}
+void mono_nano_learn(void) { nano_remap_init(); g_nlearn = 0; g_nlearn_last = -1; char b[24]; ui_toast("NANO LEARN: move %s", nano_role_name(0, b, sizeof b)); }
+static int nano_learn_step(int cc, int val) {
+    if (cc == g_nlearn_last) return 1;                     /* still the same control: wait for the next one */
+    if (NANO_ROLE[g_nlearn] >= 48 && !val) return 1;       /* buttons: the press */
+    if (g_nlearn == 0) for (int i = 0; i < 128; i++) g_nremap[i] = -1;
+    g_nremap[cc] = NANO_ROLE[g_nlearn]; g_nlearn_last = cc; g_nlearn++;
+    char b[24];
+    if (g_nlearn >= NANO_NR) {
+        g_nlearn = -1; FILE *f = fopen(g_nano_path, "w");
+        if (f) { for (int i = 0; i < 128; i++) if (g_nremap[i] >= 0) fprintf(f, "%d %d\n", i, g_nremap[i]); fclose(f); }
+        ui_toast("NANO LEARN: done, saved"); od2_log("nano: learned map saved");
+    } else ui_toast("NANO LEARN: now move %s", nano_role_name(g_nlearn, b, sizeof b));
+    return 1;
+}
+int mono_nano_cc(int cc, int val) {
+    if (cc < 0 || cc > 127) return 0;
+    nano_remap_init();
+    if (g_nlearn >= 0) return nano_learn_step(cc, val);
+    { int known = 0; for (int r = 0; r < NANO_NR; r++) if (NANO_ROLE[r] == cc) known = 1;
+      if (g_nremap[cc] < 0 || (!known && g_nremap[cc] == cc)) {   /* a CC the map does not know: learn once */
+          static int asked; if (!asked) { asked = 1; od2_log("nano: unknown CC %d, starting NANO LEARN", cc); mono_nano_learn(); }
+          return 1; }
+      cc = g_nremap[cc]; }
+    static int page = -1, sel = -2;
+    if (nano_page() != page || (page == 1 && mono_st_sel() != sel)) {   /* new page or layer: every fader picks up again */
+        page = nano_page(); sel = mono_st_sel(); for (int i = 0; i < 8; i++) g_nano[i].armed = 0; }
+    if (cc >= 48 && cc <= 52) {                           /* M: mute toggles on press (always the mixer) */
+        if (!val) return 1;
+        if (nano_page()) { int f = cc - 48; float cur = f <= 3 ? dj_fader_get(f) : f808_get();
+            if (g_nano_mute[f] < 0) { g_nano_mute[f] = cur; if (f <= 3) dj_fader_set(f, 0); else f808_set(0); } else { if (f <= 3) dj_fader_set(f, g_nano_mute[f]); else f808_set(g_nano_mute[f]); g_nano_mute[f] = -1; }
+            ui_toast("NANO: %s %s", f == 4 ? "BEAT" : (const char *[]){ "3", "L", "R", "4" }[f], g_nano_mute[f] >= 0 ? "MUTE" : "ON"); return 1; }
+        int f = cc - 48; float cur = nano_get(f);
+        if (g_nano_mute[f] < 0) { g_nano_mute[f] = cur; nano_set(f, 0); ui_toast("NANO: %s MUTE", f == 4 ? "BEAT" : (const char *[]){ "3", "L", "R", "4" }[f]); }
+        else { nano_set(f, g_nano_mute[f]); g_nano_mute[f] = -1; ui_toast("NANO: %s ON", f == 4 ? "BEAT" : (const char *[]){ "3", "L", "R", "4" }[f]); }
+        g_nano[f].armed = 0;
+        return 1;
+    }
+    float cur = nano_get(cc); if (cur < 0) return 0;
+    float v = val / 127.f, last = g_nano[cc].phys; g_nano[cc].phys = v;
+    if (g_nano[cc].armed && fabsf(cur - g_nano[cc].sent) > 0.02f) g_nano[cc].armed = 0;   /* moved on screen meanwhile */
+    if (!g_nano[cc].armed) {
+        int crossed = last >= 0 && ((last <= cur && v >= cur) || (last >= cur && v <= cur));
+        if (fabsf(v - cur) <= 0.04f || crossed) g_nano[cc].armed = 1;
+        else return 1;                                     /* not picked up yet: ignore, no jump */
+    }
+    if (cc <= 4 && !nano_page()) { int f = cc; if (g_nano_mute[f] >= 0) { g_nano_mute[f] = v; g_nano[cc].sent = cur; return 1; } }   /* muted: remember for un-mute */
+    nano_set(cc, v); g_nano[cc].sent = nano_get(cc);
+    return 1;
+}

@@ -95,15 +95,44 @@ static unsigned stack_sig(void) {
     return h;
 }
 static unsigned g_sig_saved; static double g_sig_at; static unsigned g_sig_last;
+static int stack_read(const char *path);
+/* UNDO_V1 (Ctrl+Z / UNDO): every saved change of the stack keeps the file it replaced
+ * (monolith_fx_stack.txt.undoN, last 30), and a removed image is an undo step too. */
+#define UNDO_N 30
+static char g_undo_kind[UNDO_N]; static int g_undo_n, g_undo_top;
+static void undo_slot(int k, char *b, size_t n) { snprintf(b, n, "%s.undo%d", g_stack_path, k); }
+static void undo_push(int kind) { g_undo_kind[g_undo_top] = (char)kind; g_undo_top = (g_undo_top + 1) % UNDO_N; if (g_undo_n < UNDO_N) g_undo_n++; }
+static void undo_push_stack(void) {
+    FILE *a = fopen(g_stack_path, "rb"); if (!a) return;
+    char p[1200]; undo_slot(g_undo_top, p, sizeof p); FILE *b = fopen(p, "wb");
+    if (b) { char buf[4096]; size_t r; while ((r = fread(buf, 1, sizeof buf, a)) > 0) fwrite(buf, 1, r, b); fclose(b); undo_push(0); }
+    fclose(a);
+}
+void mono_undo_push_image(void) { undo_push(1); }
+int mono_undo(void) {
+    if (stack_sig() != g_sig_saved && stack_read(g_stack_path)) { g_sig_saved = g_sig_last = stack_sig(); ui_toast("UNDO: LAYERS AS BEFORE"); return 1; }   /* the change not saved yet */
+    if (!g_undo_n) { ui_toast("NOTHING TO UNDO"); return 0; }
+    g_undo_top = (g_undo_top + UNDO_N - 1) % UNDO_N; g_undo_n--;
+    if (g_undo_kind[g_undo_top] == 1) { int ok = mono_image_undo(); ui_toast(ok ? "UNDO: IMAGE BACK" : "UNDO: IMAGE NOT FOUND"); return ok; }
+    char p[1200]; undo_slot(g_undo_top, p, sizeof p);
+    if (!stack_read(p)) { ui_toast("UNDO: NOTHING SAVED"); return 0; }
+    stack_save(); g_sig_saved = g_sig_last = stack_sig();
+    ui_toast("UNDO: LAYERS AS BEFORE"); return 1;
+}
 static void stack_autosave(double now) {
     unsigned s = stack_sig();
     if (s != g_sig_last) { g_sig_last = s; g_sig_at = now; return; }
-    if (s != g_sig_saved && now - g_sig_at >= (getenv("OD2_TEST") ? 0 : 1.5)) { stack_save(); g_sig_saved = s; }
+    if (s != g_sig_saved && now - g_sig_at >= (getenv("OD2_TEST") ? 0 : 1.5)) { undo_push_stack(); stack_save(); g_sig_saved = s; }
 }
 static void stack_load(const char *dir) {
     snprintf(g_stack_path, sizeof g_stack_path, "%s/monolith_fx_stack.txt", dir ? dir : ".");
-    FILE *f = fopen(g_stack_path, "r");
-    if (!f) { stack_default(); return; }
+    int had = stack_read(g_stack_path);
+    g_sig_saved = g_sig_last = stack_sig();   /* AUTOSAVE_V1: what was loaded is already on disk */
+    if (!had) g_sig_saved = 0;                 /* no file yet: write the default one, so UNDO has a start */
+}
+static int stack_read(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) { stack_default(); return 0; }
     for (int i = 0; i < g_nst; i++) layer_free(&g_st[i]);
     g_nst = 0; char ln[512];
     while (fgets(ln, sizeof ln, f)) {
@@ -117,7 +146,8 @@ static void stack_load(const char *dir) {
     }
     fclose(f);
     if (!g_nst) stack_default();
-    g_sig_saved = g_sig_last = stack_sig();   /* AUTOSAVE_V1: what was loaded is already on disk */
+    if (g_ssel >= g_nst) g_ssel = -1;
+    return 1;
 }
 
 /* ---- the engines --------------------------------------------------------- */

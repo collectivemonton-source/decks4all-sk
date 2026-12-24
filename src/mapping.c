@@ -789,6 +789,11 @@ static void midi_open(void) {
 
 static void midi_message(int type, int ch, int num, int val) {
     /* type 1 note on, 0 note off, 2 CC */
+    if (g_learn <= 0 && type == 2 && mono_midimap_cc(num, val, g_mname)) return;   /* MIDIMAP_V1: his ties first */
+    if (g_learn <= 0 && type == 2 && strstr(g_mname, "nanoKONTROL")) {   /* NANO_V1: factory map unless he learned that CC */
+        int mine = 0; for (int a = 1; a < NACT; a++) if (g_midi_map[a].type == 2 && g_midi_map[a].ch == ch && g_midi_map[a].num == num) { mine = 1; break; }
+        if (!mine && mono_nano_cc(num, val)) return;
+    }
     if (g_learn > 0 && (type == 1 || type == 2)) {
         if (g_learn>=ACT_A_JOG && type!=2) return;
         int t = type == 1 ? 1 : 2;
@@ -853,7 +858,7 @@ int mapping_midi_poll(void) {
         if (r < 0) {
             od2_log("midi: %s gone", g_mname);
             ui_toast("MIDI: %s disconnected", g_mname);
-            plat_midi_close(); g_mfd = -1; g_mscan = now;
+            plat_midi_close(); g_mfd = -1; g_mscan = now; mono_nano_reset();   /* NANO_V1: pick up again after a reconnect */
             return total;
         }
         midi_bytes(buf, r); total += r;

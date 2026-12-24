@@ -26,6 +26,7 @@
 #include <dirent.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
@@ -274,6 +275,41 @@ done:
 const char *mono_image_dir(void) { return g_dir; }
 /* PICK_V1: trigger an image by touch (both decks show it), auto rotation on / off */
 static void looks_track(int img);
+/* IMGDEL_V1: the X on a VISUAL thumbnail. The file goes to images/_removed (never deleted),
+ * so UNDO (or moving it back by hand) brings it in again with the next rescan. */
+static char g_img_removed[1200];
+static int g_look_cur;   /* defined with LOOKS_V1 below */
+int mono_image_remove(int i) {
+    if (g_plasma || i < 0 || i >= g_nimg || g_nimg <= 1 || !g_names[i]) return 0;
+    char src[2400], dd[1300], dst[2600];
+    snprintf(src, sizeof src, "%s/%s", g_dir, g_names[i]); snprintf(dd, sizeof dd, "%s/_removed", g_dir);
+    snprintf(dst, sizeof dst, "%s/%s", dd, g_names[i]);
+#ifdef _WIN32
+    CreateDirectoryA(dd, NULL);
+    if (!MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING)) return 0;
+#else
+    mkdir(dd, 0755); if (rename(src, dst)) return 0;
+#endif
+    snprintf(g_img_removed, sizeof g_img_removed, "%s", g_names[i]);
+    od2_log("monolith: image %s moved to _removed", g_names[i]);
+    free(g_img[i]); free(g_names[i]);
+    for (int k = i; k < g_nimg - 1; k++) { g_img[k] = g_img[k + 1]; g_names[k] = g_names[k + 1]; }
+    g_nimg--; g_img[g_nimg] = NULL; g_names[g_nimg] = NULL;
+    for (int k = 0; k < 2; k++) { if (g_idx[k] > i) g_idx[k]--; if (g_idx[k] >= g_nimg) g_idx[k] = 0; }
+    g_look_cur = -1; g_atl_dirty = 1;
+    return 1;
+}
+int mono_image_undo(void) {
+    if (!g_img_removed[0]) return 0;
+    char src[2600], dst[2400];
+    snprintf(src, sizeof src, "%s/_removed/%s", g_dir, g_img_removed); snprintf(dst, sizeof dst, "%s/%s", g_dir, g_img_removed);
+#ifdef _WIN32
+    if (!MoveFileExA(src, dst, 0)) return 0;
+#else
+    if (rename(src, dst)) return 0;
+#endif
+    g_img_removed[0] = 0; g_rescan_next = 0; return 1;    /* comes back with the next rescan */
+}
 void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; g_idx[0] = g_idx[1] = i; if (!g_plasma) looks_track(i); }
 int  mono_auto(void) { return g_auto; }
 void mono_auto_toggle(void) { g_auto = !g_auto; }

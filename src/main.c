@@ -73,6 +73,7 @@ static float envf(const char *k, float d) { const char *v = getenv(k); return v 
 static const char *envs(const char *k, const char *d) { const char *v = getenv(k); return v && *v ? v : d; }
 
 static char g_music[1024], g_data[1024], g_cache[1024];
+const char *od2_data_dir(void) { return g_data; }   /* NANO_V1 */
 static Uint32 g_quit_hold;   /* MONOLITH: when SELECT+START went down, 0 none */
 static int  g_pending_cue[2];
 static int  g_quit;                 /* SK_ESC_FIX_V3 */
@@ -306,6 +307,7 @@ static void remote_set(void) {
             else if (!strcmp(b, "auto")) groove_auto(1, 0);
             else if (!strcmp(b, "hold")) groove_auto(0, 0);
         }
+        else if (!strcmp(a, "nanolearn")) mono_nano_learn();   /* NANO_V1 */
         else if (!strcmp(a, "fxsave")) { mono_st_save(); ui_toast("FX STACK SAVED"); }   /* REMOTE_FX_V1: VISUAL stack from outside */
         else if (!strcmp(a, "fxeye") || !strcmp(a, "fxwet")) {   /* fxeye<TAB>layer<TAB>on|off   fxwet<TAB>layer<TAB>0..100 */
             int li = -2; for (int k = 0; k < mono_st_count(); k++) if (!strcasecmp(mono_st_name(k), b)) { li = k; break; }
@@ -1937,6 +1939,11 @@ static void run_cmd(const char *c) {
     else if (IS("pdown")) press((int)v);              /* PADMAP_V1 test: button down / up by index */
     else if (IS("pup")) release((int)v);
     else if (IS("mtab")) { g_mono.on = 1; mono_tab_set((int)v); }   /* DJTAB_V1 */
+    else if (IS("nanocc") && eq) { int c = 0, v = 0; sscanf(eq + 1, "%d/%d", &c, &v); mono_nano_cc(c, v);   /* NANO_V1 test */
+        od2_log("nano test cc %d val %d -> volL %.3f volR %.3f xf %.3f mac0 %.3f", c, v, g_eng.deck[0].volume, g_eng.deck[1].volume, g_eng.xfade, sampler_macro_get(0)); }
+    else if (IS("mmap")) mono_midimap_toggle();   /* MIDIMAP_V1 tests */
+    else if (IS("mmcc") && eq) { int c = 0, v = 0; sscanf(eq + 1, "%d/%d", &c, &v); mono_midimap_cc(c, v, "Test Controller"); od2_log("mmcc %d %d -> wet1 %.3f", c, v, mono_st_wet(1)); }
+    else if (IS("undo")) { mono_undo(); od2_log("undo -> wet1 %.3f", mono_st_wet(1)); }
     else if (IS("wheel") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_dj_wheel(tx, ty, w); }   /* WHEEL_V1 test */
     else if (IS("mtouch") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_touch(tx, ty, w); }
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
@@ -2673,7 +2680,12 @@ int main(int argc, char **argv) {
                 case SDLK_UP: b = B_UP; break; case SDLK_DOWN: b = B_DOWN; break;
                 case SDLK_LEFT: b = B_LEFT; break; case SDLK_RIGHT: b = B_RIGHT; break;
                 case SDLK_RETURN: b = B_START; break; case SDLK_LSHIFT: b = B_SELECT; break;
-                case SDLK_z: b = B_L3; break; case SDLK_m: b = B_R3; break;
+                case SDLK_z: case SDLK_m:              /* UNDO_V1 Ctrl+Z, MIDIMAP_V1 Ctrl+M; alone they stay L3 / R3 */
+                    if ((e.key.keysym.mod & KMOD_CTRL) && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+                        if (e.type == SDL_KEYDOWN && !e.key.repeat) { if (e.key.keysym.sym == SDLK_z) mono_undo(); else mono_midimap_toggle(); }
+                        break;
+                    }
+                    b = e.key.keysym.sym == SDLK_z ? B_L3 : B_R3; break;
                 case SDLK_ESCAPE:                      /* key-down only; twice within 2 s */
                     if (e.type != SDL_KEYDOWN) break;
                     if (now_seconds() - g_esc_t < 2.0) QUIT("ESC twice");

@@ -1190,7 +1190,10 @@ int   mono_st_nmodes(int i); const char *mono_st_mode(int i); void mono_st_mode_
 void  mono_st_capture(int i); int mono_st_freeze(int i); void mono_st_toggle_freeze(int i); void mono_st_move(int from, int to);
 int   mono_st_duplicate(int i); void mono_st_remove(int i); int mono_st_add_engine(int eng); int mono_st_npresets(int eng);
 const char *mono_st_preset(int eng, int k); int mono_st_preset_in_stack(int eng, int k); int mono_st_add_preset(int eng, int k);
-void  mono_search_sets(void); void mono_stack_bench(int n); int mono_dj_wheel(int x, int y, int dy);   /* NOFINDER_V1 */
+void  mono_search_sets(void); void mono_stack_bench(int n); int mono_dj_wheel(int x, int y, int dy); int mono_nano_cc(int cc, int val); void mono_nano_reset(void); void mono_nano_learn(void); const char *od2_data_dir(void);   /* NANO_V1 */
+int   mono_image_remove(int i); int mono_image_undo(void);   /* IMGDEL_V1 */
+int   mono_undo(void); void mono_undo_push_image(void);   /* UNDO_V1 */
+int   mono_midimap_cc(int cc, int val, const char *dev); void mono_midimap_toggle(void); int mono_midimap_on(void);   /* MIDIMAP_V1 */   /* NOFINDER_V1 */
 void  mono_st_defaults(int i); void mono_st_save(void); const char *mono_st_engname(int e);
 enum { EN_ORGANIC, EN_DATAMOSH, EN_TIME, EN_KALEIDO, EN_MIRROR, EN_THERMAL, EN_FEEDBACK, EN_INVERT, EN_HUE, EN_N };
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
