@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <ctype.h>
 
+static void mono_controls_show(void);
 static const Col DJ_OR = { 255, 106, 31, 255 }, DJ_DIM = { 150, 146, 156, 255 };
 
 /* ---- shared: header and the two deck strips at the bottom -------------- */
@@ -376,7 +377,7 @@ static void ss_button(int act, int r) {
         break;
     case SB_KEYS: g_ss.kb = !g_ss.kb; break;
     case SB_SOULSEEK: mono_open_soulseek(); break;
-    case SB_SETTINGS: mono_open_settings(); break;
+    case SB_SETTINGS: mono_controls_show(); break;   /* MONOPAD_V1: CONTROLS (MORE there = the old settings) */
     case SB_CLEARQ: g_ss.q[0] = 0; g_ss.sel = 0; g_ss.scroll = 0; break;
     }
 }
@@ -814,10 +815,15 @@ static int inst_touch_down(DjHit *h, int x, int y) {
     return 0;
 }
 #include "monolith_visual.inc"   /* STACK_V1 */
+#include "monolith_macros.inc"   /* MONOPAD_V1 */
+#include "monolith_controls.inc"
+#include "monolith_gamepad.inc"
+static int mono_macros_up(void) { return g_mac.open && !g_ctl_open; }
 void mono_search_sets(void) { mono_tab_set(TAB_SEARCH); g_ss.mode = SM_SETS; g_ss.sel = sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; }   /* NOFINDER_V1 */
 static int tabs_touch_down(DjHit *h, int x, int y) {
     if (inst_touch_down(h, x, y)) return 1;
     if (vis_touch_down(h, x, y)) return 1;
+    if (macros_touch_down(h, x, y) || controls_touch_down(h, x, y)) return 1;
     switch (h->kind) {
     case HT_SMODE: g_ss.mode = h->a; g_ss.sel = h->a == SM_FOLDERS && g_lib.n > 1 && g_lib.e[0].kind == LIB_UP ? 1 : h->a == SM_SETS && sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; g_ss.sig = 0; return 1;
     case HT_SBAR: g_ss.kb = 1; return 1;
@@ -871,7 +877,7 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
     return 0;
 }
 static int tabs_touch_move(int x, int y) {
-    if (vis_touch_move(x, y)) return 1;
+    if (vis_touch_move(x, y) || macros_touch_move(x, y)) return 1;
     switch (g_djdrag.kind) {
     case HT_SROW: {
         int dy = y - g_djdrag.y;
@@ -887,7 +893,7 @@ static int tabs_touch_move(int x, int y) {
 }
 static void tabs_touch_up(int x, int y) {
     (void)x;
-    vis_touch_up();
+    vis_touch_up(); macros_touch_up();
     if (g_djdrag.kind == HT_FXPAD) live_fx(g_djdrag.a, 0);
     if (g_djdrag.kind == HT_SROW && !g_ss.moved) {
         int r = (int)((y / g_djsy - S_LY) / S_RH) + (int)(g_ss.scroll / S_RH + 0.5f);

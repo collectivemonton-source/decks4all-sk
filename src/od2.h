@@ -740,6 +740,9 @@ enum {
     ACT_A_JOG, ACT_B_JOG, ACT_A_JOG64, ACT_B_JOG64,
     ACT_AUTOMIX,                                          /* automix.c: AUTOMIX on / off */
     ACT_SETS,                                             /* SETS_V1: open the SETS screen */
+    /* MONOPAD_V1: hold = the edit keeps running, release = the song goes on clean */
+    ACT_A_HJUMP, ACT_A_HROLL, ACT_A_HHOOK, ACT_A_HFAST, ACT_B_HJUMP, ACT_B_HROLL, ACT_B_HHOOK, ACT_B_HFAST,
+    ACT_IMG_PREV, ACT_IMG_NEXT, ACT_IMG_AUTO, ACT_LAYER_PREV, ACT_LAYER_NEXT, ACT_LAYER_EYE, ACT_LAYER_WET_UP, ACT_LAYER_WET_DOWN,
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -751,6 +754,27 @@ int         mapping_layer_used(int layer);                /* any button on that 
 extern MidiBind g_midi_map[NACT];
 extern float    g_midi_fx[2];                             /* MIDI FX knobs, -1..1 */
 const char *action_name(int act);
+const char *action_key(int act);
+/* MONOPAD_V1: per-tab button maps (6 tabs x 3 layers) + 4 SELECT macro pages, data/monolith_pad.conf */
+#define MP_TABS 6
+#define MP_PAGES 4
+int   monopad_action(int tab, int layer, int btn);
+int   monopad_macro_action(int page, int btn);
+void  monopad_set(int tab, int layer, int btn, int act);   /* tab -1 = macro page 'layer' */
+int   monopad_default(int tab, int layer, int btn);
+int   monopad_differs(int tab, int layer, int btn);        /* not the same as DJ */
+void  monopad_tab_defaults(int tab);
+void  monopad_copy_to_all(int tab);
+void  monopad_load(const char *data_dir);
+void  monopad_save(void);
+void  monopad_press(int btn, int act);                     /* run act for this button (held until release) */
+void  monopad_tick(float lx, float ly);                    /* every frame: held edits + left stick */
+int   monopad_hyper_held(int k);                           /* the edit held on deck k (ACT_A_H*), 0 none */
+/* MONOPAD_V1 screens (monolith_macros.inc / monolith_controls.inc) */
+int   mono_macros_open(void); void mono_macros_toggle(void); int mono_macros_page(void);
+int   mono_controls_open(void); void mono_controls_button(int b); void mono_quit(void);
+void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); int mono_gamepad_editing(void);
+void  monopad_hyper_info(int k, char *size, int sn, char *to, int tn, float *s01, float *t01);
 int         action_deck(int act);                         /* 0 A, 1 B, -1 neither */
 int         action_continuous(int act);
 void        mapping_defaults(void);

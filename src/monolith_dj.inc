@@ -8,12 +8,13 @@ enum { TAB_DJ, TAB_LIVE, TAB_VISUAL, TAB_SAMPLER, TAB_808, TAB_SEARCH, NTABS };
 #define BEAT_NAME "BEAT"   /* NAME_V1: the 808 channel's name, one place to change it */
 static const char *TAB_NAME[NTABS] = { "DJ", "LIVE", "VISUAL", "SAMPLER", BEAT_NAME, "SEARCH" };
 static int g_mono_tab = TAB_DJ;
+static int g_ctl_open;                            /* MONOPAD_V1: CONTROLS is up (monolith_controls.inc) */
 static int g_dj_8x8;                              /* 0: two 4x4 grids, 1: one 8x8 */
 static int g_dj_bank[2];                          /* 0: clips 1-4, 1: clips 5-8 */
 
 void mono_tab_set(int t) {
     if (t < 0) t = NTABS - 1; if (t >= NTABS) t = 0;
-    g_mono_tab = t;
+    g_mono_tab = t; g_ctl_open = 0;
 }
 void mono_tab_step(int d) { mono_tab_set(g_mono_tab + d); }
 int  mono_tab(void) { return g_mono_tab; }
@@ -43,7 +44,7 @@ static struct { int kind, a, b, x, w, y, h; } g_djdrag = { -1, 0, 0, 0, 0, 0, 0 
 static int  tabs_touch_down(DjHit *h, int x, int y);   /* TABS_V1, monolith_tabs.inc */
 static int  tabs_touch_move(int x, int y);
 static void tabs_touch_up(int x, int y);
-static void draw_tab_body(void);
+static void draw_gamepad(void); static void draw_tab_body(void); static void draw_controls(void); static void draw_macros(void); static void dj_strip(int k, int y, int h);
 static void dj_header(const char *label, const char *title, const char *sub);
 
 static void dj_panel(int x, int y, int w, int h, int a) { cola(DJ_PANEL, (Uint8)a); fill(x, y, w, h); }
@@ -438,8 +439,11 @@ static void dj_808(void) {
 }
 
 /* top bar: MONOLITH, 4X4 / 8X8, tabs */
+static void macros_topbar(void); static void controls_topbar(void); static int mono_macros_up(void);
 static void dj_topbar(void) {
-    if (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL) {
+    int over = g_ctl_open || mono_macros_up();          /* MONOPAD_V1: MACROS / CONTROLS over the tab */
+    if (g_ctl_open) controls_topbar(); else if (over) macros_topbar();
+    if (!over && (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL)) {
     if (g_inst.open) {                                  /* INST_V1: the instrument's name in the corner */
         char nm[48]; snprintf(nm, sizeof nm, "%c \xC2\xB7 %s", 'A' + g_inst.t, groove_kind_name(g_inst.g, g_inst.t));
         dj_panel(UX(24), UY(4), UX(440), UY(72), 236);
@@ -451,15 +455,16 @@ static void dj_topbar(void) {
     text(F_BOLD, UF(31), UX(44), UY(20), WHITE_, "MONOLITH");
     }
     }
-    for (int b = 0; b < 2 && g_mono_tab == TAB_DJ && !g_inst.open; b++) {
+    for (int b = 0; b < 2 && g_mono_tab == TAB_DJ && !g_inst.open && !over; b++) {
         int x = UX(330 + 72 * b), on = g_mono_tab == TAB_DJ && g_dj_8x8 == b;
         if (on) { col(WHITE_); fill(x, UY(4), UX(72), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(72), UY(72)); }
         text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
         dj_hit(x, UY(4), UX(72), UY(72), HT_GRIDMODE, b, 0, 0);
     }
     for (int t = 0; t < NTABS; t++) {
-        int x = UX(566 + 116 * t), on = g_mono_tab == t;
+        int x = UX(566 + 116 * t), on = g_mono_tab == t && !over;
         if (on) { col(WHITE_); fill(x, UY(4), UX(110), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(110), UY(72)); }
+        if (over && g_mono_tab == t) { col(WHITE_); fill(x, UY(71), UX(110), UY(5)); }
         text_c(F_SEMI, UF(22), x + UX(55), UY(27), on ? BLACK_ : WHITE_, TAB_NAME[t]);
         dj_hit(x, UY(4), UX(110), UY(72), HT_TAB, t, 0, 0);
     }
@@ -478,12 +483,15 @@ static void draw_mono_dj(void) {
     g_ndjhit = 0;
     dj_veil();
     dj_topbar();
+    if (g_ctl_open) { draw_controls(); dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72)); draw_gamepad(); return; }   /* MONOPAD_V1 */
+    if (mono_macros_up()) { draw_macros(); draw_gamepad(); return; }
     if (g_mono_tab == TAB_DJ) {
         if (g_inst.open) dj_inst();                 /* INST_V1 */
         else if (g_dj_8x8) dj_grid8();
         else { dj_deck(0); dj_deck(1); dj_console(); }
         if (!g_inst.open) dj_808();
     } else draw_tab_body();                            /* TABS_V1 */
+    draw_gamepad();                                    /* MONOPAD_V1 */
 }
 
 /* touch on the DJ tab. what: 0 down, 1 move, 2 up. Returns 1 if used. */

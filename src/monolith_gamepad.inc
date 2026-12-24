@@ -1,0 +1,154 @@
+/* MONOPAD_V1: gamepad mode (START + SELECT 5 s): use everything with the pad alone.
+ * The focus moves over the touch targets of the screen: d-pad = nearest target that way,
+ * A = choose (a fader: A enters, d-pad moves it, A leaves, B puts it back), B = up a level,
+ * LB / RB = tabs. X, Y, LT, RT and the sticks keep their map. */
+static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp;
+int  mono_gamepad_on(void) { return g_gp.on; }
+void mono_gamepad_toggle(void) {
+    g_gp.on = !g_gp.on; g_gp.edit = 0;
+    if (g_gp.on) g_gp.card_ms = SDL_GetTicks(); else g_gp.card_ms = 0;
+    ui_toast(g_gp.on ? "GAMEPAD MODE ON  (START + SELECT 5 s: OFF)" : "GAMEPAD MODE OFF");
+}
+static int gp_drag_kind(int k) {
+    return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_SMAC || k == HT_MMAC
+        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF;
+}
+static float gp_get(const DjHit *h) {
+    switch (h->kind) {
+    case HT_KNOB: return dj_knob_get(h->a, h->b);
+    case HT_FADER: return dj_fader_get(h->a);
+    case HT_XF: return g_eng.xfade;
+    case HT_808LVL: return f808_get();
+    case HT_8SL: return t8_sl_get(h->a);
+    case HT_ISL: { char id[24]; inst_id(id, sizeof id, h->a); return groove_param_get(id); }
+    case HT_SMAC: case HT_MMAC: return sampler_macro_get(h->a);
+    case HT_VWET: return mono_st_wet(h->a);
+    case HT_VPAR: return h->a < 0 ? mono_st_wet(mono_st_sel()) : mono_st_par01(mono_st_sel(), h->a);
+    case HT_VDJF: return g_mono.held[h->a] || g_mono.lock[h->a] ? g_mono.ovr[h->a] : djf_val(h->a);
+    }
+    return 0;
+}
+static void gp_set(const DjHit *h, float v) {
+    v = v < 0 ? 0 : v > 1 ? 1 : v;
+    switch (h->kind) {
+    case HT_KNOB: dj_knob_set(h->a, h->b, v); break;
+    case HT_FADER: dj_fader_set(h->a, v); break;
+    case HT_XF: g_eng.xfade = v; break;
+    case HT_808LVL: f808_set(v); break;
+    case HT_8SL: t8_sl_set(h->a, v); break;
+    case HT_ISL: inst_sl_set(h->a, v); break;
+    case HT_SMAC: case HT_MMAC: sampler_macro_set(h->a, v); break;
+    case HT_VWET: mono_st_set_wet(h->a, v); break;
+    case HT_VPAR: if (h->a < 0) mono_st_set_wet(mono_st_sel(), v); else mono_st_parset01(mono_st_sel(), h->a, v); break;
+    case HT_VDJF: g_mono.ovr[h->a] = v; g_mono.held[h->a] = 1; g_mono.rel_at[h->a] = 0; break;
+    }
+}
+static int gp_find(void) {                     /* the focused target in this frame's list */
+    if (!g_ndjhit) return -1;
+    int best = -1; float bd = 1e18f;
+    for (int i = 0; i < g_ndjhit; i++) {
+        DjHit *h = &g_djhit[i];
+        float cx = h->x + h->w / 2.f, cy = h->y + h->h / 2.f, d = (cx - g_gp.fx) * (cx - g_gp.fx) + (cy - g_gp.fy) * (cy - g_gp.fy);
+        if (g_gp.has && h->kind == g_gp.kind && h->a == g_gp.a && h->b == g_gp.b) d *= 0.01f;   /* the same target wins */
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+static void gp_take(int i) { DjHit *h = &g_djhit[i]; g_gp.has = 1; g_gp.kind = h->kind; g_gp.a = h->a; g_gp.b = h->b; g_gp.fx = h->x + h->w / 2.f; g_gp.fy = h->y + h->h / 2.f; }
+static void gp_move(int dx, int dy) {
+    int cur = gp_find(); if (cur < 0) return;
+    DjHit *c = &g_djhit[cur]; float cx = c->x + c->w / 2.f, cy = c->y + c->h / 2.f;
+    int best = -1; float bs = 1e18f;
+    for (int i = 0; i < g_ndjhit; i++) {
+        DjHit *h = &g_djhit[i]; if (i == cur) continue;
+        if (h->x == c->x && h->y == c->y && h->w == c->w && h->h == c->h) continue;
+        float hx = h->x + h->w / 2.f, hy = h->y + h->h / 2.f, p = dx ? (hx - cx) * dx : (hy - cy) * dy, q = dx ? fabsf(hy - cy) : fabsf(hx - cx);
+        /* edges must be past the current box in that direction */
+        if (dx > 0 && h->x < c->x + c->w - 2) continue; if (dx < 0 && h->x + h->w > c->x + 2) continue;
+        if (dy > 0 && h->y < c->y + c->h - 2) continue; if (dy < 0 && h->y + h->h > c->y + 2) continue;
+        if (p <= 0) continue;
+        float sc = p + q * 2.5f;
+        if (sc < bs) { bs = sc; best = i; }
+    }
+    if (best >= 0) gp_take(best);
+}
+static int gp_back(void) {                    /* B outside a fader: up one level */
+    if (g_ctl_open) { if (g_ctl.btn >= 0) g_ctl.btn = -1; else g_ctl_open = 0; return 1; }
+    if (g_mac.open) { g_mac.open = 0; return 1; }
+    if (g_mono_tab == TAB_VISUAL && g_vis.add) { g_vis.add = 0; return 1; }
+    if (g_mono_tab == TAB_DJ && g_inst.open) { g_inst.open = 0; return 1; }
+    return 1;
+}
+/* a pad button in gamepad mode; 1 = used here (the map does not run) */
+int mono_gamepad_press(int b) {
+    if (!g_gp.on) return 0;
+    g_gp.card_ms = 0;
+    int i = gp_find();
+    if (g_gp.edit) {
+        if (i < 0) { g_gp.edit = 0; return 1; }
+        DjHit *h = &g_djhit[i];
+        if (b == B_UP || b == B_RIGHT) { gp_set(h, gp_get(h) + .02f); return 1; }
+        if (b == B_DOWN || b == B_LEFT) { gp_set(h, gp_get(h) - .02f); return 1; }
+        if (b == B_B || b == B_A) {                  /* the Ally's A keeps it, B puts it back */
+            if (b == B_A) gp_set(h, g_gp.orig);
+            if (h->kind == HT_VDJF) { g_mono.held[h->a] = 0; if (!g_mono.lock[h->a]) g_mono.rel_at[h->a] = now_seconds(); }
+            g_gp.edit = 0; return 1;
+        }
+        return b != B_Y && b != B_X && b != B_L2 && b != B_R2 && b != B_SELECT && b != B_START;
+    }
+    switch (b) {
+    case B_UP: gp_move(0, -1); return 1;
+    case B_DOWN: gp_move(0, 1); return 1;
+    case B_LEFT: gp_move(-1, 0); return 1;
+    case B_RIGHT: gp_move(1, 0); return 1;
+    case B_L1: case B_R1: {
+        g_gp.tfx[g_mono_tab] = g_gp.fx; g_gp.tfy[g_mono_tab] = g_gp.fy; g_gp.thas[g_mono_tab] = 1;
+        mono_tab_step(b == B_L1 ? -1 : 1);
+        if (g_gp.thas[g_mono_tab]) { g_gp.fx = g_gp.tfx[g_mono_tab]; g_gp.fy = g_gp.tfy[g_mono_tab]; } else { g_gp.fx = SCREEN_W / 2.f; g_gp.fy = SCREEN_H / 3.f; }
+        g_gp.has = 0; return 1; }
+    case B_B: {                                       /* the Ally's A: choose */
+        if (i < 0) return 1;
+        DjHit h = g_djhit[i]; gp_take(i);
+        if (gp_drag_kind(h.kind)) { g_gp.orig = gp_get(&h); g_gp.edit = 1; return 1; }
+        int cx = h.x + h.w / 2, cy = h.y + h.h / 2;
+        mono_dj_touch(cx, cy, 0); mono_dj_touch(cx, cy, 2);
+        return 1; }
+    case B_A: return gp_back();                       /* the Ally's B: back */
+    }
+    return 0;
+}
+int mono_gamepad_editing(void) { return g_gp.on && g_gp.edit; }
+static void gp_frame(int x, int y, int w, int h, int t, Col c) { col(c); fill(x, y, w, t); fill(x, y + h - t, w, t); fill(x, y, t, h); fill(x + w - t, y, t, h); }
+static void draw_gamepad(void) {
+    if (!g_gp.on) return;
+    if (!g_gp.has && g_ndjhit) { g_gp.fx = SCREEN_W / 2.f; g_gp.fy = SCREEN_H / 3.f; int i = gp_find(); if (i >= 0) gp_take(i); }
+    int i = gp_find();
+    const Col FOC = { 0xd8, 0xff, 0x3e, 255 };
+    if (i >= 0) {
+        DjHit *h = &g_djhit[i]; gp_take(i);
+        int o = UX(3), t = UX(5);
+        gp_frame(h->x - o - t - o, h->y - o - t - o, h->w + 2 * (o + t + o), h->h + 2 * (o + t + o), o, BLACK_);
+        gp_frame(h->x - o - t, h->y - o - t, h->w + 2 * (o + t), h->h + 2 * (o + t), t, FOC);
+        gp_frame(h->x - o, h->y - o, h->w + 2 * o, h->h + 2 * o, o, BLACK_);
+        if (g_gp.edit) {
+            int bw = UX(196), bh = UY(96), bx = h->x + h->w + UX(14), by = h->y + h->h / 2 - bh / 2;
+            if (bx + bw > SCREEN_W) bx = h->x - bw - UX(14); if (bx < 0) bx = UX(8);
+            if (by < UY(80)) by = UY(80); if (by + bh > UY(570)) by = UY(570) - bh;
+            col(BLACK_); fill(bx, by, bw, bh); gp_frame(bx, by, bw, bh, UX(3), FOC);
+            char vb[16]; snprintf(vb, sizeof vb, "%d", (int)lroundf(gp_get(h) * 100));
+            text_c(F_BOLD, UF(40), bx + bw / 2.f, by + UY(10), FOC, vb);
+            text_c(F_SEMI, UF(13), bx + bw / 2.f, by + bh - UY(24), WHITE_, "D-PAD MOVES  A KEEPS  B UNDO");
+        }
+    }
+    /* a chip between the header and the tabs */
+    col(BLACK_); fill(UX(480), UY(4), UX(82), UY(72)); gp_frame(UX(480), UY(4), UX(82), UY(72), UX(3), FOC);
+    text_c(F_BOLD, UF(15), UX(521), UY(18), FOC, "GAMEPAD"); text_c(F_BOLD, UF(15), UX(521), UY(42), FOC, "MODE");
+    if (g_gp.card_ms && SDL_GetTicks() - g_gp.card_ms < 4000) {
+        cola(BLACK_, 184); fill(0, 0, SCREEN_W, SCREEN_H);
+        int x = UX(400), y = UY(150), w = UX(480), h = UY(400);
+        col(BLACK_); fill(x, y, w, h); gp_frame(x, y, w, h, UX(5), FOC);
+        text_c(F_BOLD, UF(34), x + w / 2.f, y + UY(30), FOC, "GAMEPAD MODE");
+        static const char *L[] = { "D-PAD  MOVES BETWEEN CONTROLS", "A  CHOOSES / CHANGES A VALUE", "B  GOES BACK", "LB / RB  CHANGE TAB", "X, Y, LT, RT, STICKS  AS ALWAYS", "START + SELECT 5 s  TO LEAVE" };
+        for (int k = 0; k < 6; k++) text_c(F_SEMI, UF(19), x + w / 2.f, y + UY(100 + k * 44), WHITE_, L[k]);
+    }
+}
