@@ -1157,6 +1157,18 @@ float mono_layer_wet(int i);
 int   mono_layer_sel(void);
 void  mono_layer_tap(int i);
 void  mono_layer_set_wet(float v);
+/* STACK_V1: the FX layer stack (monolith_stack.inc). Index -1 = DJ FX */
+int   mono_st_count(void); const char *mono_st_name(int i); const char *mono_st_engine(int i); int mono_st_eng(int i);
+int   mono_st_on(int i); float mono_st_wet(int i); void mono_st_set_on(int i, int on); void mono_st_set_wet(int i, float v);
+int   mono_st_sel(void); void mono_st_select(int i); int mono_st_npar(int i); const char *mono_st_parname(int i, int k);
+float mono_st_par01(int i, int k); void mono_st_parset01(int i, int k, float v); void mono_st_partext(int i, int k, char *b, int n);
+int   mono_st_nmodes(int i); const char *mono_st_mode(int i); void mono_st_mode_step(int i, int d); void mono_st_trigger(int i);
+void  mono_st_capture(int i); int mono_st_freeze(int i); void mono_st_toggle_freeze(int i); void mono_st_move(int from, int to);
+int   mono_st_duplicate(int i); void mono_st_remove(int i); int mono_st_add_engine(int eng); int mono_st_npresets(int eng);
+const char *mono_st_preset(int eng, int k); int mono_st_preset_in_stack(int eng, int k); int mono_st_add_preset(int eng, int k);
+void  mono_search_sets(void); void mono_stack_bench(int n);   /* NOFINDER_V1 */
+void  mono_st_defaults(int i); void mono_st_save(void); const char *mono_st_engname(int e);
+enum { EN_ORGANIC, EN_DATAMOSH, EN_TIME, EN_KALEIDO, EN_MIRROR, EN_THERMAL, EN_FEEDBACK, EN_INVERT, EN_HUE, EN_N };
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
 const char *mono_image_dir(void);
 int  mono_image_count(void);

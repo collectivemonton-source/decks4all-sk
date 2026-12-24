@@ -1431,8 +1431,12 @@ static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
     /* PADMAP_V1: in MONOLITH every way into the old finder lands on SEARCH, except
      * the explicit SOULSEEK button (and Claude's remote search), which keep the launcher */
-    if (g_mono.on && g_ui.browser && !g_br_allow && !g_ui.settings) { g_ui.browser = 0; g_sk.open = 0; mono_tab_set(5); }
+    /* NOFINDER_V1: in MONOLITH the old track finder never shows. Only its Soulseek panel and SETTINGS
+     * are still allowed; closing them goes back to SEARCH, not to the old list. */
+    if (g_mono.on && g_ui.browser && !g_ui.settings && !(g_sk.open && g_br_allow)) { g_ui.browser = 0; g_sk.open = 0; g_br_allow = 0; mono_tab_set(5); }
     if (!g_ui.browser) g_br_allow = 0;
+    if (g_mono.on && g_ui.sets_open && !g_ui.sets_ren) { g_ui.sets_open = 0; mono_search_sets(); }   /* the old SETS screen -> SEARCH > SETS */
+    if (!g_mono.on && !getenv("OD2_MONO")) g_mono.on = 1;   /* NOFINDER_V1: no way back to the classic decks view */
     if (g_quit_hold) {                                 /* MONOLITH: quitting needs SELECT+START held 2 s */
         if (!g_held[B_SELECT] || !g_held[B_START]) g_quit_hold = 0;
         else if (now - g_quit_hold >= 2000) {
@@ -1940,6 +1944,7 @@ static void run_cmd(const char *c) {
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
     else if (IS("mpick")) mono_pick((int)v);
     else if (IS("mhelp")) mono_help_toggle();
+    else if (IS("stackbench")) mono_stack_bench((int)v);
     else if (IS("mpaste")) { char pm[160]; mono_paste(pm, sizeof pm); od2_log("mpaste: %s", pm); fprintf(stderr, "mpaste: %s\n", pm); fflush(stderr); }
     else if (IS("mlayer")) mono_layer_tap((int)v);                        /* LAYERS_V1 test */
     else if (IS("mwet")) mono_layer_set_wet((float)v);                              /* PICK_V1 test */
@@ -2642,7 +2647,7 @@ int main(int argc, char **argv) {
                     if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_tab_step(e.key.keysym.sym == SDLK_F2 ? 1 : -1);
                     break;
                 case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
-                    if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }
+                    if (e.type == SDL_KEYDOWN && getenv("OD2_MONO")) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }
                     break;
                 case SDLK_F10:                         /* SWAP_V1: swap the two monitors */
                     if (e.type == SDL_KEYDOWN) mono_screens_swap();

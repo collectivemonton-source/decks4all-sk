@@ -252,11 +252,13 @@ int mono_paste(char *msg, size_t n) {
     else snprintf(msg, n, "NO IMAGE ON THE CLIPBOARD (copy a picture or a .png / .jpg file)");
     return added;
 }
+static void stack_load(const char *dir);   /* STACK_V1, in monolith_stack.inc */
 void mono_init(const char *data_dir) {
     if (g_ready) return;
     g_ready = 1;
     g_mono.on = getenv("OD2_MONO") ? atoi(getenv("OD2_MONO")) : 1;
     g_mono.drag = -1;
+    stack_load(data_dir && *data_dir ? data_dir : ".");   /* STACK_V1 */
     const char *base = SDL_GetBasePath();
     if (base) { snprintf(g_cand[0], sizeof g_cand[0], "%smonolith/images", base); SDL_free((void *)base); }
     if (data_dir && *data_dir) snprintf(g_cand[1], sizeof g_cand[1], "%s/monolith/images", data_dir);
@@ -338,34 +340,18 @@ static void read_deck(int k, double now, DeckIn *o) {
     if (t->stem && d->stem_mute[STEM_DRM]) o->kick = 0;
 }
 
-/* ---- LAYERS_V1: FX layers stacked on top of the mix, each with its dry / wet ---- */
+/* ---- LAYERS_V1 -> STACK_V1: the six MONOLITH FX are now engines of the layer stack ---- */
 static const char *LNAME[MONO_NLAYER] = { "KALEIDO", "MIRROR", "THERMAL", "FEEDBACK", "INVERT", "HUE" };
-static int   g_lon[MONO_NLAYER];
-static float g_lwet[MONO_NLAYER] = { 1, 1, 0.8f, 0.6f, 1, 1 };
-static int   g_lsel = -1;
 static uint32_t g_fb[MW * MH], g_ltmp[MW * MH];
-const char *mono_layer_name(int i) { return i >= 0 && i < MONO_NLAYER ? LNAME[i] : ""; }
-int   mono_layer_on(int i) { return i >= 0 && i < MONO_NLAYER && g_lon[i]; }
-float mono_layer_wet(int i) { return i >= 0 && i < MONO_NLAYER ? g_lwet[i] : 0; }
-int   mono_layer_sel(void) { return g_lsel; }
-void  mono_layer_tap(int i) {                            /* off -> on + selected; on + selected -> off; on -> selected */
-    if (i < 0 || i >= MONO_NLAYER) return;
-    if (!g_lon[i]) { g_lon[i] = 1; g_lsel = i; if (i == 3) memcpy(g_fb, g_out, sizeof g_fb); }
-    else if (g_lsel == i) { g_lon[i] = 0; g_lsel = -1; for (int k = 0; k < MONO_NLAYER; k++) if (g_lon[k]) g_lsel = k; }
-    else g_lsel = i;
-}
-void  mono_layer_set_wet(float v) { if (g_lsel >= 0) g_lwet[g_lsel] = v < 0 ? 0 : v > 1 ? 1 : v; }
 static void blend_into(const uint32_t *fx, float w) {
     if (w >= 0.999f) { memcpy(g_out, fx, sizeof g_out); return; }
     int a = (int)(w * 256), b = 256 - a;
     for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], f = fx[i];
         g_out[i] = RGB_((R_(c) * b + R_(f) * a) >> 8, (G_(c) * b + G_(f) * a) >> 8, (B_(c) * b + B_(f) * a) >> 8); }
 }
-static void fx_layers(double now, float kick) {
-    for (int L = 0; L < MONO_NLAYER; L++) {
-        if (!g_lon[L] || g_lwet[L] < 0.01f) continue;
-        uint32_t *t = g_ltmp;
-        if (L == 0) {                                    /* KALEIDO: 6 mirrored wedges, slowly turning */
+#include "monolith_stack.inc"
+static void en_classic(int which, uint32_t *t, double now, float kick) {
+        if (which == 0) {                                    /* KALEIDO: 6 mirrored wedges, slowly turning */
             float rot = (float)fmod(now * 0.25, 6.2831853), seg = 6.2831853f / 6, cx = MW / 2.f, cy = MH / 2.f;
             for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
                 float dx = (x - cx) / cy, dy = (y - cy) / cy, r = sqrtf(dx * dx + dy * dy), a = atan2f(dy, dx) + rot;
@@ -373,16 +359,16 @@ static void fx_layers(double now, float kick) {
                 int sx = clampi((int)(cx + cosf(a) * r * cy * 1.0f), 0, MW - 1), sy = clampi((int)(cy + sinf(a) * r * cy), 0, MH - 1);
                 t[y * MW + x] = g_out[sy * MW + sx];
             }
-        } else if (L == 1) {                             /* MIRROR: left half folded onto the right */
+        } else if (which == 1) {                             /* MIRROR: left half folded onto the right */
             for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) t[y * MW + x] = g_out[y * MW + (x < MW / 2 ? x : MW - 1 - x)];
-        } else if (L == 2) {                             /* THERMAL: brightness to a heat palette */
+        } else if (which == 2) {                             /* THERMAL: brightness to a heat palette */
             static uint32_t pal[256]; static int built;
             if (!built) { static const int K[6][3] = { { 0, 0, 0 }, { 60, 0, 120 }, { 200, 0, 160 }, { 255, 61, 90 }, { 255, 160, 30 }, { 255, 250, 210 } };
                 for (int i = 0; i < 256; i++) { float f = i / 255.f * 5; int k = (int)f; if (k > 4) k = 4; f -= k;
                     pal[i] = RGB_((int)(K[k][0] + (K[k + 1][0] - K[k][0]) * f), (int)(K[k][1] + (K[k + 1][1] - K[k][1]) * f), (int)(K[k][2] + (K[k + 1][2] - K[k][2]) * f)); }
                 built = 1; }
             for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i]; t[i] = pal[(R_(c) * 77 + G_(c) * 150 + B_(c) * 29) >> 8]; }
-        } else if (L == 3) {                             /* FEEDBACK: the last frame zoomed in under this one: a tunnel */
+        } else if (which == 3) {                             /* FEEDBACK: the last frame zoomed in under this one: a tunnel */
             float z = 1.04f + kick * 0.06f, cx = MW / 2.f, cy = MH / 2.f;
             for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
                 int sx = clampi((int)(cx + (x - cx) / z), 0, MW - 1), sy = clampi((int)(cy + (y - cy) / z), 0, MH - 1);
@@ -390,7 +376,7 @@ static void fx_layers(double now, float kick) {
                 t[y * MW + x] = RGB_(clampi((R_(f) * 220 >> 8) + (R_(c) >> 2), 0, 255), clampi((G_(f) * 220 >> 8) + (G_(c) >> 2), 0, 255), clampi((B_(f) * 220 >> 8) + (B_(c) >> 2), 0, 255));
             }
             memcpy(g_fb, t, sizeof g_fb);
-        } else if (L == 4) {                             /* INVERT */
+        } else if (which == 4) {                             /* INVERT */
             for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i]; t[i] = RGB_(255 - R_(c), 255 - G_(c), 255 - B_(c)); }
         } else {                                         /* HUE: colours turning around the wheel */
             float a = (float)fmod(now * 0.6, 6.2831853), ca = cosf(a), sa = sinf(a);
@@ -400,9 +386,28 @@ static void fx_layers(double now, float kick) {
             for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i]; float r = R_(c), g = G_(c), b = B_(c);
                 t[i] = RGB_(clampi((int)(m00 * r + m01 * g + m02 * b), 0, 255), clampi((int)(m10 * r + m11 * g + m12 * b), 0, 255), clampi((int)(m20 * r + m21 * g + m22 * b), 0, 255)); }
         }
-        blend_into(t, g_lwet[L]);
-    }
 }
+/* the LIVE tab's six layer buttons: each one is the first stack layer of that engine (added if missing) */
+static int classic_find(int i) { for (int k = 0; k < g_nst; k++) if (g_st[k].eng == EN_KALEIDO + i) return k; return -1; }
+static int g_lsel = -1;
+const char *mono_layer_name(int i) { return i >= 0 && i < MONO_NLAYER ? LNAME[i] : ""; }
+int   mono_layer_on(int i) { int k = classic_find(i); return k >= 0 && g_st[k].on; }
+float mono_layer_wet(int i) { int k = classic_find(i); return k >= 0 ? g_st[k].wet : 0; }
+int   mono_layer_sel(void) { return g_lsel; }
+void  mono_layer_tap(int i) {                            /* off -> on + selected; on + selected -> off; on -> selected */
+    if (i < 0 || i >= MONO_NLAYER) return;
+    int k = classic_find(i);
+    if (k < 0) { SLayer *L = stack_add(EN_KALEIDO + i, NULL, i == 2 ? .8f : i == 3 ? .6f : 1, 0); if (!L) return; k = g_nst - 1; }
+    if (!g_st[k].on) { g_st[k].on = 1; g_lsel = i; if (i == 3) memcpy(g_fb, g_out, sizeof g_fb); }
+    else if (g_lsel == i) { g_st[k].on = 0; g_lsel = -1; for (int j = 0; j < MONO_NLAYER; j++) if (mono_layer_on(j)) g_lsel = j; }
+    else g_lsel = i;
+}
+static void classic_set(int i, int on, float wet) {   /* looks: on / off (and wet if > 0) of a classic layer */
+    int k = classic_find(i);
+    if (k < 0) { if (!on) return; if (!stack_add(EN_KALEIDO + i, NULL, 1, 0)) return; k = g_nst - 1; }
+    g_st[k].on = on; if (wet > 0) g_st[k].wet = wet;
+}
+void  mono_layer_set_wet(float v) { int k = g_lsel >= 0 ? classic_find(g_lsel) : -1; if (k >= 0) g_st[k].wet = v < 0 ? 0 : v > 1 ? 1 : v; }
 
 /* ---- one deck's layer ------------------------------------------------------- */
 static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
@@ -520,21 +525,21 @@ static void look_store(int img) {
     if (img < 0 || img >= g_nimg || !g_names[img]) return;
     int lock = 0, lon = 0;
     for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) lock |= 1 << i;
-    for (int i = 0; i < MONO_NLAYER; i++) if (g_lon[i]) lon |= 1 << i;
+    for (int i = 0; i < MONO_NLAYER; i++) if (mono_layer_on(i)) lon |= 1 << i;
     MonoLook *L = look_find(g_names[img], lock || lon);
     if (!L) return;
     L->lock = lock; L->lon = lon;
     for (int i = 0; i < MO_N; i++) L->v[i] = g_mono.ovr[i];
-    for (int i = 0; i < MONO_NLAYER; i++) L->lwet[i] = g_lwet[i];
+    for (int i = 0; i < MONO_NLAYER; i++) L->lwet[i] = mono_layer_wet(i);
     looks_save();
 }
 static void look_apply(int img) {          /* LOOKS_V2: no saved look = keep what is on now */
     MonoLook *L = img >= 0 && img < g_nimg && g_names[img] ? look_find(g_names[img], 0) : NULL;
     if (!L || !(L->lock || L->lon)) return;
     for (int i = 0; i < MO_N; i++) { g_mono.lock[i] = 0; }
-    for (int i = 0; i < MONO_NLAYER; i++) g_lon[i] = 0;
+    for (int i = 0; i < MONO_NLAYER; i++) classic_set(i, 0, 0);
     for (int i = 0; i < MO_N; i++) if (L->lock >> i & 1) { g_mono.lock[i] = 1; g_mono.ovr[i] = L->v[i]; }
-    for (int i = 0; i < MONO_NLAYER; i++) { g_lon[i] = L->lon >> i & 1; g_lwet[i] = L->lwet[i] > 0 ? L->lwet[i] : g_lwet[i]; }
+    for (int i = 0; i < MONO_NLAYER; i++) classic_set(i, L->lon >> i & 1, L->lwet[i]);
 }
 static void looks_track(int img) {
     if (!g_looks_loaded) looks_load();
@@ -546,12 +551,12 @@ static void looks_track(int img) {
 /* tap the current image again: its look goes back to the music (no locks, no layers) */
 void mono_look_reset(void) {
     for (int i = 0; i < MO_N; i++) { g_mono.lock[i] = 0; g_mono.held[i] = 0; g_mono.rel_at[i] = 0; }
-    for (int i = 0; i < MONO_NLAYER; i++) g_lon[i] = 0;
+    for (int i = 0; i < MONO_NLAYER; i++) classic_set(i, 0, 0);
     if (g_look_cur >= 0) look_store(g_look_cur);
 }
 int mono_look_saved(int img) {
     if (img < 0 || img >= g_nimg || !g_names[img]) return 0;
-    if (img == g_look_cur) { for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) return 1; for (int i = 0; i < MONO_NLAYER; i++) if (g_lon[i]) return 1; return 0; }
+    if (img == g_look_cur) { for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) return 1; for (int i = 0; i < MONO_NLAYER; i++) if (mono_layer_on(i)) return 1; return 0; }
     MonoLook *L = look_find(g_names[img], 0); return L && (L->lock || L->lon);
 }
 
@@ -576,6 +581,7 @@ void mono_update(float dt, double now) {
         uint32_t a = in[0].w > 0.001f ? g_lay[0][i] : 0, b = in[1].w > 0.001f ? g_lay[1][i] : 0;
         g_out[i] = RGB_((int)(R_(a) * wa + R_(b) * wb), (int)(G_(a) * wa + G_(b) * wb), (int)(B_(a) * wa + B_(b) * wb));
     }
+    memcpy(g_base, g_out, sizeof g_base);              /* STACK_V1: the mix before the DJ FX */
     { static int primed; if (!primed) { memcpy(g_prev, g_out, sizeof g_prev); primed = 1; } }
     /* stick FX of both decks, weighted by how much each deck is heard */
     float fx[NFX] = { 0 };
@@ -684,7 +690,7 @@ void mono_update(float dt, double now) {
             g_out[i] = RGB_(clampi(R_(c) + a, 0, 255), clampi(G_(c) + a / 2, 0, 255), clampi(B_(c) + a / 3, 0, 255)); }
     }
     memcpy(g_prev, g_out, sizeof g_prev);
-    fx_layers(now, kick);                              /* LAYERS_V1: touch FX layers on top, each with dry / wet */
+    stack_run(now, kick);                              /* STACK_V1: the layer stack on top, top to bottom */
     m.warp = fminf(1, m.warp / 20); m.pixel = fminf(1, (m.pixel - 1) / 15); m.sat = fminf(1, fabsf(m.sat - 1));
     m.split = fminf(1, m.split / 12);
     if (mono_overridden(MO_SAT)) m.sat = g_mono.ovr[MO_SAT];

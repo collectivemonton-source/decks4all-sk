@@ -439,11 +439,7 @@ static void dj_808(void) {
 
 /* top bar: MONOLITH, 4X4 / 8X8, tabs */
 static void dj_topbar(void) {
-    if (g_mono_tab == TAB_VISUAL) {
-        char sub[64]; snprintf(sub, sizeof sub, "IMAGE %d/%d  -  %s", mono_current() + 1, mono_image_count(), mono_auto() ? "FOLLOWS THE CUTS" : "HELD");
-        dj_header("MONOLITH // VISUAL", "VISUAL", sub);
-    }
-    if (g_mono_tab == TAB_DJ) {
+    if (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL) {
     if (g_inst.open) {                                  /* INST_V1: the instrument's name in the corner */
         char nm[48]; snprintf(nm, sizeof nm, "%c \xC2\xB7 %s", 'A' + g_inst.t, groove_kind_name(g_inst.g, g_inst.t));
         dj_panel(UX(24), UY(4), UX(440), UY(72), 236);

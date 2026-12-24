@@ -19,7 +19,7 @@ static float g_djs, g_djsy; static int g_ndjhit;
 int mono_touch(int x, int y, int what) {
     MonoState *g = &g_mono;
     if (!g_mono_help && mono_dj_touch(x, y, what)) return 1;      /* DJTAB_V1: tabs, clips, console */
-    if (mono_tab() != 2 && !g_mono_help) return what == 0;         /* DJ tab: nothing else under the finger */
+    if (!g_mono_help) return what == 0;                              /* STACK_V1: VISUAL is a tab like the others now */
     if (g_mono_help) { if (what == 0) g_mono_help = 0; return 1; }   /* HELP_V1: a tap closes it */
     if (what == 0 && x >= g_mono_helpchip.x && x < g_mono_helpchip.x + g_mono_helpchip.w && y >= g_mono_helpchip.y && y < g_mono_helpchip.y + g_mono_helpchip.h) {
         g_mono_help = 1; return 1;
@@ -159,7 +159,7 @@ static void draw_monolith(void) {
     mono_update(dt, now);
     const int SH = mono_strip_h(), strips = 2 * SH + 4;
     mono_draw(R, 0, 0, SCREEN_W, SCREEN_H);
-    if (mono_tab() != 2 /* TAB_VISUAL */ && !g_mono_help) { draw_mono_dj(); return; }   /* DJTAB_V1 */
+    if (!g_mono_help) { draw_mono_dj(); return; }   /* DJTAB_V1, STACK_V1: VISUAL too */
     const MonoMods *m = &g_mono.mods;
     const int big = SCREEN_H >= 1000;
     if (g_mono_help) { draw_mono_help(big); return; }   /* HELP_V1: alone, text is drawn in its own pass */

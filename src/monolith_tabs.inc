@@ -813,8 +813,11 @@ static int inst_touch_down(DjHit *h, int x, int y) {
     }
     return 0;
 }
+#include "monolith_visual.inc"   /* STACK_V1 */
+void mono_search_sets(void) { mono_tab_set(TAB_SEARCH); g_ss.mode = SM_SETS; g_ss.sel = sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; }   /* NOFINDER_V1 */
 static int tabs_touch_down(DjHit *h, int x, int y) {
     if (inst_touch_down(h, x, y)) return 1;
+    if (vis_touch_down(h, x, y)) return 1;
     switch (h->kind) {
     case HT_SMODE: g_ss.mode = h->a; g_ss.sel = h->a == SM_FOLDERS && g_lib.n > 1 && g_lib.e[0].kind == LIB_UP ? 1 : h->a == SM_SETS && sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; g_ss.sig = 0; return 1;
     case HT_SBAR: g_ss.kb = 1; return 1;
@@ -868,6 +871,7 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
     return 0;
 }
 static int tabs_touch_move(int x, int y) {
+    if (vis_touch_move(x, y)) return 1;
     switch (g_djdrag.kind) {
     case HT_SROW: {
         int dy = y - g_djdrag.y;
@@ -883,6 +887,7 @@ static int tabs_touch_move(int x, int y) {
 }
 static void tabs_touch_up(int x, int y) {
     (void)x;
+    vis_touch_up();
     if (g_djdrag.kind == HT_FXPAD) live_fx(g_djdrag.a, 0);
     if (g_djdrag.kind == HT_SROW && !g_ss.moved) {
         int r = (int)((y / g_djsy - S_LY) / S_RH) + (int)(g_ss.scroll / S_RH + 0.5f);
@@ -899,5 +904,6 @@ static void draw_tab_body(void) {
     case TAB_LIVE: draw_live(); break;
     case TAB_808: draw_808(); break;
     case TAB_SAMPLER: draw_sampler(); break;
+    case TAB_VISUAL: draw_visual(); break;
     }
 }
