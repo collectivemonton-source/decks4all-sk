@@ -80,7 +80,25 @@ static void stack_save(void) {
         fprintf(f, "layer\t%s\t%d\t%d\t%.3f\t%d\t%d", L->name, L->eng, L->on, L->wet, L->mode, L->freeze);
         for (int k = 0; k < 6; k++) fprintf(f, "\t%.4f", L->p[k]);
         fputc('\n', f); }
+    for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) fprintf(f, "djlock\t%d\t%.4f\n", i, g_mono.ovr[i]);   /* AUTOSAVE_V1: locked DJ FX faders */
     fclose(f);
+}
+/* AUTOSAVE_V1: how he left it is how it opens. Any change to the stack (eyes, mix, faders, modes,
+ * order, add/remove) or to a locked DJ FX fader is written 1.5 s after the last touch. */
+static unsigned stack_sig(void) {
+    unsigned h = 2166136261u; const unsigned char *b;
+#define SIG(x) do { b = (const unsigned char *)&(x); for (size_t z = 0; z < sizeof(x); z++) h = (h ^ b[z]) * 16777619u; } while (0)
+    SIG(g_nst); SIG(g_djfx_on); SIG(g_djfx_wet);
+    for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; SIG(L->name); SIG(L->eng); SIG(L->on); SIG(L->mode); SIG(L->freeze); SIG(L->wet); SIG(L->p); }
+    for (int i = 0; i < MO_N; i++) { int l = g_mono.lock[i]; SIG(l); if (l) SIG(g_mono.ovr[i]); }
+#undef SIG
+    return h;
+}
+static unsigned g_sig_saved; static double g_sig_at; static unsigned g_sig_last;
+static void stack_autosave(double now) {
+    unsigned s = stack_sig();
+    if (s != g_sig_last) { g_sig_last = s; g_sig_at = now; return; }
+    if (s != g_sig_saved && now - g_sig_at >= (getenv("OD2_TEST") ? 0 : 1.5)) { stack_save(); g_sig_saved = s; }
 }
 static void stack_load(const char *dir) {
     snprintf(g_stack_path, sizeof g_stack_path, "%s/monolith_fx_stack.txt", dir ? dir : ".");
@@ -91,6 +109,7 @@ static void stack_load(const char *dir) {
     while (fgets(ln, sizeof ln, f)) {
         char nm[64]; int e, on, mo, fr; float w, p[6] = { 0 };
         if (sscanf(ln, "djfx\t%d\t%f", &g_djfx_on, &g_djfx_wet) == 2) continue;
+        { int k; float v; if (sscanf(ln, "djlock\t%d\t%f", &k, &v) == 2) { if (k >= 0 && k < MO_N) { g_mono.lock[k] = 1; g_mono.ovr[k] = v; } continue; } }
         if (sscanf(ln, "layer\t%63[^\t]\t%d\t%d\t%f\t%d\t%d\t%f\t%f\t%f\t%f\t%f\t%f", nm, &e, &on, &w, &mo, &fr, &p[0], &p[1], &p[2], &p[3], &p[4], &p[5]) >= 6 && e >= 0 && e < EN_N) {
             SLayer *L = stack_add(e, nm, w, on); if (!L) break;
             L->mode = mo; L->freeze = fr; memcpy(L->p, p, sizeof p);
@@ -98,6 +117,7 @@ static void stack_load(const char *dir) {
     }
     fclose(f);
     if (!g_nst) stack_default();
+    g_sig_saved = g_sig_last = stack_sig();   /* AUTOSAVE_V1: what was loaded is already on disk */
 }
 
 /* ---- the engines --------------------------------------------------------- */
@@ -214,6 +234,7 @@ static void en_classic(int which, uint32_t *t, double now, float kick);   /* the
 static void stack_run_(double now, float kick);
 static void stack_run(double now, float kick) {   /* OD2_STACK_MS=1 prints the stack's cost */
     static int dbg = -1; if (dbg < 0) dbg = getenv("OD2_STACK_MS") != NULL;
+    stack_autosave(now);                                  /* AUTOSAVE_V1 */
     if (!dbg) { stack_run_(now, kick); return; }
     static double acc, t0; static int n; double a = now_seconds(); stack_run_(now, kick); acc += now_seconds() - a; n++;
     if (now - t0 > 1) { fprintf(stderr, "STACK %d layers on: %.2f ms/frame\n", ({ int c = 0; for (int i = 0; i < g_nst; i++) c += g_st[i].on; c; }), acc * 1000 / n); acc = 0; n = 0; t0 = now; }
