@@ -1361,7 +1361,7 @@ static void press(int b) {
     if (g_ui.sets_open) { sets_press(b); return; }
     if (g_ui.browser) { browser_press(b); return; }
     if (g_mono.on && mono_gamepad_press(b)) { g_swallow[b] = 1; return; }   /* MONOPAD_V1: gamepad mode moves the focus */
-    if (g_mono.on && mono_controls_open()) { mono_controls_button(b); g_swallow[b] = 1; return; }   /* MONOPAD_V1: CONTROLS picks the button, nothing runs */
+    if (g_mono.on && mono_controls_open() == 1) { mono_controls_button(b); g_swallow[b] = 1; return; }   /* MONOPAD_V1: CONTROLS picks the button, nothing runs */
     if (g_mono.on && !g_held[B_SELECT] && !g_held[B_START] && !mono_macros_open() && mono_search_press(b)) return;   /* TABS_V1 */
     if (g_ui.mixer_open && layout_single_deck() && !g_set.hide_mixer && b>=B_UP && !g_held[B_SELECT] && !g_held[B_START]) {
         int count=mixer_count();
@@ -2465,6 +2465,7 @@ int main(int argc, char **argv) {
             switch (e.type) {
             case SDL_QUIT: QUIT("window closed"); break;
             case SDL_WINDOWEVENT:
+                if (e.window.event==SDL_WINDOWEVENT_FOCUS_LOST || e.window.event==SDL_WINDOWEVENT_LEAVE) mono_transport_cancel();   /* TRANSPORT_V1: never leave CUE held */
                 if (e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED && g_desktop && e.window.windowID==SDL_GetWindowID(win)) {
                     desktop_resize(win, r, e.window.data1, e.window.data2);
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {

@@ -817,6 +817,7 @@ static int inst_touch_down(DjHit *h, int x, int y) {
 #include "monolith_visual.inc"   /* STACK_V1 */
 #include "monolith_macros.inc"   /* MONOPAD_V1 */
 #include "monolith_controls.inc"
+#include "monolith_transport.inc"
 #include "monolith_gamepad.inc"
 #include "monolith_midimap.inc"   /* MIDIMAP_V1 */
 static int mono_macros_up(void) { return g_mac.open && !g_ctl_open; }
@@ -839,7 +840,7 @@ int mono_dj_wheel(int x, int y, int dy) {
 static int tabs_touch_down(DjHit *h, int x, int y) {
     if (inst_touch_down(h, x, y)) return 1;
     if (vis_touch_down(h, x, y)) return 1;
-    if (macros_touch_down(h, x, y) || controls_touch_down(h, x, y)) return 1;
+    if (macros_touch_down(h, x, y) || controls_touch_down(h, x, y) || audio_touch_down(h, x, y)) return 1;
     switch (h->kind) {
     case HT_SMODE: g_ss.mode = h->a; g_ss.sel = h->a == SM_FOLDERS && g_lib.n > 1 && g_lib.e[0].kind == LIB_UP ? 1 : h->a == SM_SETS && sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; g_ss.sig = 0; return 1;
     case HT_SBAR: g_ss.kb = 1; return 1;

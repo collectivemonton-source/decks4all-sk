@@ -147,12 +147,13 @@ static void draw_controls(void) {
 static void controls_topbar(void) {
     dj_panel(UX(24), UY(4), UX(152), UY(72), 236);
     col(WHITE_); fill(UX(24), UY(4), UX(5), UY(72));
-    text(F_BOLD, UF(26), UX(40), UY(12), WHITE_, "CONTROLS");
+    text(F_BOLD, UF(26), UX(40), UY(12), WHITE_, g_ctl_open == 2 ? "AUDIO" : "CONTROLS");
     text(F_SEMI, UF(14), UX(40), UY(50), (Col){ 200, 200, 200, 255 }, "SETTINGS");
     int armed = g_ctl.quit_ms && SDL_GetTicks() - g_ctl.quit_ms < 3000;
-    dj_btn(UX(182), UY(4), UX(102), UY(72), armed, DJ_PK, armed ? "SURE?" : "QUIT", UF(22), HT_CQUIT, 0, 0);
-    dj_btn(UX(290), UY(4), UX(92), UY(72), 1, WHITE_, "ALLY", UF(22), -1, 0, 0);
-    dj_btn(UX(386), UY(4), UX(90), UY(72), 0, WHITE_, "MORE", UF(22), HT_CMORESET, 0, 0);
+    dj_btn(UX(182), UY(4), UX(72), UY(72), armed, DJ_PK, armed ? "SURE?" : "QUIT", UF(armed ? 17 : 21), HT_CQUIT, 0, 0);
+    dj_btn(UX(260), UY(4), UX(66), UY(72), g_ctl_open == 1, WHITE_, "ALLY", UF(21), HT_CALLY, 0, 0);    /* AUDIOSET_V1 */
+    dj_btn(UX(332), UY(4), UX(66), UY(72), g_ctl_open == 2, WHITE_, "AUDIO", UF(21), HT_CAUDIO, 0, 0);
+    dj_btn(UX(404), UY(4), UX(66), UY(72), 0, WHITE_, "MORE", UF(21), HT_CMORESET, 0, 0);
 }
 static void ctl_set(int a) {
     int b = g_ctl.btn; if (b < 0) return;

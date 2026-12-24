@@ -1043,6 +1043,15 @@ void engine_render(float *out, int frames) {
                 }
             }
             g_eng.hp_mix = m;
+            if (g_eng.test_tone > 0) {                        /* AUDIOSET_V1: TEST PHONES, headphones only */
+                static double ph; int tot = (int)(0.6 * g_eng.rate), f = (int)(0.01 * g_eng.rate);
+                for (int i = 0; i < n && g_eng.test_tone > 0; i++, g_eng.test_tone--) {
+                    int left = g_eng.test_tone, done = tot - left;
+                    float e = left < f ? (float)left / f : done < f ? (float)done / f : 1.f;
+                    float s = 0.25f * e * (float)sin(ph); ph += 2 * M_PI * ((done / (tot / 3)) == 1 ? 1100.0 : 880.0) / g_eng.rate;
+                    q[2 * i] += s; q[2 * i + 1] += s;
+                }
+            }
         }
     }
     double dt = (double)(SDL_GetPerformanceCounter() - t0) / SDL_GetPerformanceFrequency();

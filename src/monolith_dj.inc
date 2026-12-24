@@ -33,10 +33,16 @@ static inline int UF(float v) { int p = (int)lroundf(v * g_djsy); return p < 9 ?
 /* ---- touch targets, rebuilt every frame ---- */
 enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
        HT_INST, HT_ICLOSE, HT_ITRK, HT_ISL, HT_ICLIP, HT_ISTEP, HT_IPLAY, HT_ICLR, HT_IDECK, HT_IROW };   /* INST_V1 */
+/* TRANSPORT_V1 + AUDIOSET_V1 (monolith_transport.inc) */
+enum { HT_TCUE = 200, HT_TPLAY, HT_TSYNC, HT_TLOOPM, HT_TLOOP, HT_TLOOPP, HT_TMORE, HT_TEMPOV, HT_TEMPO, HT_DHOT, HT_DLDUP, HT_DLDDN,
+       HT_DSONG, HT_DKEY, HT_DPH, HT_DBLK, HT_CAUDIO, HT_CALLY, HT_AMODE, HT_ADEV, HT_ASCR, HT_ABLK, HT_AMIX, HT_ALVL, HT_ATEST };
+static void dj_transport(int k); static void dj_tempo(int k); static void dj_drawer(int k); static void tr_tick(void); static void draw_audioset(void);
 static struct { int open, g, t, c; Uint32 clr_ms; } g_inst;   /* INST_V1: the instrument open from a track icon */
 static void dj_inst(void);
 typedef struct { int x, y, w, h, kind, a, b, c; } DjHit;
 static DjHit g_djhit[256];
+static int transport_touch_down(DjHit *h, int x, int y); static int transport_drag(int x, int y); static void transport_up(void);
+static int tr_drawer_open(int k);
 static void dj_hit(int x, int y, int w, int h, int kind, int a, int b, int c) {
     if (g_ndjhit < 256) g_djhit[g_ndjhit++] = (DjHit){ x, y, w, h, kind, a, b, c };
 }
@@ -312,28 +318,26 @@ static void dj_deck(int k) {
     text_fit(F_BOLD, UF(25), x0 + UY(38) + UX(12), UY(88), w - UY(38) - UX(40) - bw - tw2, WHITE_, title);
     /* wave */
     dj_wave(d, x0, UY(126), w, UY(80));
-    /* formula: playing big, NEXT queued */
-    cola(DJ_PANEL, 245); fill(x0, UY(210), w, UY(42));
-    char now[64], nx[64];
+    /* TRANSPORT_V1: the formula is a tag on the wave, only while clips play */
+    char now[64];
     groove_formula_text_g(k, 0, now, sizeof now);
-    groove_formula_text_g(k, 1, nx, sizeof nx);
-    if (now[0]) dj_formula(F_BOLD, UF(36), x0 + UX(10), UY(211), now, 0, 0);
-    else text(F_BOLD, UF(25), x0 + UX(10), UY(219), (Col){ 120, 120, 120, 255 }, "NO CLIPS");
-    if (nx[0]) {
-        float fw = dj_formula(F_BOLD, now[0] ? UF(25) : UF(34), x0 + w - UX(10), UY(now[0] ? 219 : 213), nx, now[0], 1);
-        text_r(F_SEMI, UF(23), x0 + w - UX(22) - fw, UY(220), WHITE_, "NEXT");
-    }
+    if (now[0]) { float fw = 0; for (const char *p = now; *p; p++) { char c1[2] = { *p, 0 }; fw += text_w(F_BOLD, UF(21), c1); }
+                  if (fw > UX(300)) fw = UX(300);
+                  cola(BLACK_, 215); fill(x0 + UX(4), UY(129), (int)fw + UX(14), UY(24)); dj_formula(F_BOLD, UF(21), x0 + UX(10), UY(130), now, 0, 0); }
+    dj_transport(k);
+    dj_tempo(k);
+    if (tr_drawer_open(k)) { dj_drawer(k); return; }
     /* track headers + clips */
     int gx = k == 0 ? UX(90) : UX(800), cw = UX(92), cs = UX(98);
     for (int t = 0; t < 4; t++) {
         int x = gx + t * cs;
-        dj_panel(x, UY(256), cw, UY(40), 237);
+        dj_panel(x, UY(268), cw, UY(36), 237);
         char L[2] = { (char)('A' + t), 0 };
-        text(F_BOLD, UF(28), x + UX(8), UY(258), DJ_TRT[t], L);
-        dj_hit(x, UY(256), cw, UY(40), HT_INST, k, t, 0);   /* INST_V1: tap the icon = open the instrument */
-        dj_icon(t, x + UX(36), UY(260), UY(32), DJ_TR[t]);
-        col(DJ_TR[t]); fill(x, UY(293), cw, UY(3));
-        for (int r = 0; r < 4; r++) dj_clip(k, t, g_dj_bank[k] * 4 + r, x, UY(300 + 70 * r), cw, UY(64), UF(22));
+        text(F_BOLD, UF(26), x + UX(8), UY(269), DJ_TRT[t], L);
+        dj_hit(x, UY(268), cw, UY(36), HT_INST, k, t, 0);   /* INST_V1: tap the icon = open the instrument */
+        dj_icon(t, x + UX(36), UY(271), UY(29), DJ_TR[t]);
+        col(DJ_TR[t]); fill(x, UY(301), cw, UY(3));
+        for (int r = 0; r < 4; r++) dj_clip(k, t, g_dj_bank[k] * 4 + r, x, UY(308 + 68 * r), cw, UY(64), UF(22));
     }
     /* REMIX_V1: REMIX MIDI and STOP CLIPS under the grid */
     { int bw = UX(193), by = UY(584), bh = UY(48);
@@ -343,15 +347,7 @@ static void dj_deck(int k) {
       for (int t = 0; t < 4; t++) any |= groove_playing_g(k, t) >= 0;
       col(WHITE_); fill(sx, by, bw, bh); text_c(F_BOLD, UF(21), sx + bw / 2.f, by + UY(12), any ? BLACK_ : (Col){ 140, 140, 140, 255 }, "STOP CLIPS");
       dj_hit(sx, by, bw, bh, HT_STOPG, k, 0, 0); }
-    /* banks */
-    int bx = k == 0 ? UX(24) : UX(1196);
-    for (int b = 0; b < 2; b++) {
-        int y = UY(256 + 190 * b), on = g_dj_bank[k] == b;
-        if (on) { col(dc); fill(bx, y, UX(60), UY(186)); }
-        else { cola(BLACK_, 236); fill(bx, y, UX(60), UY(186)); cola(dc, 160); frame(bx, y, UX(60), UY(186)); }
-        text_c(F_BOLD, UF(25), bx + UX(30), y + UY(80), on ? BLACK_ : WHITE_, b ? "5-8" : "1-4");
-        dj_hit(bx, y, UX(60), UY(186), HT_BANK, k, b, 0);
-    }
+    (void)dc;
 }
 
 /* the 8x8 view: L A-D and R A-D, 8 clips each, ROW buttons launch a whole row */
@@ -442,6 +438,7 @@ static void dj_808(void) {
 /* top bar: MONOLITH, 4X4 / 8X8, tabs */
 static void macros_topbar(void); static void controls_topbar(void); static int mono_macros_up(void);
 static void dj_topbar(void) {
+    tr_tick();                                          /* TRANSPORT_V1 */
     int over = g_ctl_open || mono_macros_up();          /* MONOPAD_V1: MACROS / CONTROLS over the tab */
     if (g_ctl_open) controls_topbar(); else if (over) macros_topbar();
     if (!over && (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL)) {
@@ -484,7 +481,7 @@ static void draw_mono_dj(void) {
     g_ndjhit = 0;
     dj_veil();
     dj_topbar();
-    if (g_ctl_open) { draw_controls(); dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72)); draw_gamepad(); draw_midimap(); return; }   /* MONOPAD_V1 */
+    if (g_ctl_open) { if (g_ctl_open == 2) draw_audioset(); else draw_controls(); dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72)); draw_gamepad(); draw_midimap(); return; }   /* MONOPAD_V1 */
     if (mono_macros_up()) { draw_macros(); draw_gamepad(); draw_midimap(); return; }
     if (g_mono_tab == TAB_DJ) {
         if (g_inst.open) dj_inst();                 /* INST_V1 */
@@ -507,8 +504,8 @@ static int dj_drag_apply(int x, int y) {
     return 0;
 }
 int mono_dj_touch(int x, int y, int what) {
-    if (what == 1) return g_djdrag.kind >= 0 ? (dj_drag_apply(x, y) || tabs_touch_move(x, y)) : 0;
-    if (what == 2) { int u = g_djdrag.kind >= 0; if (u) tabs_touch_up(x, y); g_djdrag.kind = -1; return u; }
+    if (what == 1) return g_djdrag.kind >= 0 ? (dj_drag_apply(x, y) || transport_drag(x, y) || tabs_touch_move(x, y)) : 0;
+    if (what == 2) { int u = g_djdrag.kind >= 0; if (u) { transport_up(); tabs_touch_up(x, y); } g_djdrag.kind = -1; return u; }
     for (int i = g_ndjhit - 1; i >= 0; i--) {
         DjHit *h = &g_djhit[i];
         if (x < h->x || x >= h->x + h->w || y < h->y || y >= h->y + h->h) continue;
@@ -542,7 +539,7 @@ int mono_dj_touch(int x, int y, int what) {
             else if (h->kind == HT_XF) { g_djdrag.x = UX(508 + 26) + UX(13); g_djdrag.w = UX(264 - 52) - UX(26); }
             else { g_djdrag.x = h->x; g_djdrag.w = h->w; }
             return dj_drag_apply(x, y);
-        default: if (tabs_touch_down(h, x, y)) return 1;
+        default: if (transport_touch_down(h, x, y) || tabs_touch_down(h, x, y)) return 1;
         }
     }
     return 0;

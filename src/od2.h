@@ -415,6 +415,7 @@ typedef struct Engine {
     float   pfl_g[2];             /* ramped PFL gains (audio thread) */
     float   cue_mix;              /* 0 cue only .. 1 master only */
     int     hp_auto;              /* 1: no deck cue on -> headphones play the master */
+    int     test_tone;            /* AUDIOSET_V1: frames of TEST PHONES tone left (headphones only) */
     float   hp_mix;               /* headphones: smoothed cue/master blend (1 = master), audio thread */
     float   cue_level;
     SDL_AudioDeviceID cue_dev;
@@ -1149,6 +1150,7 @@ typedef struct {
 } MonoState;
 float mono_luma(void);                    /* DJTAB_V1 */
 int   mono_dj_touch(int x, int y, int what);
+void  mono_transport_cancel(void);   /* TRANSPORT_V1 */
 int   mono_dj_dragging(void);
 void  mono_tab_set(int t);
 void  mono_open_soulseek(void);
