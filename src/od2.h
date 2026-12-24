@@ -1190,7 +1190,7 @@ int   mono_st_nmodes(int i); const char *mono_st_mode(int i); void mono_st_mode_
 void  mono_st_capture(int i); int mono_st_freeze(int i); void mono_st_toggle_freeze(int i); void mono_st_move(int from, int to);
 int   mono_st_duplicate(int i); void mono_st_remove(int i); int mono_st_add_engine(int eng); int mono_st_npresets(int eng);
 const char *mono_st_preset(int eng, int k); int mono_st_preset_in_stack(int eng, int k); int mono_st_add_preset(int eng, int k);
-void  mono_search_sets(void); void mono_stack_bench(int n);   /* NOFINDER_V1 */
+void  mono_search_sets(void); void mono_stack_bench(int n); int mono_dj_wheel(int x, int y, int dy);   /* NOFINDER_V1 */
 void  mono_st_defaults(int i); void mono_st_save(void); const char *mono_st_engname(int e);
 enum { EN_ORGANIC, EN_DATAMOSH, EN_TIME, EN_KALEIDO, EN_MIRROR, EN_THERMAL, EN_FEEDBACK, EN_INVERT, EN_HUE, EN_N };
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);

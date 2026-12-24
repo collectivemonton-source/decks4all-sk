@@ -82,7 +82,13 @@ static int mono_strip_h(void) { int h = SCREEN_H / 10; return h < 44 ? 44 : h > 
 
 static void mono_upper(char *o, size_t n, const char *s) {
     size_t i = 0;
-    for (; *s && i + 1 < n; s++) o[i++] = (*s >= 'a' && *s <= 'z') ? *s - 32 : *s;
+    /* PATHNAME_V1: a track with no tags got its whole file path as title (C:\USERS\...): show only the file name */
+    const char *dot = NULL;
+    if ((s[0] && s[1] == ':') || s[0] == '/' || s[0] == '\\') {
+        const char *b = s; for (const char *q = s; *q; q++) if (*q == '\\' || *q == '/') b = q + 1;
+        if (*b) { s = b; dot = strrchr(s, '.'); if (dot && strlen(dot) > 5) dot = NULL; }
+    }
+    for (; *s && s != dot && i + 1 < n; s++) o[i++] = (*s >= 'a' && *s <= 'z') ? *s - 32 : *s;
     o[i] = 0;
 }
 

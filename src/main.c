@@ -1937,6 +1937,7 @@ static void run_cmd(const char *c) {
     else if (IS("pdown")) press((int)v);              /* PADMAP_V1 test: button down / up by index */
     else if (IS("pup")) release((int)v);
     else if (IS("mtab")) { g_mono.on = 1; mono_tab_set((int)v); }   /* DJTAB_V1 */
+    else if (IS("wheel") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_dj_wheel(tx, ty, w); }   /* WHEEL_V1 test */
     else if (IS("mtouch") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_touch(tx, ty, w); }
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
     else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
@@ -2630,6 +2631,10 @@ int main(int argc, char **argv) {
                     ui_settings_hover(e.motion.y);
                 break;
             case SDL_MOUSEWHEEL:
+                if (g_mono.on && !g_ui.settings && e.wheel.y) {   /* WHEEL_V1 */
+                    int mx, my; SDL_GetMouseState(&mx, &my);
+                    if (mono_dj_wheel(mx, my, e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y)) { g_last_input = now_seconds(); break; }
+                }
                 if (g_ui.settings && !g_ui.sub && e.wheel.y) {
                     int n = settings_visible_count();
                     g_ui.set_sel = (g_ui.set_sel - (e.wheel.y > 0 ? 1 : -1) + n) % n;

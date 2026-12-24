@@ -820,6 +820,21 @@ static int inst_touch_down(DjHit *h, int x, int y) {
 #include "monolith_gamepad.inc"
 static int mono_macros_up(void) { return g_mac.open && !g_ctl_open; }
 void mono_search_sets(void) { mono_tab_set(TAB_SEARCH); g_ss.mode = SM_SETS; g_ss.sel = sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; }   /* NOFINDER_V1 */
+/* WHEEL_V1: the mouse wheel scrolls the list under the pointer (Monton 12-24: "problemas al hacer scroll con el mouse") */
+int mono_dj_wheel(int x, int y, int dy) {
+    if (!dy || g_ctl_open || g_mac.open) return 0;
+    int kind = -1;
+    for (int i = g_ndjhit - 1; i >= 0; i--) { DjHit *h = &g_djhit[i];
+        if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) { kind = h->kind; break; } }
+    if (g_mono_tab == TAB_VISUAL) {
+        if (kind == HT_VIMG || kind == HT_VPAGE) { int n = mono_image_count(), pages = n > 0 ? (n + 14) / 15 : 1; g_vis.page = (g_vis.page - (dy > 0 ? 1 : -1) + pages) % pages; return 1; }
+        if (!g_vis.add && (kind == HT_VEYE || kind == HT_VROW || kind == HT_VWET || kind == HT_VMOVE || (x >= UX(268) && x < UX(712) && y >= UY(84) && y < UY(500)))) {
+            g_vis.scroll -= dy > 0 ? 1 : -1; if (g_vis.scroll < 0) g_vis.scroll = 0;   /* the top is clamped when drawn */
+            return 1; }
+    }
+    if (g_mono_tab == TAB_SEARCH && kind == HT_SROW) { g_ss.scroll -= (dy > 0 ? 1 : -1) * S_RH; ss_clamp_scroll(); return 1; }
+    return 0;
+}
 static int tabs_touch_down(DjHit *h, int x, int y) {
     if (inst_touch_down(h, x, y)) return 1;
     if (vis_touch_down(h, x, y)) return 1;
