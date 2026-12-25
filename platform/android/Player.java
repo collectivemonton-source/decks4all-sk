@@ -60,7 +60,9 @@ public final class Player extends SDLActivity {
         private final float[] q=new float[4];
         @Override public void onSensorChanged(SensorEvent e) {
             SensorManager.getQuaternionFromVector(q,e.values);
-            headPose(q[1],q[2],q[3],q[0]);
+            /* the other landscape side: turn the phone half a turn so +x is always the top edge on screen */
+            if (getWindowManager().getDefaultDisplay().getRotation()==android.view.Surface.ROTATION_270) headPose(q[2],-q[1],q[0],-q[3]);
+            else headPose(q[1],q[2],q[3],q[0]);
         }
         @Override public void onAccuracyChanged(Sensor s,int a) {}
     };

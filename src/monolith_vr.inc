@@ -29,7 +29,8 @@ static _Atomic int g_vr_new; static SDL_SpinLock g_vr_lock; static float g_vr_q[
 
 int  mono_vr_on(void) { return g_vr.on; }
 void mono_vr_ppm(float ppm) { if (ppm > 6 && ppm < 40) g_vr.ppm = ppm; }
-/* Android game rotation vector: phone -> world, z up. Any thread. */
+/* Android game rotation vector: phone -> world, z up; Player.java
+ * hands it over with the phone's +x as the top edge on screen. Any thread. */
 void mono_vr_pose(float x, float y, float z, float w) {
     SDL_AtomicLock(&g_vr_lock); g_vr_q[0] = x; g_vr_q[1] = y; g_vr_q[2] = z; g_vr_q[3] = w; SDL_AtomicUnlock(&g_vr_lock);
     atomic_store(&g_vr_new, 1);
@@ -46,10 +47,7 @@ static void vr_yaw(float *v, float a) { float c = cosf(a), s = sinf(a), x = v[0]
 static void vr_head(void) {
     if (atomic_load(&g_vr_new)) {
         float q[4]; SDL_AtomicLock(&g_vr_lock); memcpy(q, g_vr_q, sizeof q); SDL_AtomicUnlock(&g_vr_lock);
-        static float side = 1; float t[3];
-        vr_rot(q, (float[]){ 1, 0, 0 }, t);
-        if (fabsf(t[1]) > .35f) side = t[1] > 0 ? 1 : -1;            /* which long edge is on top */
-        vr_rot(q, (float[]){ 0, 0, -1 }, g_vr.fwd); vr_rot(q, (float[]){ side, 0, 0 }, g_vr.up); vr_rot(q, (float[]){ 0, -side, 0 }, g_vr.right);
+        vr_rot(q, (float[]){ 0, 0, -1 }, g_vr.fwd); vr_rot(q, (float[]){ 1, 0, 0 }, g_vr.up); vr_rot(q, (float[]){ 0, -1, 0 }, g_vr.right);
         g_vr.have_pose = 1;
     } else {
         float cy = cosf(g_vr.look_y), sy = sinf(g_vr.look_y), cp = cosf(g_vr.look_p), sp = sinf(g_vr.look_p);
