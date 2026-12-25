@@ -273,6 +273,7 @@ static void stack_run_(double now, float kick) {
     static double last; float dt = last > 0 ? (float)(now - last) : 1 / 30.f; if (dt > .1f) dt = .1f; last = now;
     /* DJ FX: its eye and dry / wet against the mix before it */
     float dw = g_djfx_on ? g_djfx_wet : 0;
+    for (int m = 0; m < MO_N; m++) if (g_mono.held[m]) { dw = 1; break; }   /* FXSTUCK_V1: a pad or fader held by hand always shows, even with DJ FX off */
     if (dw < .999f) { int a = (int)(dw * 256), b = 256 - a;
         for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], f = g_base[i];
             g_out[i] = RGB_((R_(c) * a + R_(f) * b) >> 8, (G_(c) * a + G_(f) * b) >> 8, (B_(c) * a + B_(f) * b) >> 8); } }

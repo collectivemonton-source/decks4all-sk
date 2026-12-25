@@ -511,7 +511,8 @@ static void live_fx(int i, int down) {
     if (g_live_latch) {
         if (!down) return;
         if (g->lock[m]) { g->lock[m] = 0; g->held[m] = 0; g->rel_at[m] = now_seconds(); }
-        else { g->lock[m] = 1; g->ovr[m] = 1; g->rel_at[m] = 0; }
+        else { g->lock[m] = 1; g->ovr[m] = 1; g->rel_at[m] = 0;
+               if (!mono_st_on(-1)) { mono_st_set_on(-1, 1); ui_toast("DJ FX WAS OFF IN VISUAL -- TURNED ON"); } }   /* FXSTUCK_V1 */
         return;
     }
     if (down && g->lock[m]) {                       /* FXSTUCK_V1: a pad locked elsewhere (VISUAL LOCK, a saved look) turns off with one tap */
