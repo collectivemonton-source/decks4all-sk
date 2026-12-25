@@ -1799,9 +1799,9 @@ static void screenshot(const char *path) {
         g_shot_r = SDL_CreateSoftwareRenderer(g_shot_s);
         if (ui_init(g_shot_r) != 0) { od2_log("test: ui_init failed"); return; }
     }
-    ui_draw(g_shot_r);
+    mono_vr_frame(g_shot_r);
     SDL_RenderPresent(g_shot_r);
-    stbi_write_png(path, SCREEN_W, SCREEN_H, 4, g_shot_s->pixels, g_shot_s->pitch);
+    stbi_write_png(path, g_shot_s->w, g_shot_s->h, 4, g_shot_s->pixels, g_shot_s->pitch);
     od2_log("test: screenshot %s", path);
 }
 
@@ -1999,6 +1999,9 @@ static void run_cmd(const char *c) {
     else if (IS("range")) { g_set.range_pct = (int)v; for (int k = 0; k < 2; k++) g_eng.deck[k].range = v / 100.0; }
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
+    else if (IS("vr")) { if (!g_shot_s) screenshot("/dev/null"); if (mono_vr_on() != (int)v) mono_vr_toggle(g_shot_r); }   /* CARDBOARD_V1 tests */
+    else if (IS("vrlook") && eq) { float a = 0, b = 0; sscanf(eq + 1, "%f/%f", &a, &b); mono_vr_look(a, b); }
+    else if (IS("vrtap") && eq) { int x = 0, y = 0; sscanf(eq + 1, "%d/%d", &x, &y); int u = mono_vr_touch(&x, &y, 0); od2_log("vrtap: used %d, app %d,%d", u, x, y); if (!u) { mono_touch(x, y, 0); mono_vr_touch(&x, &y, 2); mono_touch(x, y, 2); } }
     else if (IS("mpick")) mono_pick((int)v);
     else if (IS("mhelp")) mono_help_toggle();
     else if (IS("stackbench")) mono_stack_bench((int)v);
@@ -2245,6 +2248,19 @@ static int run_test(void) {
     return 0;
 }
 
+/* CARDBOARD_V1: the button is there on Android; OD2_VR=1 / 0 forces it */
+int mono_vr_button(void) {
+    static int on = -1;
+    if (on < 0) {
+#ifdef __ANDROID__
+        on = envi("OD2_VR", 1);
+#else
+        on = envi("OD2_VR", 0);
+#endif
+    }
+    return on;
+}
+
 /* ---- device -------------------------------------------------------------- */
 
 #ifdef __ANDROID__
@@ -2379,6 +2395,7 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
     SDL_SetHint(SDL_HINT_VIDEO_DOUBLE_BUFFER, "1");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   /* CARDBOARD_V1: Back is a key for us */
     /* Pad: on ROCKNIX the launcher passes the firmware's own button map
      * (OD2_BTN_*), read natively. Everywhere else (Knulli, muOS, ArkOS,
      * AmberELEC, CrossMix, ... and desktops) the pad is opened as an SDL game
@@ -2396,9 +2413,6 @@ int main(int argc, char **argv) {
     pad_config();
     int audio_ok = engine_open(envi("OD2_RATE", 44100), envi("OD2_BLOCK", 512), 0) == 0;
     if (!audio_ok) g_eng.rate = 44100;
-#ifdef __ANDROID__
-    g_set.single=1;
-#endif
     load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
     { char *kb = SDL_GetBasePath(); const char *ke = getenv("OD2_KITS"); kits_init(ke && *ke ? ke : kb, g_data); if (kb) SDL_free(kb); }   /* BEATKITS_V1 */
     groove_inst_init(g_data);                       /* INSTSAVE_V1 */
@@ -2488,7 +2502,7 @@ int main(int argc, char **argv) {
                     } else if (e.window.windowID==SDL_GetWindowID(win)) QUIT("window closed");
                 }
                 break;
-            case SDL_RENDER_TARGETS_RESET: case SDL_RENDER_DEVICE_RESET: ui_backdrop_lost(); break;
+            case SDL_RENDER_TARGETS_RESET: case SDL_RENDER_DEVICE_RESET: ui_backdrop_lost(); mono_vr_lost(); break;
             case SDL_JOYBUTTONDOWN:
             case SDL_JOYBUTTONUP: {
                 if (g_gc) break;                       /* the same pad, read as a game controller */
@@ -2585,6 +2599,7 @@ int main(int argc, char **argv) {
                 break;
                         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
                 if (g_clean_win && e.button.windowID == SDL_GetWindowID(g_clean_win)) break;   /* CLEAN_V1: no input there */
+                if (mono_vr_on() && mono_vr_touch(&e.button.x, &e.button.y, e.type == SDL_MOUSEBUTTONDOWN ? 0 : 2)) { g_last_input = now_seconds(); break; }   /* CARDBOARD_V1 */
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open && e.button.button == SDL_BUTTON_LEFT) {   /* Soulseek panel */
                     if (e.type == SDL_MOUSEBUTTONDOWN) sk_click(e.button.x, e.button.y);
                     break;
@@ -2646,6 +2661,7 @@ int main(int argc, char **argv) {
                 }
                 break;
             case SDL_MOUSEMOTION:
+                if (mono_vr_on()) break;                /* CARDBOARD_V1: the head drags, see below */
                 if (g_mono.drag >= 0 || mono_dj_dragging()) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 + DJTAB_V1 */
                 if (e.motion.windowID == SDL_GetWindowID(win) && g_ui.settings && !g_ui.sub)
                     ui_settings_hover(e.motion.y);
@@ -2663,6 +2679,10 @@ int main(int argc, char **argv) {
                 break;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
+                if (e.key.keysym.sym == SDLK_AC_BACK) {      /* CARDBOARD_V1: Android's Back leaves the headset, then a panel; it never quits */
+                    if (e.type == SDL_KEYDOWN) { if (mono_vr_on()) mono_vr_toggle(r); else if (g_ui.settings || g_ui.browser || g_ui.sets_open) { press(B_B); release(B_B); } }
+                    break;
+                }
                 if (mono_search_typing() && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* TABS_V1: typing in SEARCH */
                     if (e.type == SDL_KEYDOWN) mono_search_key(e.key.keysym.sym);
                     break;
@@ -2768,7 +2788,8 @@ int main(int argc, char **argv) {
 #endif
             ui_screen(0);
         }
-        ui_draw(r);
+        { int vx, vy; if (mono_vr_dragging(&vx, &vy) && (g_mono.drag >= 0 || mono_dj_dragging())) mono_touch(vx, vy, 1); }   /* CARDBOARD_V1 */
+        mono_vr_frame(r);
         double drawn = now_seconds();
         work_acc += drawn - now; work_n++;
         SDL_RenderPresent(r);
@@ -2787,7 +2808,7 @@ int main(int argc, char **argv) {
          * ~15 fps and sleep in the event queue, which wakes at once on input.
          * Keeps the handheld cool, so it never throttles when it matters. */
         {
-            int busy = link_active() || g_eng.ed_playing || now - g_last_input < 2.0 || SDL_GetTicks() < g_ui.toast_until + 300;
+            int busy = mono_vr_on() || link_active() || g_eng.ed_playing || now - g_last_input < 2.0 || SDL_GetTicks() < g_ui.toast_until + 300;
             for (int k = 0; k < 2 && !busy; k++) {
                 Deck *d = &g_eng.deck[k];
                 if (d->playing || d->cue_preview || g_ui.vu[k] > 0.002f || d->fx_amt[0] > 0.002f || d->fx_amt[1] > 0.002f) busy = 1;
@@ -2812,7 +2833,7 @@ int main(int argc, char **argv) {
          * refresh so the next present catches it exactly (no 33/50 ms wobble). */
         double t = now_seconds(), period = 1.0 / g_set.fps;
         if (vsync) {
-            if (g_set.fps < refresh - 2) {
+            if (g_set.fps < refresh - 2 && !mono_vr_on()) {   /* a headset wants every refresh */
                 double wake = t + period - 0.6 / refresh;
                 pace_until(wake);
             }

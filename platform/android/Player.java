@@ -7,12 +7,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.hardware.*;
 import android.media.midi.*;
-import java.io.IOException;
+import java.io.*;
 import android.os.Environment;
 import android.view.*;
 import org.libsdl.app.SDLActivity;
-import java.io.File;
 
 public final class Player extends SDLActivity {
     private Presentation screen;
@@ -52,6 +52,54 @@ public final class Player extends SDLActivity {
             if (connecting==info.getId()) disconnect();
         }
     };
+    /* CARDBOARD_V1: where the head looks (no compass, so magnets in the headset do not matter) */
+    private SensorManager sensors;
+    static native void headPose(float x,float y,float z,float w);
+    static native void screenPpm(float ppm);
+    private final SensorEventListener head=new SensorEventListener() {
+        private final float[] q=new float[4];
+        @Override public void onSensorChanged(SensorEvent e) {
+            SensorManager.getQuaternionFromVector(q,e.values);
+            headPose(q[1],q[2],q[3],q[0]);
+        }
+        @Override public void onAccuracyChanged(Sensor s,int a) {}
+    };
+    @Override protected void onResume() {
+        super.onResume();
+        if (sensors==null) sensors=(SensorManager)getSystemService(SENSOR_SERVICE);
+        Sensor s=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        if (s==null) s=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (s!=null) sensors.registerListener(head,s,8000);
+        android.util.DisplayMetrics d=new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(d);
+        screenPpm((d.xdpi+d.ydpi)/2/25.4f);
+    }
+    @Override protected void onPause() {
+        if (sensors!=null) sensors.unregisterListener(head);
+        super.onPause();
+    }
+    /* drum kits, pictures and a demo song travel inside the APK as files */
+    private void unpack(String from,File to) throws IOException {
+        String[] in=getAssets().list(from);
+        if (in!=null && in.length>0) { to.mkdirs(); for (String n:in) unpack(from+"/"+n,new File(to,n)); return; }
+        if (to.exists()) return;
+        File part=new File(to.getPath()+".part");
+        try (InputStream i=getAssets().open(from); OutputStream o=new FileOutputStream(part)) {
+            byte[] b=new byte[65536]; int n;
+            while ((n=i.read(b))>0) o.write(b,0,n);
+        }
+        part.renameTo(to);
+    }
+    private void unpackAll(File music) {
+        File mark=new File(getFilesDir(),"unpacked");
+        try {
+            long v=getPackageManager().getPackageInfo(getPackageName(),0).lastUpdateTime;
+            if (mark.lastModified()/1000==v/1000) return;
+            unpack("files",getFilesDir());
+            if (music!=null) unpack("music",music);
+            new FileOutputStream(mark).close(); mark.setLastModified(v);
+        } catch (Exception e) { android.util.Log.e("MONOLITH","unpack",e); }
+    }
     private String audioPermission() {
         return Build.VERSION.SDK_INT>=33 ? "android.permission.READ_MEDIA_AUDIO"
                                         : "android.permission.READ_EXTERNAL_STORAGE";
@@ -71,14 +119,19 @@ public final class Player extends SDLActivity {
         File privateMusic=getExternalFilesDir(Environment.DIRECTORY_MUSIC);
         if (checkSelfPermission(audioPermission())!=PackageManager.PERMISSION_GRANTED && privateMusic!=null)
             music=privateMusic;
+        unpackAll(privateMusic);
+        String[] own=music.list();
+        if ((own==null || own.length==0) && privateMusic!=null) music=privateMusic;
+        nativeSetenv("OD2_KITS",getFilesDir().getAbsolutePath());
         nativeSetenv("OD2_MUSIC",music.getAbsolutePath());
         nativeSetenv("OD2_DATA",getFilesDir().getAbsolutePath());
         return new String[0];
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
         if (code==301) {
-            if (results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED)
-                onNativeDropFile(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getAbsolutePath());
+            File shared=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
+            String[] in=results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED ? shared.list() : null;
+            if (in!=null && in.length>0) onNativeDropFile(shared.getAbsolutePath());
         } else super.onRequestPermissionsResult(code,permissions,results);
     }
     static native void deckSurface(Surface surface);

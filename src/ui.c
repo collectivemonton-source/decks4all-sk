@@ -3902,3 +3902,5 @@ void ui_draw(SDL_Renderer *r) {
     }
     text_flush();
 }
+
+#include "monolith_vr.inc"         /* CARDBOARD_V1 */

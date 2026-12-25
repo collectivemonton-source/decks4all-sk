@@ -498,6 +498,9 @@ int plat_spawn(const char *const *argv) {
 #include <sys/wait.h>
 #include <unistd.h>
 int plat_spawn(const char *const *argv) {
+#ifdef __ANDROID__
+    (void)argv; return 0;                             /* no helper programs on a phone */
+#endif
     int fd[2]; if (pipe(fd)) return 0;
     pid_t pid = fork();
     if (pid < 0) { close(fd[0]); close(fd[1]); return 0; }

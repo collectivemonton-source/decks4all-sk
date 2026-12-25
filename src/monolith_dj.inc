@@ -33,7 +33,7 @@ static inline int UY(float v) { return (int)lroundf(v * g_djsy); }
 static inline int UF(float v) { int p = (int)lroundf(v * g_djsy); return p < 9 ? 9 : p; }
 
 /* ---- touch targets, rebuilt every frame ---- */
-enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
+enum { HT_CARDBOARD = 900, HT_TAB = 0, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
        HT_INST, HT_ICLOSE, HT_ITRK, HT_ISL, HT_ICLIP, HT_ISTEP, HT_IPLAY, HT_ICLR, HT_IDECK, HT_IROW,   /* INST_V1 */
        HT_ISYN, HT_ISEG, HT_IPRE, HT_IPSTEP, HT_IVIEW, HT_IKEY, HT_ISCALE, HT_IOCT, HT_IBARS, HT_IPAGE };   /* RACK_V1, SCALE_V1: monolith_rack.inc */
 /* TRANSPORT_V1 + AUDIOSET_V1 (monolith_transport.inc) */
@@ -463,6 +463,11 @@ static void dj_topbar(void) {
         text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
         dj_hit(x, UY(4), UX(72), UY(72), HT_GRIDMODE, b, 0, 0);
     }
+    if (!over && mono_vr_button() && !g_inst.open && (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL)) {                    /* CARDBOARD_V1: the whole app in a phone headset */
+        col(MONO_OR); fill(UX(478), UY(4), UX(84), UY(72));
+        text_c(F_BOLD, UF(19), UX(520), UY(29), BLACK_, mono_vr_on() ? "EXIT VR" : "CARDBOARD");
+        dj_hit(UX(478), UY(4), UX(84), UY(72), HT_CARDBOARD, 0, 0, 0);
+    }
     for (int t = 0; t < NTABS; t++) {
         int x = UX(566 + 116 * t), on = g_mono_tab == t && !over;
         if (on) { col(WHITE_); fill(x, UY(4), UX(110), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(110), UY(72)); }
@@ -518,6 +523,7 @@ int mono_dj_touch(int x, int y, int what) {
         if (mm_tap(h)) return 1;                           /* MIDIMAP_V1: picking, not playing */
         switch (h->kind) {
         case HT_TAB: mono_tab_set(h->a); return 1;
+        case HT_CARDBOARD: mono_vr_toggle(R); return 1;
         case HT_GRIDMODE: g_mono_tab = TAB_DJ; g_dj_8x8 = h->a; return 1;
         case HT_BANK: g_dj_bank[h->a] = h->b; return 1;
         case HT_CLIP: {

@@ -767,6 +767,7 @@ void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
     if (t->scan && s >= 2.5f) SDL_RenderCopy(r, t->scan, NULL, &dst);
     SDL_RenderSetClipRect(r, NULL);
 }
+const uint32_t *mono_pixels(int *w, int *h) { *w = MW; *h = MH; return g_out; }   /* CARDBOARD_V1 */
 /* DJTAB_V1: mean brightness of the visual, 0..255 (sampled) */
 float mono_luma(void) {
     unsigned long sum = 0; int n = 0;

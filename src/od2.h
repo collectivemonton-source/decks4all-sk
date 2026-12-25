@@ -1228,6 +1228,18 @@ void mono_forget(SDL_Renderer *r);
 void mono_tick(double now);
 void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (visual only) */
 int  mono_clean_open(void);
+/* CARDBOARD_V1: the app in a phone headset (monolith_vr.inc) */
+const uint32_t *mono_pixels(int *w, int *h);     /* the visual as it is now, ARGB */
+int  mono_vr_on(void);
+void mono_vr_toggle(SDL_Renderer *r);
+void mono_vr_frame(SDL_Renderer *r);             /* draws one frame: normal, or split for the headset */
+int  mono_vr_touch(int *x, int *y, int what);
+int  mono_vr_dragging(int *x, int *y);
+void mono_vr_pose(float x, float y, float z, float w);
+void mono_vr_ppm(float ppm);
+void mono_vr_look(float yaw, float pitch);
+void mono_vr_lost(void);
+int  mono_vr_button(void);                       /* 1 = show the CARDBOARD button */
 void mono_screens_swap(void);             /* SWAP_V1 */
 void mono_pick(int i);                    /* PICK_V1 */
 int  mono_auto(void);
