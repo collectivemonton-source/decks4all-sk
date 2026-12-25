@@ -55,8 +55,30 @@ static int gp_find(void) {                     /* the focused target in this fra
     return best;
 }
 static void gp_take(int i) { DjHit *h = &g_djhit[i]; g_gp.has = 1; g_gp.kind = h->kind; g_gp.a = h->a; g_gp.b = h->b; g_gp.fx = h->x + h->w / 2.f; g_gp.fy = h->y + h->h / 2.f; }
+/* GPLIST_V1 (Monton 12-25 "hay que resolver el scroll", "con botón"): up / down on a list row walks the
+ * list itself and scrolls it, so rows below the visible ones are reached; past the ends it moves on as usual.
+ * VISUAL layer rows and the SEARCH list. */
+static int gp_list_step(const DjHit *c, int dy) {
+    if (!dy) return 0;
+    if (g_mono_tab == TAB_VISUAL && !g_vis.add && (c->kind == HT_VEYE || c->kind == HT_VROW || c->kind == HT_VWET || c->kind == HT_VMOVE) && c->a >= 0) {
+        int to = c->a + dy;
+        if (to < 0 || to >= mono_st_count()) return 0;
+        int s0 = g_vis.scroll; vis_show_row(to); g_gp.a = to;
+        if (g_vis.scroll == s0) g_gp.fy += dy * UY(V_STEP);   /* no scroll: the focus moves one row */
+        return 1;
+    }
+    if (g_mono_tab == TAB_SEARCH && !g_ss.kb && (c->kind == HT_SROW || (c->kind == HT_SBTN && c->y >= UY(S_LY)))) {
+        int to = g_ss.sel + dy;
+        if (to < 0 || to >= g_ss.nf) return 0;
+        float s0 = g_ss.scroll; g_ss.sel = to; ss_show_sel();
+        if (c->kind == HT_SBTN) { g_gp.b = to; if (g_ss.scroll == s0) g_gp.fy += dy * UY(S_RH); }
+        return 1;
+    }
+    return 0;
+}
 static void gp_move(int dx, int dy) {
     int cur = gp_find(); if (cur < 0) return;
+    if (gp_list_step(&g_djhit[cur], dy)) return;
     DjHit *c = &g_djhit[cur]; float cx = c->x + c->w / 2.f, cy = c->y + c->h / 2.f;
     int best = -1; float bs = 1e18f;
     for (int i = 0; i < g_ndjhit; i++) {
