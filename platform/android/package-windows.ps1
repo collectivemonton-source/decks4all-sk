@@ -1,6 +1,6 @@
 # Builds the MONOLITH APK on Windows with the Android Studio tools already installed.
 # Usage: powershell -File platform\android\package-windows.ps1 -Key C:\path\debug.keystore [-Demo song.mp3] [-Abis arm64-v8a,x86_64]
-param([string]$Key,[string]$KeyPass='monolith',[string]$Demo='',[string]$Abis='arm64-v8a,armeabi-v7a,x86_64')
+param([string]$Key,[string]$KeyPass='monolith',[string]$Demo='',[string]$Abis='arm64-v8a,x86_64')
 $ErrorActionPreference='Stop'; $env:JAVA_TOOL_OPTIONS=''
 $root=(Resolve-Path "$PSScriptRoot\..\..").Path; $w="$root\build\android"; $sdk="$env:LOCALAPPDATA\Android\Sdk"
 $ndk=(Get-ChildItem "$sdk\ndk" | Sort-Object Name | Select-Object -Last 1).FullName
@@ -18,7 +18,7 @@ if(!(Test-Path $sdl)){
 }
 $apk="$w\apk"; if(Test-Path $apk){ Remove-Item -Recurse -Force $apk }
 New-Item -ItemType Directory -Force "$apk\assets\files","$apk\assets\web","$w\res\drawable","$w\java","$w\classes" | Out-Null
-$mk=Get-Content "$root\Makefile" -Raw
+$mk=(Get-Content "$root\Makefile" -Raw).Replace("`r","")
 $src=([regex]::Match($mk,'(?ms)^SRC = (.*?[^\\])\r?\n').Groups[1].Value -replace '\\\r?\n',' ').Trim() -split '\s+'
 $bin="$ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
 foreach($abi in $Abis.Split(',')){
