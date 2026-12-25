@@ -527,6 +527,15 @@ int     kits_current(void);
 int     kits_load(int k);
 void    kits_step(int s, int d);
 int     kits_load_name(const char *id);
+/* BEATSND_V1: one sound per track, like a sampler slot */
+int     kits_total(void);                 /* kits + imported sounds: 0 .. n - 1 are the k of the calls below */
+int     kits_mine(int k);                 /* 1 = a sound the user imported */
+int     kits_has(int k, int s);
+const char *kits_label(int k, int s);
+int     kits_set(int s, int k);
+int     kits_try(int s, const char *path);
+void    kits_try_end(void);
+int     kits_import(void);
 void    groove_init(int rate);
 void    groove_render(float *o, int n, const double *ph, const float *gain);
 /* GROOVE_V2: groups 0 = deck L, 1 = deck R (tracks A-D), 2 = 808 (A-H) */

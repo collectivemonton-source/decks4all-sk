@@ -81,6 +81,11 @@ static void gp_move(int dx, int dy) {
     int cur = gp_find(); if (cur < 0) return;
     if (gp_list_step(&g_djhit[cur], dy)) return;
     DjHit *c = &g_djhit[cur]; float cx = c->x + c->w / 2.f, cy = c->y + c->h / 2.f;
+    if (dy < 0 && g_mono_tab == TAB_808 && g_kitui.open >= 2 && c->y == UY(366)) {   /* BEATSND_V1: from the top row to the nearest button over it, even when none is straight above */
+        int to = -1; float bd = 1e18f;
+        for (int i = 0; i < g_ndjhit; i++) { DjHit *h = &g_djhit[i]; float d = fabsf(h->x + h->w / 2.f - cx); if (h->y == UY(308) && d < bd) { bd = d; to = i; } }
+        if (to >= 0) { gp_take(to); return; }
+    }
     int best = -1; float bs = 1e18f;
     for (int i = 0; i < g_ndjhit; i++) {
         DjHit *h = &g_djhit[i]; if (i == cur) continue;
@@ -99,7 +104,7 @@ static int gp_back(void) {                    /* B outside a fader: up one level
     if (g_ctl_open) { if (g_ctl.btn >= 0) g_ctl.btn = -1; else g_ctl_open = 0; return 1; }
     if (g_mac.open) { g_mac.open = 0; return 1; }
     if (g_mono_tab == TAB_VISUAL && g_vis.add) { g_vis.add = 0; return 1; }
-    if (g_mono_tab == TAB_808 && g_kitui.open) { kit_close(); return 1; }
+    if (g_mono_tab == TAB_808 && g_kitui.open) { if (g_kitui.open == 1) kit_close(); else if (g_kitui.open == 3) imp_up(); else lib_close(); return 1; }
     if (g_mono_tab == TAB_DJ && g_inst.open) { g_inst.open = 0; return 1; }
     return 1;
 }

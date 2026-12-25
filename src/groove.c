@@ -919,13 +919,14 @@ void groove_remix_g(int g) {
 }
 
 /* BEATKITS_V1: a sampled track starts from the sound as recorded (PITCH 0, DECAY 100, no drive);
+ * swapping one sample for another keeps what the user dialled in;
  * going back to the synth brings back its own three values. */
 void groove_sample_set(int t, GrooveSmp *s) {
     if (t < 0 || t >= NT) return;
     Trk *k = &G.g[2].t[t];
     if (s && !k->sampled) { k->syn[0] = k->decay; k->syn[1] = k->tune; k->syn[2] = k->drive; }
-    if (s) { k->decay = 1; k->tune = 0.5f; k->drive = 0; }
-    else if (k->sampled) { k->decay = k->syn[0]; k->tune = k->syn[1]; k->drive = k->syn[2]; }
+    if (s && !k->sampled) { k->decay = 1; k->tune = 0.5f; k->drive = 0; }
+    else if (!s && k->sampled) { k->decay = k->syn[0]; k->tune = k->syn[1]; k->drive = k->syn[2]; }
     k->sampled = s != NULL;
     voices_sync(k, 16 + t);
     atomic_store_explicit(&k->smp, s, memory_order_release);

@@ -12,8 +12,10 @@ static int g_ctl_open;                            /* MONOPAD_V1: CONTROLS is up 
 static int g_dj_8x8;                              /* 0: two 4x4 grids, 1: one 8x8 */
 static int g_dj_bank[2];                          /* 0: clips 1-4, 1: clips 5-8 */
 
+static void imp_leave(void);                   /* IMPORT_V1 */
 void mono_tab_set(int t) {
     if (t < 0) t = NTABS - 1; if (t >= NTABS) t = 0;
+    if (t != g_mono_tab) imp_leave();           /* a file only being listened to does not stay in the beat */
     g_mono_tab = t; g_ctl_open = 0;
 }
 void mono_tab_step(int d) { mono_tab_set(g_mono_tab + d); }

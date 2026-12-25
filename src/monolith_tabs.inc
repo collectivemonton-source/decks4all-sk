@@ -549,7 +549,7 @@ static void t8_sl_set(int i, float v) {
 
 #include "monolith_kits.inc"   /* BEATKITS_V1 */
 static void draw_808(void) {
-    if (g_kitui.open) { draw_kits(); return; }
+    if (g_kitui.open == 1) { draw_kits(); return; }
     char f[64], nx[64], sub[160];
     groove_formula_text_g(2, 0, f, sizeof f); groove_formula_text_g(2, 1, nx, sizeof nx);
     double bpm = 0; for (int i = 0; i < 2; i++) { Deck *d = &g_eng.deck[i]; if (d->playing && deck_has_grid(d)) { bpm = deck_bpm(d); break; } }
@@ -580,6 +580,7 @@ static void draw_808(void) {
         else { cola(BLACK_, 226); fill(x, UY(262), UX(71), UY(40)); if (v) text_c(F_SEMI, UF(14), x + UX(35), UY(274), DJ_DIM, "ACCENT"); }
         dj_hit(x, UY(262), UX(71), UY(40), HT_8ACC, s, 0, 0);
     }
+    if (g_kitui.open >= 2) { if (g_kitui.open == 2) draw_library(g_8trk); else draw_import(g_8trk); dj_strips(); return; }   /* BEATSND_V1 */
     /* the whole pattern: 8 instruments x 16 */
     int gx = UX(24), gy = UY(312), lw = UX(118), cw = UX(34), rh = UY(19);
     dj_panel(gx, gy - UY(4), UX(672), rh * 8 + UY(8), 220);
@@ -621,7 +622,7 @@ static void draw_808(void) {
     float w = text(F_SEMI, UF(18), UX(40), UY(586), (Col){ 200, 200, 200, 255 }, "NOW") + UX(14);
     if (f[0]) w += dj_formula(F_BOLD, UF(30), UX(40) + w, UY(578), f, 0, 0) + UX(26); else w += text(F_BOLD, UF(24), UX(40) + w, UY(583), DJ_DIM, "SILENT") + UX(26);
     if (nx[0]) { w += text(F_SEMI, UF(18), UX(40) + w, UY(586), (Col){ 200, 200, 200, 255 }, "NEXT") + UX(12); dj_formula(F_BOLD, UF(26), UX(40) + w, UY(580), nx, 1, 0); }
-    kit_button(UX(836), UY(566), UX(420), UY(64));
+    snd_button(g_8trk, UX(836), UY(566), UX(420), UY(64));
     dj_strips();
 }
 
@@ -863,7 +864,7 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
     case HT_HAUTO: hyper_auto(!hyper_auto_on()); ui_toast(hyper_auto_on() ? "AUTO EDITS ON: THE AI CUTS ON BARS 4 AND 8" : "AUTO EDITS OFF"); return 1;
     case HT_HGEST: live_gesture(h->a); return 1;
     case HT_HSIZE: g_live_size = h->a; return 1;
-    case HT_8TRK: g_8trk = h->a; return 1;
+    case HT_8TRK: { int again = g_8trk == h->a; g_8trk = h->a; lib_track(h->a, again); return 1; }
     case HT_8STEP: {
         int t = g_8trk, c = t8_clip(t);
         t8_touch_you(); groove_step_toggle(2, t, c, 0, h->a); t8_ensure_playing(t); return 1; }
