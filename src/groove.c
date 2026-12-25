@@ -161,10 +161,12 @@ int hyper_fastjump(int k, int beats, unsigned seed) {
     return 1;
 }
 
+#include "groove_snd.inc"   /* SYNTH_V1, RACK_V1 */
+
 /* ======================================================================
  *  voices
  * ====================================================================== */
-enum { V_KICK, V_SNARE, V_CLAP, V_CH, V_OH, V_TOM, V_COW, V_BASS, V_SYNTH, V_PAD, NVOICE };
+enum { V_KICK, V_SNARE, V_CLAP, V_CH, V_OH, V_TOM, V_COW, V_BASS, V_SYN, NVOICE };
 static const float HAT_HZ[6] = { 205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f };
 
 typedef struct {
@@ -176,6 +178,7 @@ typedef struct {
     float e[4], k[4], dr, dri;            /* envelopes, multiplied per sample */
     uint32_t rnd;
     const GrooveSmp *smp; double sp, sinc; float last, dk;   /* BEATKITS_V1: the one-shot playing, its position, declick */
+    const Snd *snd; float att; int note;     /* SYNTH_V1: the track's sound, attack in seconds, the note it plays */
 } Voice;
 static int g_vrate = 48000;
 
@@ -193,9 +196,10 @@ static inline float fsin1(float ph) {                  /* sin(2 pi ph), ph in 0.
 }
 static void voice_trig(Voice *v, float vel, int note) {
     float inv = 1.f / g_vrate;
+    if (!v->on) v->last = 0;
     v->smp = NULL; v->on = 1; v->t = 0; v->vel = vel; v->ph = v->ph2 = v->ph3 = 0;
     float hz = note_hz(note) * powf(2.f, (v->tune - 0.5f) * 2.f);
-    v->f1 = hz; v->f0 = v->kind == V_BASS ? hz * 1.6f : hz;
+    v->f1 = hz; v->f0 = v->kind == V_BASS || (v->kind == V_SYN && v->snd->type == 3) ? hz * 1.6f : hz;
     float dec = 0.3f;
     for (int i = 0; i < 4; i++) { v->e[i] = 1; v->k[i] = 1; }
     switch (v->kind) {
@@ -210,8 +214,9 @@ static void voice_trig(Voice *v, float vel, int note) {
     case V_OH:    v->k[0] = ekf(dtime(v->decay, 0.15f, 0.9f), inv); break;
     case V_COW:   v->k[0] = ekf(dtime(v->decay, 0.08f, 0.5f), inv); break;
     case V_BASS:  v->k[0] = ekf(dtime(v->decay, 0.2f, 2.5f), inv); v->k[2] = ekf(0.03f, inv); break;
-    case V_SYNTH: dec = dtime(v->decay, 0.08f, 0.8f); v->k[0] = ekf(dec, inv); v->k[1] = ekf(dec * 0.5f, inv); break;
-    case V_PAD:   v->k[0] = ekf(dtime(v->decay, 0.6f, 4.f), inv); break;
+    case V_SYN: { static const float LO[4] = { 0, 0.08f, 0.6f, 0.2f }, HI[4] = { 0, 0.8f, 4.f, 2.5f }; int ty = v->snd->type;
+                  dec = dtime(v->decay, LO[ty], HI[ty]); v->k[0] = ekf(dec, inv); v->k[1] = ekf(dec * 0.5f, inv); v->k[2] = ekf(0.03f, inv);
+                  v->att = snd_attack_s(v->snd); v->dk = v->last; break; }     /* a retrigger fades the old note out */
     }
     float dr = 1.f + v->drive * 6.f;
     v->dr = dr; v->dri = dr > 1.05f ? 1.f / tanhf(dr) : 1.f;
@@ -294,29 +299,32 @@ static inline float voice_tick(Voice *v, float inv_rate) {
         float p3 = v->ph * 3.f; p3 -= (int)p3;
         y = (fsin1(v->ph) + 0.25f * fsin1(p2) + 0.12f * fsin1(p3)) * v->e[0];
         break; }
-    case V_SYNTH: {
-        v->ph += v->f1 * inv_rate; if (v->ph >= 1) v->ph -= 1;
-        v->ph2 += v->f1 * 1.007f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
-        float s = (2 * v->ph - 1) + (2 * v->ph2 - 1);
-        float fc = 0.02f + 0.5f * v->e[1];
-        v->lp1 += fc * (s - v->lp1); v->lp2 += fc * (v->lp1 - v->lp2);
-        y = v->lp2 * 0.5f * v->e[0];
-        break; }
-    case V_PAD: {
-        float att = t < 0.15f ? t / 0.15f : 1.f;
-        v->ph += v->f1 * inv_rate; if (v->ph >= 1) v->ph -= 1;
-        v->ph2 += v->f1 * 1.004f * inv_rate; if (v->ph2 >= 1) v->ph2 -= 1;
-        v->ph3 += v->f1 * 0.996f * 2.f * inv_rate; if (v->ph3 >= 1) v->ph3 -= 1;
-        float s = (2 * v->ph - 1) + (2 * v->ph2 - 1) + 0.5f * (2 * v->ph3 - 1);
-        v->lp1 += 0.06f * (s - v->lp1); v->lp2 += 0.06f * (v->lp1 - v->lp2);
-        y = v->lp2 * 0.3f * att * v->e[0];
+    case V_SYN: {                                          /* SYNTH_V1: tracks B, C, D */
+        const Snd *s = v->snd;
+        float att = t < v->att ? t / v->att : 1.f, dt = (v->f1 + (v->f0 - v->f1) * v->e[2]) * s->pit * inv_rate, det = 0.02f * s->p[P_DETUNE];
+        int w = snd_opt(s->p[P_WAVE], PW_N);
+        float d2 = dt * (1 + det), d3 = dt * (1 - det) * 2.f, th = SND_PRE[s->type][s->pre].third;
+        v->ph += dt; if (v->ph >= 1) v->ph -= 1;
+        v->ph2 += d2; if (v->ph2 >= 1) v->ph2 -= 1;
+        v->ph3 += d3; if (v->ph3 >= 1) v->ph3 -= 1;
+        v->hph[0] += dt * 0.5f; if (v->hph[0] >= 1) v->hph[0] -= 1;
+        float x = osc_wave(w, v->ph, dt) + osc_wave(w, v->ph2, d2) + 1.6f * s->p[P_SUB] * fsin1(v->hph[0]);
+        if (th > 0) x += (s->type == 3 ? 2 : 1) * th * osc_wave(w, v->ph3, d3);
+        if (s->p[P_FON] >= 0.5f) {                         /* state-variable low-pass */
+            float g = s->g + s->ge * v->e[1]; if (g > 6) g = 6;
+            float a1 = 1.f / (1.f + g * (g + s->k)), v3 = x * s->inscale - v->lp2, v1 = a1 * (v->lp1 + g * v3), v2 = v->lp2 + g * v1;
+            v->lp1 = 2 * v1 - v->lp1; v->lp2 = 2 * v2 - v->lp2; x = v2;
+        }
+        y = x * 0.3f * att * v->e[0] * s->a;
         break; }
     }
-    for (int i = 0; i < 3; i++) v->e[i] *= v->k[i];
+    for (int i = v->kind == V_SYN && t < v->att - 0.15f; i < 3; i++) v->e[i] *= v->k[i];   /* a slow attack: the decay waits for it */
     if (v->dr > 1.05f) { float z = y * v->dr; z = z > 3 ? 3 : z < -3 ? -3 : z; float z2 = z * z; y = z * (27 + z2) / (27 + 9 * z2) * v->dri; }   /* tanh, rational */
     v->t = t + inv_rate;
-    if (v->t > 5.f || (v->t > 0.05f && v->e[0] < 1e-4f && (v->kind != V_PAD || t > 0.2f))) v->on = 0;
-    return y * v->vel * v->level;
+    if (v->t > 5.f || (v->t > 0.05f && v->e[0] < 1e-4f && (v->kind != V_SYN || t > v->att))) v->on = 0;
+    y *= v->vel * v->level;
+    if (v->kind == V_SYN) { y += v->dk; v->dk *= 0.998f; v->last = y; }
+    return y;
 }
 
 /* ======================================================================
@@ -327,24 +335,37 @@ static inline float voice_tick(Voice *v, float inv_rate) {
 #define NG 3
 #define NT 8
 #define NC 8
-#define NR 4                                       /* note rows per clip */
-typedef struct { uint8_t vel[NR][16]; } Clip;
+#define NR 4                                       /* drum rows per clip */
+#define NS 48                                      /* SCALE_V1: rows of a melodic clip = semitones over the key's lowest root */
+#define NV 8                                       /* voices per track: drums one per row, the others by note */
+#define NST 128                                    /* LONGCLIP_V1: 8 bars of 16 steps */
+typedef struct {
+    uint8_t  vel[NS][NST];
+    int      bars;                             /* 1, 2, 4 or 8 */
+    int      n;                                /* steps in use */
+    int      own;                              /* changed by the user: saved */
+    int      remixed;                          /* REMIX MIDI changed it since: g_keep holds the user's own */
+    uint16_t mini[4];                          /* the picture on the clip button: 4 lanes x 16, the whole loop */
+} Clip;
 typedef struct {
     int    kind;                               /* GK_* */
     int    rv[NR];                             /* voice kind per row */
-    int8_t note[NR];                           /* note per row */
+    int8_t note[NR];                           /* note per row (drums) */
+    int    base;                               /* SCALE_V1: MIDI note of row 0 in A; 0 = drums */
     float  level, decay, tune, drive;
-    Voice  v[NR];
+    Voice  v[NV];
+    _Atomic int start;                         /* LONGCLIP_V1: the 1/16 where the playing clip began */
     _Atomic(GrooveSmp *) smp;                  /* BEATKITS_V1: row 0 plays this instead of the synth */
     float  syn[3]; int sampled;                /* the synth's decay, tune, drive while a sample is in */
     Clip   clip[NC];
     _Atomic int play, want;
-    _Atomic int aud;                           /* INST_V1: row + 1 to sound now (tap on a row name) */                    /* -1 stopped, want -2 = nothing queued */
+    _Atomic int aud;                           /* INST_V1: row + 1 to sound now (tap on a row name); melodic: semitone row + 1 */                    /* -1 stopped, want -2 = nothing queued */
 } Trk;
 typedef struct {
     int    ntr;
     Trk    t[NT];
     float  sgone; int ahold;                   /* ahold: samples an audition may ring while stopped */                              /* DECK34_V1: 0 sounding .. 1 silenced after a stop */
+    int    fxring;
     float  level, gain, eq[3], filter;         /* channel strip (808); level used for the decks too */
     float  lo_z[2], hi_z[2], f1[2], f2[2];
     float  vu;
@@ -364,9 +385,10 @@ typedef struct {
 static struct {
     int    rate;
     double beat, free_bpm, cur_bpm;
+    double blk0, binc;                         /* SYNTH_V1: beat at the start of this block, beats per sample */
     int    locked, last_step, any;
     _Atomic int bar;
-    int    nev, ev_off[8], ev_step[8];         /* step boundaries inside this block */
+    int    nev, ev_off[8], ev_step[8], ev_abs[8];         /* step boundaries inside this block */
     Grp    g[NG];
     unsigned seed;
     int    autoh, autoh_last_bar;
@@ -376,6 +398,16 @@ enum { GK_DRUMS, GK_SYNTH, GK_PAD, GK_BASS, GK_ONE };
 static const char *GK_NAME[] = { "DRUMS", "SYNTH", "PAD", "BASS", "808" };
 
 /* pattern helpers: 'X' 127, 'x' 90, other non-dot 60 */
+static void clip_mini(Clip *c, int melodic) {              /* after any change */
+    int lo = NS, hi = -1, rows = melodic ? NS : NR, w = c->bars; uint16_t m[4] = { 0 };
+    c->n = 0;
+    for (int r = 0; r < rows; r++) for (int s = 0; s < NST; s++) if (c->vel[r][s]) { c->n++; if (s < 16 * c->bars) { if (r < lo) lo = r; if (r > hi) hi = r; } }
+    for (int r = 0; r < rows && hi >= 0; r++) {
+        int lane = !melodic ? r : hi == lo ? 2 : 3 - (r - lo) * 3 / (hi - lo);          /* high notes on top */
+        for (int s = 0; s < 16 * c->bars; s++) if (c->vel[r][s]) m[lane] |= (uint16_t)(1u << (s / w));
+    }
+    memcpy(c->mini, m, sizeof m);
+}
 static void pat(Clip *c, int row, const char *p) {
     for (int i = 0; i < 16 && p[i]; i++) c->vel[row][i] = p[i] == 'X' ? 127 : p[i] == 'x' ? 90 : p[i] == '.' ? 0 : 60;
 }
@@ -398,7 +430,7 @@ static void bank_808(Grp *g) {
         Trk *k = &g->t[t];
         k->kind = GK_ONE; k->level = LV[t]; k->decay = t == 0 ? 0.62f : t == 7 ? 0.55f : 0.5f; k->tune = 0.5f; k->drive = t == 0 ? 0.55f : t == 7 ? 0.6f : 0.2f;
         for (int r = 0; r < NR; r++) { k->rv[r] = VK[t]; k->note[r] = 33; }
-        for (int c = 0; c < NC; c++) pat(&k->clip[c], 0, P[t][c]);
+        for (int c = 0; c < NC; c++) { k->clip[c].bars = 1; pat(&k->clip[c], 0, P[t][c]); clip_mini(&k->clip[c], 0); }
     }
 }
 
@@ -437,13 +469,13 @@ static void bank_deck(Grp *g, int side) {
         { "X.X.X.X.........", "........X.X.....", "............X.X.", "................" },
         { "X......X........", "................", "................", "..........X....." } };
     /* L and R get different chords so the two decks do not double each other */
-    static const int8_t SYN[2][NR] = { { 69, 72, 76, 79 }, { 74, 77, 81, 84 } };
+    static const int8_t SYN[2][NR] = { { 69, 72, 76, 79 }, { 74, 77, 81, 84 } };        /* MIDI notes, all in A minor */
     static const int8_t PAN[2][NR] = { { 57, 60, 64, 67 }, { 62, 65, 69, 72 } };
     static const int8_t BAN[2][NR] = { { 33, 36, 40, 31 }, { 38, 41, 45, 36 } };
     for (int t = 0; t < 4; t++) {
         Trk *k = &g->t[t];
         k->decay = 0.5f; k->tune = 0.5f; k->drive = 0.1f;
-        for (int c = 0; c < NC; c++) memset(&k->clip[c], 0, sizeof k->clip[c]);
+        for (int c = 0; c < NC; c++) { memset(&k->clip[c], 0, sizeof k->clip[c]); k->clip[c].bars = 1; }
         switch (t) {
         case 0:
             k->kind = GK_DRUMS; k->level = 0.8f;
@@ -452,37 +484,44 @@ static void bank_deck(Grp *g, int side) {
             break;
         case 1:
             k->kind = GK_SYNTH; k->level = 0.45f; k->decay = 0.35f;
-            for (int r = 0; r < NR; r++) { k->rv[r] = V_SYNTH; k->note[r] = SYN[side][r]; }
-            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], r, SY[c][r]);
+            k->base = 45;
+            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], SYN[side][r] - k->base, SY[c][r]);
             break;
         case 2:
             k->kind = GK_PAD; k->level = 0.35f;
-            for (int r = 0; r < NR; r++) { k->rv[r] = V_PAD; k->note[r] = PAN[side][r]; }
-            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], r, PD[c][r]);
+            k->base = 45;
+            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], PAN[side][r] - k->base, PD[c][r]);
             break;
         default:
             k->kind = GK_BASS; k->level = 0.7f; k->drive = 0.25f; k->decay = 0.4f;
-            for (int r = 0; r < NR; r++) { k->rv[r] = V_BASS; k->note[r] = BAN[side][r]; }
-            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], r, BS[c][r]);
+            k->base = 21;
+            for (int c = 0; c < NC; c++) for (int r = 0; r < NR; r++) pat(&k->clip[c], BAN[side][r] - k->base, BS[c][r]);
         }
+        for (int c = 0; c < NC; c++) clip_mini(&k->clip[c], k->base);
     }
 }
 
 static void voices_sync(Trk *k, int seed) {
-    for (int r = 0; r < NR; r++) {
+    int g = seed / 8, t = seed % 8; const Snd *s = g < 2 && t < 4 ? &g_snd[g][t] : NULL;
+    float drive = s && s->p[P_DON] < 0.5f ? 0 : k->drive, dr = 1.f + drive * 6.f;
+    for (int r = 0; r < NV; r++) {
         Voice *v = &k->v[r];
-        v->kind = k->rv[r]; v->level = k->level; v->decay = k->decay; v->tune = k->tune; v->drive = k->drive;
+        v->kind = k->base ? V_SYN : r < NR ? k->rv[r] : V_KICK; v->level = k->level; v->decay = k->decay; v->tune = k->tune; v->drive = drive;
+        v->snd = s; if (v->kind == V_SYN) { v->dr = dr; v->dri = dr > 1.05f ? 1.f / tanhf(dr) : 1.f; }        /* DRIVE is heard at once on long notes */
         if (!v->rnd) v->rnd = 0x1234567u + seed * 7919u + r * 104729u;
     }
 }
 
+static void inst_load(void); static void inst_save_now(void);   /* INSTSAVE_V1 */
 void groove_init(int rate) {
+    inst_save_now();
     float *keep[NG]; for (int g = 0; g < NG; g++) keep[g] = G.g[g].ring;
     int keep_len = G.rate * 4;
     memset(&G, 0, sizeof G);
     for (int g = 0; g < NG; g++) if (keep[g] && keep_len == (rate > 0 ? rate : 48000) * 4) G.g[g].ring = keep[g]; else free(keep[g]);
     G.rate = rate > 0 ? rate : 48000; g_vrate = G.rate;
     G.free_bpm = 124; G.last_step = -1; G.seed = 0x4d4f4e4fu;
+    for (int g = 0; g < 2; g++) for (int t = 0; t < 4; t++) { Snd *s = &g_snd[g][t]; s->type = t; snd_preset(s, 0); snd_alloc(s, G.rate); }
     bank_deck(&G.g[0], 0); bank_deck(&G.g[1], 1); bank_808(&G.g[2]);
     for (int g = 0; g < NG; g++) {
         Grp *p = &G.g[g];
@@ -493,6 +532,7 @@ void groove_init(int rate) {
         for (int t = 0; t < NT; t++) { atomic_store(&p->t[t].play, -1); atomic_store(&p->t[t].want, -2); voices_sync(&p->t[t], g * 8 + t); }
     }
     kits_reapply();                                    /* BEATKITS_V1 */
+    inst_load();                                       /* INSTSAVE_V1: sounds, scales and clips survive a new audio device */
 }
 
 /* ---- formulas --------------------------------------------------------- */
@@ -539,14 +579,19 @@ int groove_step(int g, int t, int c, int row, int step) {
     if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC || row < 0 || row >= NR || step < 0 || step >= 16) return 0;
     return G.g[g].t[t].clip[c].vel[row][step];
 }
+static uint32_t g_inst_dirty;
+static uint8_t g_keep[2][4][NC][NS][NST];
+static void clip_edited(int g, int t, int c) {
+    Clip *k = &G.g[g].t[t].clip[c]; clip_mini(k, G.g[g].t[t].base);
+    if (g < 2) { k->own = 1; k->remixed = 0; g_inst_dirty = SDL_GetTicks() | 1; }
+}
 void groove_step_toggle(int g, int t, int c, int row, int step) {
     if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC || row < 0 || row >= NR || step < 0 || step >= 16) return;
     uint8_t *v = &G.g[g].t[t].clip[c].vel[row][step];
-    *v = *v ? 0 : 110;
+    *v = *v ? 0 : 110; clip_edited(g, t, c);
 }
 int  groove_clip_used(int g, int t, int c) {
-    for (int r = 0; r < NR; r++) for (int s = 0; s < 16; s++) if (groove_step(g, t, c, r, s)) return 1;
-    return 0;
+    return g >= 0 && g < NG && t >= 0 && t < NT && c >= 0 && c < NC && G.g[g].t[t].clip[c].n > 0;
 }
 
 /* the formula from the clips playing (queued = 0) or what comes next (queued = 1) */
@@ -566,7 +611,7 @@ const char *groove_formula_text(void) { return G.g[2].formula; }
 
 /* ---- parameters (names for a later modulation matrix) -----------------
  * "level" (808 bus), "L.level", "808.gain", "808.hi|mid|low", "808.filter",
- * "808.A.decay" (track params: level decay tune drive), also "A.decay" = 808 */
+ * "808.A.decay" (track params: level decay tune drive; on L / R also the names in SND_ID), also "A.decay" = 808 */
 static float *param_ptr(const char *id, float *lo, float *hi) {
     *lo = 0; *hi = 1;
     int g = 2; const char *p = id;
@@ -585,6 +630,7 @@ static float *param_ptr(const char *id, float *lo, float *hi) {
         if (!strcmp(s, "decay")) return &k->decay;
         if (!strcmp(s, "tune")) return &k->tune;
         if (!strcmp(s, "drive")) return &k->drive;
+        if (g < 2) for (int i = 0; i < P_N; i++) if (!strcmp(s, SND_ID[i])) return &g_snd[g][p[0] - 'A'].p[i];   /* RACK_V1 */
     }
     return NULL;
 }
@@ -592,6 +638,7 @@ int groove_param_set(const char *id, float v) {
     float lo, hi; float *p = param_ptr(id, &lo, &hi);
     if (!p) return 0;
     *p = v < lo ? lo : v > hi ? hi : v;
+    if ((id[0] == 'L' || id[0] == 'R') && strlen(id) > 4 && id[3] == '.') g_inst_dirty = SDL_GetTicks() | 1;   /* INSTSAVE_V1 */
     for (int g = 0; g < NG; g++) for (int t = 0; t < G.g[g].ntr; t++) voices_sync(&G.g[g].t[t], g * 8 + t);
     return 1;
 }
@@ -613,10 +660,10 @@ static int lead_deck(const float *gain) {
 static int group_live(const Grp *p) {
     for (int t = 0; t < p->ntr; t++) {
         if (atomic_load_explicit(&p->t[t].play, memory_order_relaxed) >= 0 || atomic_load_explicit(&p->t[t].want, memory_order_relaxed) >= 0) return 1;
-        for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) return 1;
+        for (int r = 0; r < NV; r++) if (p->t[t].v[r].on) return 1;
         if (atomic_load_explicit(&p->t[t].aud, memory_order_relaxed)) return 1;
     }
-    return 0;
+    return p->fxring;                                  /* RACK_V1: echoes still to fade out */
 }
 
 /* once per sub-block, before the decks: advance the shared clock and note
@@ -638,17 +685,18 @@ void groove_block_begin(int n, const double *ph, const float *gain) {
     double inc = bpm / 60.0 / G.rate;
     G.cur_bpm = bpm;
     double b0 = G.beat;
+    G.blk0 = b0; G.binc = inc;
     G.beat += inc * n;
     int s1 = (int)floor(G.beat * 4);
     while (G.last_step < s1 && G.nev < 8) {
         G.last_step++;
         double at = (G.last_step / 4.0 - b0) / inc;
         int off = at < 0 ? 0 : at >= n ? n - 1 : (int)at;
-        G.ev_off[G.nev] = off; G.ev_step[G.nev] = ((G.last_step % 16) + 16) % 16; G.nev++;
+        G.ev_off[G.nev] = off; G.ev_step[G.nev] = ((G.last_step % 16) + 16) % 16; G.ev_abs[G.nev] = G.last_step; G.nev++;
         if (G.ev_step[G.nev - 1] == 0) {                /* a bar starts: queued clips take over in every group */
             for (int g = 0; g < NG; g++) for (int t = 0; t < G.g[g].ntr; t++) {
                 int w = atomic_exchange(&G.g[g].t[t].want, -2);
-                if (w != -2) atomic_store(&G.g[g].t[t].play, w);
+                if (w != -2 && w != atomic_exchange(&G.g[g].t[t].play, w)) atomic_store(&G.g[g].t[t].start, G.last_step);   /* a new clip starts at its first bar */
             }
             atomic_fetch_add(&G.bar, 1);
             for (int g = 0; g < NG; g++) G.g[g].burst *= 0.4f;   /* the post-drop burst fades bar by bar */
@@ -734,17 +782,38 @@ static inline float glitch_tick(Grp *p, float x) {
     return x + (y - x) * p->gfade;
 }
 
+/* SCALE_V1: play semitone row r of a melodic track, moved to the nearest note of the scale */
+static int row_midi(int g, int t, int semi);
+static void trk_note(Trk *k, int midi, float vel) {
+    Voice *b = NULL;
+    for (int i = 0; i < NV && !b; i++) if (k->v[i].on && k->v[i].note == midi) b = &k->v[i];
+    for (int i = 0; i < NV && !b; i++) if (!k->v[i].on) b = &k->v[i];
+    if (!b) { b = &k->v[0]; for (int i = 1; i < NV; i++) if (k->v[i].t > b->t) b = &k->v[i]; }      /* all busy: the oldest */
+    b->note = midi; voice_trig(b, vel, midi);
+}
 static inline void trk_trig(Trk *k, int r, float vel) {
     const GrooveSmp *s = r == 0 ? atomic_load_explicit(&k->smp, memory_order_acquire) : NULL;
     if (s) voice_trig_smp(&k->v[r], vel, s); else voice_trig(&k->v[r], vel, k->note[r]);
 }
-static void step_fire(Grp *p, int step) {
+/* RACK_V1: a drum hit of deck group g; the LFO's pitch is taken at the hit */
+static void drum_trig(int g, Trk *k, int r, float vel, double beat) {
+    float tune = k->v[r].tune, d = g < 2 ? snd_depth(&g_snd[g][0], PT_PITCH) : 0;
+    if (d > 0) k->v[r].tune = tune + d * d * 0.5f * snd_lfo(&g_snd[g][0], beat);
+    trk_trig(k, r, vel); k->v[r].tune = tune;
+}
+static void step_fire(Grp *p, int step, int abs16) {
+    int g = (int)(p - G.g); (void)step;
     for (int t = 0; t < p->ntr; t++) {
         int c = atomic_load_explicit(&p->t[t].play, memory_order_relaxed);
         if (c < 0) continue;
         const Clip *cl = &p->t[t].clip[c];
+        int len = 16 * cl->bars; step = (abs16 - atomic_load_explicit(&p->t[t].start, memory_order_relaxed)) % len; if (step < 0) step += len;
+        if (p->t[t].base) {
+            for (int r = 0; r < NS; r++) if (cl->vel[r][step]) trk_note(&p->t[t], row_midi(g, t, r), cl->vel[r][step] / 127.f);
+            continue;
+        }
         for (int r = 0; r < NR; r++) if (cl->vel[r][step]) {
-            trk_trig(&p->t[t], r, cl->vel[r][step] / 127.f);
+            drum_trig(g, &p->t[t], r, cl->vel[r][step] / 127.f, abs16 / 4.0);
             if (p == &G.g[2] && t == 3 && p->t[4].v[0].on && p->t[4].v[0].smp) p->t[4].v[0].k[0] = ekf(0.008f, 1.f / g_vrate);   /* the closed hat chokes the open one */
         }
     }
@@ -775,14 +844,18 @@ void groove_group_render(int g, float *o, int n) {
     }
     for (int t = 0; t < p->ntr; t++) {                  /* INST_V1: audition a row */
         int a = atomic_exchange_explicit(&p->t[t].aud, 0, memory_order_relaxed);
-        if (a > 0 && a <= NR) { trk_trig(&p->t[t], a - 1, 0.9f); p->sgone = 0; p->ahold = G.rate * 2; }
+        if (a > 0 && a <= (p->t[t].base ? NS : NR)) { if (p->t[t].base) trk_note(&p->t[t], row_midi(g, t, a - 1), 0.9f); else trk_trig(&p->t[t], a - 1, 0.9f); p->sgone = 0; p->ahold = G.rate * 2; }
     }
     int aud_only = p->ahold > 0; if (p->ahold > 0) p->ahold -= n;
     float pk = 0;
     for (int i = 0; i < n; i++) {
-        while (e < G.nev && G.ev_off[e] <= i) { if (playing) glitch_decide(p, G.ev_step[e]); step_fire(p, G.ev_step[e++]); }
+        while (e < G.nev && G.ev_off[e] <= i) { if (playing) glitch_decide(p, G.ev_step[e]); step_fire(p, G.ev_step[e], G.ev_abs[e]); e++; }
         float y = 0;
-        for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) if (p->t[t].v[r].on) y += voice_tick(&p->t[t].v[r], inv);
+        for (int t = 0; t < p->ntr; t++) {
+            if (g < 2) snd_advance(&g_snd[g][t], G.blk0 + G.binc * i, G.binc, G.rate);
+            float x = 0; for (int r = 0; r < NV; r++) if (p->t[t].v[r].on) x += voice_tick(&p->t[t].v[r], inv);
+            y += g < 2 ? snd_fx(&g_snd[g][t], x) : x;                       /* RACK_V1 */
+        }
         if (!playing && !aud_only) { p->sgone += inv / 0.12f; if (p->sgone > 1) p->sgone = 1; } else p->sgone = 0;   /* stopped: tails fade out in 120 ms */
         y = glitch_tick(p, y) * gl * (1 - p->sgone);                    /* GLITCH_V1; the level after it, so a fader at 0 is silence */
         {
@@ -795,7 +868,11 @@ void groove_group_render(int g, float *o, int n) {
         float a = fabsf(y); if (a > pk) pk = a;
     }
     if (pk > p->vu) p->vu = pk;
-    if (!playing && p->sgone >= 1) for (int t = 0; t < p->ntr; t++) for (int r = 0; r < NR; r++) p->t[t].v[r].on = 0;
+    p->fxring = g < 2 && p->sgone < 1;
+    if (!playing && p->sgone >= 1) for (int t = 0; t < p->ntr; t++) {
+        for (int r = 0; r < NV; r++) p->t[t].v[r].on = 0;
+        if (g < 2) snd_silence(&g_snd[g][t]);
+    }
 }
 
 /* v1 entry point, kept for callers: the 808 alone */
@@ -874,7 +951,10 @@ static void auto_gesture(int bar) {
     }
 }
 
+#include "groove_inst.inc"   /* SCALE_V1, LONGCLIP_V1, INSTSAVE_V1 */
+
 void groove_tick(void) {
+    if (g_inst_dirty && SDL_GetTicks() - g_inst_dirty > 1500) inst_save_now();   /* once the hand rests */
     int bar = atomic_load(&G.bar);
     for (int g = 0; g < NG; g++) {
         Grp *p = &G.g[g];
@@ -888,11 +968,11 @@ void groove_variation(int g) { if (g >= 0 && g < NG) auto_mutate(g); }
 int  hyper_auto_on(void) { return G.autoh; }
 void groove_step_set(int g, int t, int c, int row, int step, int vel) {
     if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC || row < 0 || row >= NR || step < 0 || step >= 16) return;
-    G.g[g].t[t].clip[c].vel[row][step] = (uint8_t)(vel < 0 ? 0 : vel > 127 ? 127 : vel);
+    G.g[g].t[t].clip[c].vel[row][step] = (uint8_t)(vel < 0 ? 0 : vel > 127 ? 127 : vel); clip_edited(g, t, c);
 }
 void groove_clip_clear(int g, int t, int c) {
     if (g < 0 || g >= NG || t < 0 || t >= NT || c < 0 || c >= NC) return;
-    memset(&G.g[g].t[t].clip[c], 0, sizeof(Clip));
+    memset(G.g[g].t[t].clip[c].vel, 0, sizeof G.g[g].t[t].clip[c].vel); clip_edited(g, t, c);
 }
 /* REMIX_V1: a variation of the clips playing in group g, in place: some
  * off-beat steps flip, a row may shift by one 16th; downbeats stay. */
@@ -902,18 +982,21 @@ void groove_remix_g(int g) {
     for (int t = 0; t < p->ntr; t++) {
         int c = atomic_load(&p->t[t].play); if (c < 0) continue;
         Clip *k = &p->t[t].clip[c];
-        for (int r = 0; r < NR; r++) {
-            int any = 0; for (int s = 0; s < 16; s++) any |= k->vel[r][s];
+        int len = 16 * k->bars;
+        if (g < 2 && k->own && !k->remixed) { memcpy(g_keep[g][t][c], k->vel, sizeof k->vel); k->remixed = 1; }      /* the clip the user wrote is what gets saved */
+        for (int r = 0; r < (p->t[t].base ? NS : NR); r++) {
+            int any = 0; for (int s = 0; s < len; s++) any |= k->vel[r][s];
             if (!any) continue;
             if (rnd() % 4 == 0 && !(t == 0 && r == 0)) {          /* shift the row by one 16th */
-                uint8_t tmp = k->vel[r][15]; memmove(&k->vel[r][1], &k->vel[r][0], 15); k->vel[r][0] = tmp;
+                uint8_t tmp = k->vel[r][len - 1]; memmove(&k->vel[r][1], &k->vel[r][0], len - 1); k->vel[r][0] = tmp;
             }
-            int flips = 1 + (int)(rnd() % 3);
+            int flips = k->bars * (1 + (int)(rnd() % 3));
             for (int i = 0; i < flips; i++) {
-                int s = (int)(rnd() % 16); if (s % 4 == 0) s++;      /* never a downbeat */
+                int s = (int)(rnd() % len); if (s % 4 == 0) s++;      /* never a downbeat */
                 k->vel[r][s] = k->vel[r][s] ? 0 : (uint8_t)(rnd() % 2 ? 90 : 120);
             }
         }
+        clip_mini(k, p->t[t].base);
     }
     p->burst = 0.35f;                                         /* a little glitch on the change */
 }
@@ -934,7 +1017,7 @@ void groove_sample_set(int t, GrooveSmp *s) {
 /* INST_V1: the step under the playhead (0..15) */
 int groove_cur_step(void) { int s = G.last_step % 16; return s < 0 ? s + 16 : s; }
 void groove_audition(int g, int t, int r) {
-    if (g < 0 || g >= NG || t < 0 || t >= NT || r < 0 || r >= NR) return;
+    if (g < 0 || g >= NG || t < 0 || t >= NT || r < 0 || r >= NS) return;
     atomic_store(&G.g[g].t[t].aud, r + 1);
 }
 const char *groove_row_name(int g, int t, int r, char *b, int n) {

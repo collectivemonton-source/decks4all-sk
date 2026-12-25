@@ -713,11 +713,11 @@ static void draw_sampler(void) {
 static const char *ISL[4] = { "LEVEL", "DECAY", "TUNE", "DRIVE" };
 static void inst_id(char *id, int n, int i) { snprintf(id, n, "%s.%c.%s", g_inst.g ? "R" : "L", 'A' + g_inst.t, i == 0 ? "level" : i == 1 ? "decay" : i == 2 ? "tune" : "drive"); }
 static void inst_sl_set(int i, float v) { char id[24]; inst_id(id, sizeof id, i); groove_param_set(id, v < 0 ? 0 : v > 1 ? 1 : v); }
+#include "monolith_rack.inc"   /* RACK_V1, SCALE_V1, LONGCLIP_V1 */
 /* layout from ux/v8 (notesV, v8_07 / v8_08), 1280x720 units */
 static void dj_inst(void) {
     int g = g_inst.g, t = g_inst.t, c = g_inst.c;
     Col tc = DJ_TR[t], dc = g ? DJ_R : DJ_L;
-    const Col DIM = { 110, 110, 110, 255 };
     /* header row: back, deck 3/4, tracks, playing, sound name, NOTES */
     int hy = UY(84), hh = UY(64);
     cola(BLACK_, 236); fill(UX(24), hy, UX(96), hh);
@@ -737,71 +737,37 @@ static void dj_inst(void) {
         dj_hit(x, hy, w, hh, HT_ITRK, k, 0, 0);
     }
     int pl = groove_playing_g(g, t), qd = groove_queued_g(g, t);
-    { int x = UX(600), w = UX(124);
-      cola(BLACK_, 236); fill(x, hy, w, hh);
-      text_c(F_SEMI, UF(15), x + w / 2.f, hy + UY(6), WHITE_, pl >= 0 ? "PLAYING" : "STOPPED");
-      char nb[8]; if (pl >= 0) snprintf(nb, sizeof nb, "%c%d", 'A' + t, pl + 1); else snprintf(nb, sizeof nb, "-");
-      text_c(F_BOLD, UF(28), x + w / 2.f, hy + UY(26), tc, nb);
-      if (pl >= 0) { col(tc); fill(x, hy + hh - UY(4), (int)(w * (groove_cur_step() + 1) / 16.f), UY(4)); } }
-    { int x = UX(732), w = UX(268);
-      cola(BLACK_, 236); fill(x, hy, w, hh);
-      text_c(F_BOLD, UF(26), x + w / 2.f, hy + UY(16), WHITE_, groove_kind_name(g, t)); }
-    col(WHITE_); fill(UX(1008), hy, UX(248), hh);
-    text_c(F_BOLD, UF(24), UX(1132), hy + UY(18), BLACK_, "NOTES");
-    /* clips 1-8 */
-    for (int k = 0; k < 8; k++) {
-        int x = UX(24) + (int)(k * UX(154.6f)), w = UX(150), y = UY(156), h = UY(54);
-        char nb[8]; snprintf(nb, sizeof nb, "%c%d", 'A' + t, k + 1);
-        int used = groove_clip_used(g, t, k), blink = (SDL_GetTicks() / 250) & 1;
-        if (pl == k && !(qd == -1 && blink)) { col(tc); fill(x, y, w, h); }
-        else if (qd == k && blink) { cola(tc, 120); fill(x, y, w, h); }
-        else { cola(BLACK_, 236); fill(x, y, w, h); }
-        if (k == c) { col(WHITE_); frame(x, y, w, h); frame(x + 1, y + 1, w - 2, h - 2); frame(x + 2, y + 2, w - 4, h - 4); }
-        text_c(F_BOLD, UF(26), x + w / 2.f, y + UY(12), pl == k ? BLACK_ : used ? WHITE_ : DIM, nb);
-        dj_hit(x, y, w, h, HT_ICLIP, k, 0, 0);
-    }
-    /* 4 rows x 16 steps; the row name is a key */
-    int cur = pl == c ? groove_cur_step() : -1;
-    for (int r = 0; r < 4; r++) {
-        int y = UY(218 + 66 * r), h = UY(61);
-        char rn[16]; groove_row_name(g, t, r, rn, sizeof rn);
-        cola(BLACK_, 236); fill(UX(24), y, UX(124), h); cola(tc, 60); frame(UX(24), y, UX(124), h);
-        text(F_BOLD, UF(24), UX(38), y + UY(16), WHITE_, rn);
-        dj_hit(UX(24), y, UX(124), h, HT_IROW, r, 0, 0);
-        for (int st = 0; st < 16; st++) {
-            int x = UX(154) + (int)(st * UX(69.1f)), w = UX(65.6f), v = groove_step(g, t, c, r, st);
-            if (st == cur) { col(WHITE_); fill(x, y, w, h); }
-            else if (v) { cola(tc, (Uint8)(128 + v)); fill(x, y, w, h); }
-            else { cola(BLACK_, (Uint8)(st % 4 == 0 ? 190 : 230)); fill(x, y, w, h); cola(WHITE_, st % 4 == 0 ? 46 : 22); frame(x, y, w, h); }
-            if (st == cur && v) { col(tc); fill(x + UX(8), y + UY(8), w - UX(16), h - UY(16)); }
-            dj_hit(x, y, w, h, HT_ISTEP, r, st, 0);
-        }
-    }
-    /* sound sliders, STOP / PLAY, CLEAR */
-    for (int i = 0; i < 4; i++) {
-        char id[24]; inst_id(id, sizeof id, i);
-        dj_slider(UX(24) + (int)(i * UX(232)), UY(486), UX(225), UY(82), ISL[i], groove_param_get(id), NULL, HT_ISL, i);
-    }
-    const char *pt = pl == c ? (qd == -1 ? "STOPPING" : "STOP CLIP") : qd == c ? "QUEUED" : "PLAY CLIP";
-    col(WHITE_); fill(UX(952), UY(486), UX(150), UY(82));
-    text_c(F_BOLD, UF(24), UX(1027), UY(512), BLACK_, pt);
-    dj_hit(UX(952), UY(486), UX(150), UY(82), HT_IPLAY, 0, 0, 0);
-    int clr = g_inst.clr_ms && SDL_GetTicks() - g_inst.clr_ms < 1500;
-    dj_btn(UX(1106), UY(486), UX(150), UY(82), clr, DJ_R, clr ? "TAP AGAIN" : "CLEAR", UF(24), HT_ICLR, 0, 0);
-    /* the two decks' waves at the bottom */
-    dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72));
+    { int x = UX(600), w = UX(124), on = pl == c, blink = (SDL_GetTicks() / 250) & 1;      /* plays / stops the chosen clip */
+      int wait = qd == c || (on && qd == -1);
+      if (on || (wait && blink)) { col(tc); fill(x, hy, w, hh); } else { cola(BLACK_, 236); fill(x, hy, w, hh); cola(tc, 200); frame(x, hy, w, hh); }
+      Col ic = on || (wait && blink) ? BLACK_ : WHITE_;
+      if (on) { col(ic); fill(x + UX(16), hy + UY(21), UX(22), UY(22)); } else tri(x + UX(40), hy + hh / 2, x + UX(16), hy + UY(18), x + UX(16), hy + hh - UY(18), ic);
+      char nb[8]; snprintf(nb, sizeof nb, "%c%d", 'A' + t, c + 1);
+      text_c(F_BOLD, UF(30), x + UX(82), hy + UY(14), ic, nb);
+      if (on) { col(WHITE_); fill(x, hy + hh - UY(5), (int)(w * (groove_clip_pos(g, t) + 1) / (16.f * groove_bars(g, t, c))), UY(5)); }
+      dj_hit(x, hy, w, hh, HT_IPLAY, 0, 0, 0); }
+    { int x = UX(732), w = UX(268), ed, pre = groove_snd_preset(g, t, &ed);      /* < the sound > */
+      char nm[32]; snprintf(nm, sizeof nm, "%s%s", groove_snd_name(t, pre), ed ? " *" : "");
+      sy_stepper(x, hy, w, hh, nm, UF(26), HT_IPSTEP, 0); }
+    dj_btn(UX(1008), hy, UX(122), hh, !g_inst.snd, WHITE_, "NOTES", UF(24), HT_IVIEW, 0, 0);
+    dj_btn(UX(1134), hy, UX(122), hh, g_inst.snd, WHITE_, "RACK", UF(24), HT_IVIEW, 1, 0);
+    if (g_inst.snd) inst_rack(tc); else inst_notes(tc);
+    dj_strips();
 }
 static int inst_touch_down(DjHit *h, int x, int y) {
     (void)y;
+    if (rack_touch_down(h, x)) return 1;              /* RACK_V1, SCALE_V1 */
     switch (h->kind) {
     case HT_INST: g_inst.open = 1; g_inst.g = h->a; g_inst.t = h->b; g_inst.clr_ms = 0;
         g_inst.c = groove_playing_g(h->a, h->b) >= 0 ? groove_playing_g(h->a, h->b) : 0; return 1;
     case HT_ICLOSE: g_inst.open = 0; return 1;
     case HT_IDECK: g_inst.g = !g_inst.g; g_inst.clr_ms = 0; g_inst.c = groove_playing_g(g_inst.g, g_inst.t) >= 0 ? groove_playing_g(g_inst.g, g_inst.t) : 0; return 1;
-    case HT_IROW: groove_audition(g_inst.g, g_inst.t, h->a); return 1;
+    case HT_IROW: groove_audition(g_inst.g, g_inst.t, groove_melodic(g_inst.g, g_inst.t) ? groove_degree_semi(g_inst.g, h->a) : h->a); return 1;
     case HT_ITRK: g_inst.t = h->a; g_inst.clr_ms = 0; g_inst.c = groove_playing_g(g_inst.g, h->a) >= 0 ? groove_playing_g(g_inst.g, h->a) : 0; return 1;
     case HT_ICLIP: g_inst.c = h->a; g_inst.clr_ms = 0; return 1;
-    case HT_ISTEP: groove_step_toggle(g_inst.g, g_inst.t, g_inst.c, h->a, h->b);
+    case HT_ISTEP:
+        if (groove_melodic(g_inst.g, g_inst.t)) groove_note_toggle(g_inst.g, g_inst.t, g_inst.c, h->a, h->b);
+        else groove_step_toggle(g_inst.g, g_inst.t, g_inst.c, h->a, h->b);
         if (groove_auto_on(g_inst.g)) { groove_auto_g(g_inst.g, 0); ui_toast("%s CLIPS: YOU PLAY THEM NOW (AI OFF)", g_inst.g ? "R" : "L"); }
         return 1;
     case HT_IPLAY: {
@@ -906,6 +872,7 @@ static int tabs_touch_move(int x, int y) {
         if (g_ss.moved) { g_ss.scroll = g_ss.scroll0 - dy / g_djsy; ss_clamp_scroll(); }
         return 1; }
     case HT_8SL: t8_sl_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
+    case HT_ISYN: rk_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;   /* SYNTH_V1 */
     case HT_ISL: inst_sl_set(g_djdrag.a, (float)(x - g_djdrag.x) / (g_djdrag.w > 1 ? g_djdrag.w : 1)); return 1;
     case HT_SMAC: sampler_macro_set(g_djdrag.a, 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1)); return 1;
     case HT_FXPAD: return 1;

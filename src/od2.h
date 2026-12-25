@@ -588,6 +588,36 @@ void  sampler_toggle_rev(void);
 void  sampler_cycle_type(void);
 void  sampler_values(float *v);
 void    groove_audition(int g, int t, int r);
+/* tracks A-D of decks 3 / 4 (g 0 / 1): SYNTH_V1 / RACK_V1 sounds. Their values are "L.C.cutoff" ... in groove_param_* */
+int     groove_snd_presets(void);
+const char *groove_snd_name(int t, int i);
+void    groove_snd_load(int g, int t, int i);
+int     groove_snd_preset(int g, int t, int *edited);
+float   groove_osc_draw(int kind, float ph);
+float   groove_lfo_draw(int shape, float turn);
+double  groove_lfo_turn(int g, int t);
+/* SCALE_V1: notes by scale degree, 0 = the lowest; key 0..11 = C..B, one key and scale per deck */
+int     groove_melodic(int g, int t);
+int     groove_key(int g);
+void    groove_key_set(int g, int key);
+int     groove_scale(int g);
+void    groove_scale_set(int g, int s);
+int     groove_scales(void);
+const char *groove_scale_name(int s);
+const char *groove_key_name(int k);
+int     groove_octave_degrees(int g);
+int     groove_degrees(int g);
+int     groove_degree_semi(int g, int d);
+const char *groove_degree_name(int g, int t, int d, char *b, int n);
+int     groove_note(int g, int t, int c, int d, int step);
+void    groove_note_toggle(int g, int t, int c, int d, int step);
+void    groove_note_range(int g, int t, int c, int *lo, int *hi);
+/* LONGCLIP_V1 */
+int     groove_bars(int g, int t, int c);
+void    groove_bars_set(int g, int t, int c, int bars);
+int     groove_clip_pos(int g, int t);              /* the step the playing clip is on, 0 .. 16 * bars - 1; -1 stopped */
+int     groove_mini(int g, int t, int c, int lane, int col);
+void    groove_inst_init(const char *data);
 const char *groove_row_name(int g, int t, int r, char *b, int n);
 void    groove_remix_g(int g);                      /* REMIX_V1 */
 int     mono_load_path(int k, const char *path);   /* TABS_V1 (main.c): load a file on deck k, toast on refusal */

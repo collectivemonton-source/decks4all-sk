@@ -34,12 +34,13 @@ static inline int UF(float v) { int p = (int)lroundf(v * g_djsy); return p < 9 ?
 
 /* ---- touch targets, rebuilt every frame ---- */
 enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
-       HT_INST, HT_ICLOSE, HT_ITRK, HT_ISL, HT_ICLIP, HT_ISTEP, HT_IPLAY, HT_ICLR, HT_IDECK, HT_IROW };   /* INST_V1 */
+       HT_INST, HT_ICLOSE, HT_ITRK, HT_ISL, HT_ICLIP, HT_ISTEP, HT_IPLAY, HT_ICLR, HT_IDECK, HT_IROW,   /* INST_V1 */
+       HT_ISYN, HT_ISEG, HT_IPRE, HT_IPSTEP, HT_IVIEW, HT_IKEY, HT_ISCALE, HT_IOCT, HT_IBARS, HT_IPAGE };   /* RACK_V1, SCALE_V1: monolith_rack.inc */
 /* TRANSPORT_V1 + AUDIOSET_V1 (monolith_transport.inc) */
 enum { HT_TCUE = 200, HT_TPLAY, HT_TSYNC, HT_TLOOPM, HT_TLOOP, HT_TLOOPP, HT_TMORE, HT_TEMPOV, HT_TEMPO, HT_DHOT, HT_DLDUP, HT_DLDDN,
        HT_DSONG, HT_DKEY, HT_DPH, HT_DBLK, HT_CAUDIO, HT_CALLY, HT_AMODE, HT_ADEV, HT_ASCR, HT_ABLK, HT_AMIX, HT_ALVL, HT_ATEST };
 static void dj_transport(int k); static void dj_tempo(int k); static void dj_drawer(int k); static void tr_tick(void); static void draw_audioset(void);
-static struct { int open, g, t, c; Uint32 clr_ms; } g_inst;   /* INST_V1: the instrument open from a track icon */
+static struct { int open, g, t, c; Uint32 clr_ms; int snd, low, page, key; } g_inst;   /* INST_V1: the instrument open from a track icon */
 static void dj_inst(void);
 typedef struct { int x, y, w, h, kind, a, b, c; } DjHit;
 static DjHit g_djhit[256];
@@ -177,9 +178,8 @@ static void dj_clip(int g, int t, int c, int x, int y, int w, int h, int fsz) {
     for (int r = 0; r < 4; r++) {
         cola(play ? BLACK_ : DJ_TRT[tc], 50); fill(lx, ly + r * lh + lh / 2, lw, 1);
         for (int s = 0; s < 16; s++) {
-            int v = groove_step(g, t, c, r, s);
-            if (!v) continue;
-            cola(nc, (Uint8)(play ? 255 : 120 + v)); fill(lx + s * lw / 16, ly + r * lh + 1, lw / 16 - 1 > 1 ? lw / 16 - 1 : 1, lh - 2 > 2 ? lh - 2 : 2);
+            if (!groove_mini(g, t, c, r, s)) continue;                       /* LONGCLIP_V1: the whole loop */
+            cola(nc, (Uint8)(play ? 255 : 230)); fill(lx + s * lw / 16, ly + r * lh + 1, lw / 16 - 1 > 1 ? lw / 16 - 1 : 1, lh - 2 > 2 ? lh - 2 : 2);
         }
     }
     char nm[4] = { (char)('A' + (g == 2 ? t : tc)), (char)('1' + c), 0, 0 };
@@ -187,7 +187,8 @@ static void dj_clip(int g, int t, int c, int x, int y, int w, int h, int fsz) {
     if (stopping) text(F_BOLD, UF(16), x + UX(6), y + h - UY(6) - fsz, BLACK_, "STOP");
     if (play) {
         col(WHITE_); frame(x, y, w, h); frame(x + 1, y + 1, w - 2, h - 2);
-        double b = groove_beat(); float f = (float)(b / 4 - floor(b / 4));
+        double b = groove_beat(); float f = (float)(b / 4 - floor(b / 4)); int nb = groove_bars(g, t, c);
+        if (nb > 1) { int p = groove_clip_pos(g, t); f = ((p < 0 ? 0 : p / 16) + f) / nb; }
         col(WHITE_); fill(x, y + h - UY(6), (int)(w * f), UY(6));
     } else if (q) {
         col(WHITE_); for (int i = 0; i < UX(4); i++) frame(x + i, y + i, w - 2 * i, h - 2 * i);

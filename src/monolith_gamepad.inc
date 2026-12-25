@@ -10,7 +10,7 @@ void mono_gamepad_toggle(void) {
     ui_toast(g_gp.on ? "GAMEPAD MODE ON  (START + SELECT 5 s: OFF)" : "GAMEPAD MODE OFF");
 }
 static int gp_drag_kind(int k) {
-    return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_SMAC || k == HT_MMAC
+    return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_ISYN || k == HT_SMAC || k == HT_MMAC
         || k == HT_VWET || k == HT_VPAR || k == HT_VDJF;
 }
 static float gp_get(const DjHit *h) {
@@ -21,6 +21,7 @@ static float gp_get(const DjHit *h) {
     case HT_808LVL: return f808_get();
     case HT_8SL: return t8_sl_get(h->a);
     case HT_ISL: { char id[24]; inst_id(id, sizeof id, h->a); return groove_param_get(id); }
+    case HT_ISYN: return rk_get(h->a);              /* RACK_V1 */
     case HT_SMAC: case HT_MMAC: return sampler_macro_get(h->a);
     case HT_VWET: return mono_st_wet(h->a);
     case HT_VPAR: return h->a < 0 ? mono_st_wet(mono_st_sel()) : mono_st_par01(mono_st_sel(), h->a);
@@ -37,12 +38,14 @@ static void gp_set(const DjHit *h, float v) {
     case HT_808LVL: f808_set(v); break;
     case HT_8SL: t8_sl_set(h->a, v); break;
     case HT_ISL: inst_sl_set(h->a, v); break;
+    case HT_ISYN: rk_set(h->a, v); break;
     case HT_SMAC: case HT_MMAC: sampler_macro_set(h->a, v); break;
     case HT_VWET: mono_st_set_wet(h->a, v); break;
     case HT_VPAR: if (h->a < 0) mono_st_set_wet(mono_st_sel(), v); else mono_st_parset01(mono_st_sel(), h->a, v); break;
     case HT_VDJF: g_mono.ovr[h->a] = v; g_mono.held[h->a] = 1; g_mono.rel_at[h->a] = 0; break;
     }
 }
+static float gp_step(const DjHit *h) { return h->kind == HT_ISYN && rk_steps(h->a) ? 1.f / (rk_steps(h->a) - 1) : .02f; }   /* RACK_V1: one press = one LFO rate */
 static int gp_find(void) {                     /* the focused target in this frame's list */
     if (!g_ndjhit) return -1;
     int best = -1; float bd = 1e18f;
@@ -128,8 +131,8 @@ int mono_gamepad_press(int b) {
     if (g_gp.edit) {
         if (i < 0) { g_gp.edit = 0; return 1; }
         DjHit *h = &g_djhit[i];
-        if (b == B_UP || b == B_RIGHT) { gp_set(h, gp_get(h) + .02f); return 1; }
-        if (b == B_DOWN || b == B_LEFT) { gp_set(h, gp_get(h) - .02f); return 1; }
+        if (b == B_UP || b == B_RIGHT) { gp_set(h, gp_get(h) + gp_step(h)); return 1; }
+        if (b == B_DOWN || b == B_LEFT) { gp_set(h, gp_get(h) - gp_step(h)); return 1; }
         if (b == B_B || b == B_A) {                  /* the Ally's A keeps it, B puts it back */
             if (b == B_A) gp_set(h, g_gp.orig);
             if (h->kind == HT_VDJF) { g_mono.held[h->a] = 0; if (!g_mono.lock[h->a]) g_mono.rel_at[h->a] = now_seconds(); }
@@ -190,6 +193,7 @@ static void draw_gamepad(void) {
             if (by < UY(80)) by = UY(80); if (by + bh > UY(570)) by = UY(570) - bh;
             col(BLACK_); fill(bx, by, bw, bh); gp_frame(bx, by, bw, bh, UX(3), FOC);
             char vb[16]; snprintf(vb, sizeof vb, "%d", (int)lroundf(gp_get(h) * 100));
+            if (h->kind == HT_ISYN) rk_text(h->a, vb, sizeof vb);
             text_c(F_BOLD, UF(40), bx + bw / 2.f, by + UY(10), FOC, vb);
             text_c(F_SEMI, UF(13), bx + bw / 2.f, by + bh - UY(24), WHITE_, "D-PAD OR STICKS MOVE  A KEEPS  B UNDO");
         }
