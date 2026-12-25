@@ -175,6 +175,7 @@ typedef struct {
     float hph[6];
     float e[4], k[4], dr, dri;            /* envelopes, multiplied per sample */
     uint32_t rnd;
+    const GrooveSmp *smp; double sp, sinc; float last, dk;   /* BEATKITS_V1: the one-shot playing, its position, declick */
 } Voice;
 static int g_vrate = 48000;
 
@@ -192,7 +193,7 @@ static inline float fsin1(float ph) {                  /* sin(2 pi ph), ph in 0.
 }
 static void voice_trig(Voice *v, float vel, int note) {
     float inv = 1.f / g_vrate;
-    v->on = 1; v->t = 0; v->vel = vel; v->ph = v->ph2 = v->ph3 = 0;
+    v->smp = NULL; v->on = 1; v->t = 0; v->vel = vel; v->ph = v->ph2 = v->ph3 = 0;
     float hz = note_hz(note) * powf(2.f, (v->tune - 0.5f) * 2.f);
     v->f1 = hz; v->f0 = v->kind == V_BASS ? hz * 1.6f : hz;
     float dec = 0.3f;
@@ -216,8 +217,32 @@ static void voice_trig(Voice *v, float vel, int note) {
     v->dr = dr; v->dri = dr > 1.05f ? 1.f / tanhf(dr) : 1.f;
 }
 
+/* BEATKITS_V1: play a one-shot. PITCH = +-1 octave; DECAY at 100 = the whole sound, lower = shorter */
+static void voice_trig_smp(Voice *v, float vel, const GrooveSmp *s) {
+    v->dk = v->on ? v->last : 0;                       /* a retrigger fades the old value out instead of clicking */
+    v->smp = s; v->sp = 0; v->on = 1; v->t = 0; v->vel = vel;
+    v->sinc = s->rate / g_vrate * powf(2.f, (v->tune - 0.5f) * 2.f);
+    v->e[0] = 1; v->k[0] = v->decay > 0.98f ? 1.f : ekf(dtime(v->decay, 0.015f, 1.2f), 1.f / g_vrate);
+    float dr = 1.f + v->drive * 6.f;
+    v->dr = dr; v->dri = dr > 1.05f ? 1.f / tanhf(dr) : 1.f;
+}
+static inline float voice_tick_smp(Voice *v) {
+    const GrooveSmp *s = v->smp;
+    int i = (int)v->sp; float y = 0;
+    if (i + 1 < s->n && v->e[0] > 1e-4f) {
+        float f = (float)(v->sp - i);
+        y = (s->x[i] + (s->x[i + 1] - s->x[i]) * f) * v->e[0];
+        if (v->dr > 1.05f) y = tanhf(y * v->dr) * v->dri;
+        y *= v->vel * v->level * 1.4f;                 /* as loud as the synth voices */
+        v->sp += v->sinc; v->e[0] *= v->k[0];
+    } else if (fabsf(v->dk) < 1e-4f) { v->on = 0; v->last = 0; return 0; }
+    y += v->dk; v->dk *= 0.985f;
+    return v->last = y;
+}
+
 static inline float voice_tick(Voice *v, float inv_rate) {
     if (!v->on) return 0;
+    if (v->smp) return voice_tick_smp(v);
     float t = v->t, y = 0;
     switch (v->kind) {
     case V_KICK: {
@@ -310,6 +335,8 @@ typedef struct {
     int8_t note[NR];                           /* note per row */
     float  level, decay, tune, drive;
     Voice  v[NR];
+    _Atomic(GrooveSmp *) smp;                  /* BEATKITS_V1: row 0 plays this instead of the synth */
+    float  syn[3]; int sampled;                /* the synth's decay, tune, drive while a sample is in */
     Clip   clip[NC];
     _Atomic int play, want;
     _Atomic int aud;                           /* INST_V1: row + 1 to sound now (tap on a row name) */                    /* -1 stopped, want -2 = nothing queued */
@@ -465,6 +492,7 @@ void groove_init(int rate) {
         if (!p->ring) p->ring = calloc((size_t)p->rlen, sizeof(float));
         for (int t = 0; t < NT; t++) { atomic_store(&p->t[t].play, -1); atomic_store(&p->t[t].want, -2); voices_sync(&p->t[t], g * 8 + t); }
     }
+    kits_reapply();                                    /* BEATKITS_V1 */
 }
 
 /* ---- formulas --------------------------------------------------------- */
@@ -706,12 +734,19 @@ static inline float glitch_tick(Grp *p, float x) {
     return x + (y - x) * p->gfade;
 }
 
+static inline void trk_trig(Trk *k, int r, float vel) {
+    const GrooveSmp *s = r == 0 ? atomic_load_explicit(&k->smp, memory_order_acquire) : NULL;
+    if (s) voice_trig_smp(&k->v[r], vel, s); else voice_trig(&k->v[r], vel, k->note[r]);
+}
 static void step_fire(Grp *p, int step) {
     for (int t = 0; t < p->ntr; t++) {
         int c = atomic_load_explicit(&p->t[t].play, memory_order_relaxed);
         if (c < 0) continue;
         const Clip *cl = &p->t[t].clip[c];
-        for (int r = 0; r < NR; r++) if (cl->vel[r][step]) voice_trig(&p->t[t].v[r], cl->vel[r][step] / 127.f, p->t[t].note[r]);
+        for (int r = 0; r < NR; r++) if (cl->vel[r][step]) {
+            trk_trig(&p->t[t], r, cl->vel[r][step] / 127.f);
+            if (p == &G.g[2] && t == 3 && p->t[4].v[0].on && p->t[4].v[0].smp) p->t[4].v[0].k[0] = ekf(0.008f, 1.f / g_vrate);   /* the closed hat chokes the open one */
+        }
     }
 }
 
@@ -740,7 +775,7 @@ void groove_group_render(int g, float *o, int n) {
     }
     for (int t = 0; t < p->ntr; t++) {                  /* INST_V1: audition a row */
         int a = atomic_exchange_explicit(&p->t[t].aud, 0, memory_order_relaxed);
-        if (a > 0 && a <= NR) { voice_trig(&p->t[t].v[a - 1], 0.9f, p->t[t].note[a - 1]); p->sgone = 0; p->ahold = G.rate * 2; }
+        if (a > 0 && a <= NR) { trk_trig(&p->t[t], a - 1, 0.9f); p->sgone = 0; p->ahold = G.rate * 2; }
     }
     int aud_only = p->ahold > 0; if (p->ahold > 0) p->ahold -= n;
     float pk = 0;
@@ -883,6 +918,18 @@ void groove_remix_g(int g) {
     p->burst = 0.35f;                                         /* a little glitch on the change */
 }
 
+/* BEATKITS_V1: a sampled track starts from the sound as recorded (PITCH 0, DECAY 100, no drive);
+ * going back to the synth brings back its own three values. */
+void groove_sample_set(int t, GrooveSmp *s) {
+    if (t < 0 || t >= NT) return;
+    Trk *k = &G.g[2].t[t];
+    if (s && !k->sampled) { k->syn[0] = k->decay; k->syn[1] = k->tune; k->syn[2] = k->drive; }
+    if (s) { k->decay = 1; k->tune = 0.5f; k->drive = 0; }
+    else if (k->sampled) { k->decay = k->syn[0]; k->tune = k->syn[1]; k->drive = k->syn[2]; }
+    k->sampled = s != NULL;
+    voices_sync(k, 16 + t);
+    atomic_store_explicit(&k->smp, s, memory_order_release);
+}
 /* INST_V1: the step under the playhead (0..15) */
 int groove_cur_step(void) { int s = G.last_step % 16; return s < 0 ? s + 16 : s; }
 void groove_audition(int g, int t, int r) {

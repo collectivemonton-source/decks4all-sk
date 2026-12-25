@@ -76,6 +76,7 @@ static int gp_list_step(const DjHit *c, int dy) {
     }
     return 0;
 }
+static void gp_focus(int kind, int a, float x, float y) { g_gp.has = 1; g_gp.kind = kind; g_gp.a = a; g_gp.b = 0; g_gp.fx = x; g_gp.fy = y; g_gp.edit = 0; }   /* BEATKITS_V1 */
 static void gp_move(int dx, int dy) {
     int cur = gp_find(); if (cur < 0) return;
     if (gp_list_step(&g_djhit[cur], dy)) return;
@@ -98,6 +99,7 @@ static int gp_back(void) {                    /* B outside a fader: up one level
     if (g_ctl_open) { if (g_ctl.btn >= 0) g_ctl.btn = -1; else g_ctl_open = 0; return 1; }
     if (g_mac.open) { g_mac.open = 0; return 1; }
     if (g_mono_tab == TAB_VISUAL && g_vis.add) { g_vis.add = 0; return 1; }
+    if (g_mono_tab == TAB_808 && g_kitui.open) { kit_close(); return 1; }
     if (g_mono_tab == TAB_DJ && g_inst.open) { g_inst.open = 0; return 1; }
     return 1;
 }

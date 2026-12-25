@@ -507,6 +507,26 @@ int     hyper_skip(int k, double beats);           /* SKIP_V1: jump ahead at the
 int     hyper_hook(int k, double hook_s, double len, int times);
 int     hyper_fastjump(int k, int beats, unsigned seed);
 void    hyper_auto(int on);
+/* BEATKITS_V1: a one-shot for a BEAT track (kits.c owns it, never freed); NULL = the synth voice */
+typedef struct { float *x; int n; float rate; } GrooveSmp;
+void    groove_sample_set(int t, GrooveSmp *s);
+void    kits_reapply(void);
+void    kits_init(const char *base, const char *data);
+int     kits_slot_of(const char *fname);
+int     kits_count(void);
+int     kits_genres(void);
+const char *kits_genre_name(int g);
+int     kits_in_genre(int g);
+int     kits_at(int g, int i);
+const char *kits_name(int k);
+const char *kits_genre_of(int k);
+int     kits_sounds(int k);
+int     kits_slot(int s);
+const char *kits_slot_label(int s);
+int     kits_current(void);
+int     kits_load(int k);
+void    kits_step(int s, int d);
+int     kits_load_name(const char *id);
 void    groove_init(int rate);
 void    groove_render(float *o, int n, const double *ph, const float *gain);
 /* GROOVE_V2: groups 0 = deck L, 1 = deck R (tracks A-D), 2 = 808 (A-H) */

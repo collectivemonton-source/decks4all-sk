@@ -547,7 +547,9 @@ static void t8_sl_set(int i, float v) {
     }
 }
 
+#include "monolith_kits.inc"   /* BEATKITS_V1 */
 static void draw_808(void) {
+    if (g_kitui.open) { draw_kits(); return; }
     char f[64], nx[64], sub[160];
     groove_formula_text_g(2, 0, f, sizeof f); groove_formula_text_g(2, 1, nx, sizeof nx);
     double bpm = 0; for (int i = 0; i < 2; i++) { Deck *d = &g_eng.deck[i]; if (d->playing && deck_has_grid(d)) { bpm = deck_bpm(d); break; } }
@@ -615,11 +617,11 @@ static void draw_808(void) {
     int armed = g_8clear_at && SDL_GetTicks() - g_8clear_at < 2500;
     dj_btn(UX(1162), by, UX(94), bh, armed, DJ_OR, armed ? "AGAIN" : "CLEAR", UF(20), HT_8CLR, 0, 0);
     /* formula line */
-    dj_panel(UX(24), UY(566), UX(1232), UY(64), 236);
+    dj_panel(UX(24), UY(566), UX(804), UY(64), 236);
     float w = text(F_SEMI, UF(18), UX(40), UY(586), (Col){ 200, 200, 200, 255 }, "NOW") + UX(14);
     if (f[0]) w += dj_formula(F_BOLD, UF(30), UX(40) + w, UY(578), f, 0, 0) + UX(26); else w += text(F_BOLD, UF(24), UX(40) + w, UY(583), DJ_DIM, "SILENT") + UX(26);
     if (nx[0]) { w += text(F_SEMI, UF(18), UX(40) + w, UY(586), (Col){ 200, 200, 200, 255 }, "NEXT") + UX(12); dj_formula(F_BOLD, UF(26), UX(40) + w, UY(580), nx, 1, 0); }
-    text_r(F_SEMI, UF(17), UX(1240), UY(587), DJ_DIM, "TAP A STEP TO PLAY IT YOURSELF");
+    kit_button(UX(836), UY(566), UX(420), UY(64));
     dj_strips();
 }
 
@@ -840,6 +842,7 @@ int mono_dj_wheel(int x, int y, int dy) {
 static int tabs_touch_down(DjHit *h, int x, int y) {
     if (inst_touch_down(h, x, y)) return 1;
     if (vis_touch_down(h, x, y)) return 1;
+    if (kits_touch_down(h)) return 1;
     if (macros_touch_down(h, x, y) || controls_touch_down(h, x, y) || audio_touch_down(h, x, y)) return 1;
     switch (h->kind) {
     case HT_SMODE: g_ss.mode = h->a; g_ss.sel = h->a == SM_FOLDERS && g_lib.n > 1 && g_lib.e[0].kind == LIB_UP ? 1 : h->a == SM_SETS && sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; g_ss.sig = 0; return 1;

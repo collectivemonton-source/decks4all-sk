@@ -1937,6 +1937,8 @@ static void run_cmd(const char *c) {
     else if (IS("gauto")) groove_auto((int)v, 0);
     else if (IS("hauto")) hyper_auto((int)v);
     else if (IS("gstop")) groove_stop();
+    else if (IS("kit") && eq) od2_log("kits: load %s -> %d", eq + 1, *(eq + 1) == '-' ? kits_load(-1) : kits_load_name(eq + 1));   /* BEATKITS_V1 test */
+    else if (IS("gpat") && eq) { int pt = 0, pc = 0; char ps[32] = ""; if (sscanf(eq + 1, "%d/%d/%31s", &pt, &pc, ps) == 3) for (int i = 0; ps[i] && i < 16; i++) groove_step_set(2, pt, pc, 0, i, ps[i] == 'X' ? 127 : ps[i] == 'x' ? 80 : 0); }
     else if (IS("gp") && eq) { char id[24]; float gv = 0; if (sscanf(eq + 1, "%23[^:]:%f", id, &gv) == 2) groove_param_set(id, gv); }   /* DECK34_V1 test */
     else if (IS("pdown")) press((int)v);              /* PADMAP_V1 test: button down / up by index */
     else if (IS("pup")) release((int)v);
@@ -2106,6 +2108,7 @@ static int run_test(void) {
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), 512, 1);
     load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
+    { char *kb = SDL_GetBasePath(); const char *ke = getenv("OD2_KITS"); kits_init(ke && *ke ? ke : kb, g_data); if (kb) SDL_free(kb); }   /* BEATKITS_V1 */
     if (envi("OD2_TEST_DESKTOP", 0)) {
         int w = 1280, h = 800;
         env_res(&w, &h);
@@ -2392,6 +2395,7 @@ int main(int argc, char **argv) {
     g_set.single=1;
 #endif
     load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
+    { char *kb = SDL_GetBasePath(); const char *ke = getenv("OD2_KITS"); kits_init(ke && *ke ? ke : kb, g_data); if (kb) SDL_free(kb); }   /* BEATKITS_V1 */
     mapping_load(g_data); monopad_load(g_data);   /* MONOPAD_V1 */
     sets_init(g_data);                              /* SETS_V1 */
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
