@@ -120,6 +120,16 @@ int hyper_loopjump(int k, double away, double len) {
     hq_push(k, src + len * bf, p0 + len * bf);
     return 1;
 }
+/* SKIP_V1: at the next bar jump `beats` ahead and stay there (the jump fades like the others).
+ * Gamepad mode X, Monton 12-25: "es como adelantar con mix y faders". Never lands in the last 16 beats. */
+int hyper_skip(int k, double beats) {
+    double bf, o; if (!ready(k) || !grid_of(k, &bf, &o)) return 0;
+    Deck *d = &g_eng.deck[k];
+    double p0 = next_beat(k, 1), dst = p0 + beats * bf, end = (double)d->track->total_frames - 16 * bf;
+    if (p0 < 0 || dst >= end) return 0;
+    hq_push(k, p0, dst);
+    return 1;
+}
 /* HOOK: at the next beat play `len` beats from the hook (seconds), `times`
  * times, then come back in time. */
 int hyper_hook(int k, double hook_s, double len, int times) {

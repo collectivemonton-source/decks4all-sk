@@ -503,6 +503,7 @@ int     hyper_pending(int k);
 void    hyper_clear(int k);
 int     hyper_roll(int k, int div, double beats);
 int     hyper_loopjump(int k, double away, double len);
+int     hyper_skip(int k, double beats);           /* SKIP_V1: jump ahead at the next bar, stay there */
 int     hyper_hook(int k, double hook_s, double len, int times);
 int     hyper_fastjump(int k, int beats, unsigned seed);
 void    hyper_auto(int on);
@@ -774,7 +775,7 @@ int   monopad_hyper_held(int k);                           /* the edit held on d
 /* MONOPAD_V1 screens (monolith_macros.inc / monolith_controls.inc) */
 int   mono_macros_open(void); void mono_macros_toggle(void); int mono_macros_page(void);
 int   mono_controls_open(void); void mono_controls_button(int b); void mono_quit(void);
-void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); int mono_gamepad_editing(void);
+void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); void mono_gamepad_release(int b); int mono_gamepad_editing(void);
 void  monopad_hyper_info(int k, char *size, int sn, char *to, int tn, float *s01, float *t01);
 int         action_deck(int act);                         /* 0 A, 1 B, -1 neither */
 int         action_continuous(int act);

@@ -1390,6 +1390,7 @@ static void press(int b) {
 static void release(int b) {
     g_last_input = now_seconds();
     g_held[b] = 0; g_ui.pad_held[b] = 0;
+    mono_gamepad_release(b);                       /* GPAUTOMIX_V1: X loopjumps end on release */
     if (g_swallow[b]) { g_swallow[b] = 0; return; }   /* QUITASK_V1 */
     if (g_ed.open && b != B_START && g_editor_hot_pending[b]) {
         if (remote_library_client()) link_remote_command(

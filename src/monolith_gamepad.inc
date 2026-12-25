@@ -80,9 +80,21 @@ static int gp_back(void) {                    /* B outside a fader: up one level
     return 1;
 }
 /* a pad button in gamepad mode; 1 = used here (the map does not run) */
+static int g_gp_jump = -1;
+void mono_gamepad_release(int b) { if (b == B_Y) g_gp_jump = -1; }
 int mono_gamepad_press(int b) {
     if (!g_gp.on) return 0;
     g_gp.card_ms = 0;
+    if (b == B_X) { automix_toggle(); return 1; }   /* GPAUTOMIX_V1: the Ally's Y = AUTOMIX on / off (Monton 12-25) */
+    if (b == B_Y) {                                 /* the Ally's X: skip 4 bars ahead on the deck that is playing, on the bar, faded */
+        if (g_gp_jump >= 0) return 1;               /* held: auto-repeat does not skip again */
+        const Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
+        int k = A->playing && B->playing ? (g_eng.xfade > 0.5f) : B->playing && !A->playing;
+        g_gp_jump = k;
+        if (!g_eng.deck[k].playing) ui_toast("NO DECK IS PLAYING");
+        else if (hyper_skip(k, 16)) ui_toast("DECK %c: +4 BARS", k ? 'R' : 'L');
+        else ui_toast("DECK %c: CAN'T SKIP HERE", k ? 'R' : 'L');
+        return 1; }
     int i = gp_find();
     if (g_gp.edit) {
         if (i < 0) { g_gp.edit = 0; return 1; }
@@ -94,7 +106,7 @@ int mono_gamepad_press(int b) {
             if (h->kind == HT_VDJF) { g_mono.held[h->a] = 0; if (!g_mono.lock[h->a]) g_mono.rel_at[h->a] = now_seconds(); }
             g_gp.edit = 0; return 1;
         }
-        return b != B_Y && b != B_X && b != B_L2 && b != B_R2 && b != B_SELECT && b != B_START;
+        return b != B_Y && b != B_L2 && b != B_R2 && b != B_SELECT && b != B_START;
     }
     switch (b) {
     case B_UP: gp_move(0, -1); return 1;
@@ -145,10 +157,10 @@ static void draw_gamepad(void) {
     text_c(F_BOLD, UF(15), UX(521), UY(18), FOC, "GAMEPAD"); text_c(F_BOLD, UF(15), UX(521), UY(42), FOC, "MODE");
     if (g_gp.card_ms && SDL_GetTicks() - g_gp.card_ms < 4000) {
         cola(BLACK_, 184); fill(0, 0, SCREEN_W, SCREEN_H);
-        int x = UX(400), y = UY(150), w = UX(480), h = UY(400);
+        int x = UX(380), y = UY(110), w = UX(520), h = UY(480);
         col(BLACK_); fill(x, y, w, h); gp_frame(x, y, w, h, UX(5), FOC);
         text_c(F_BOLD, UF(34), x + w / 2.f, y + UY(30), FOC, "GAMEPAD MODE");
-        static const char *L[] = { "D-PAD  MOVES BETWEEN CONTROLS", "A  CHOOSES / CHANGES A VALUE", "B  GOES BACK", "LB / RB  CHANGE TAB", "X, Y, LT, RT, STICKS  AS ALWAYS", "START + SELECT 5 s  TO LEAVE" };
-        for (int k = 0; k < 6; k++) text_c(F_SEMI, UF(19), x + w / 2.f, y + UY(100 + k * 44), WHITE_, L[k]);
+        static const char *L[] = { "D-PAD  MOVES BETWEEN CONTROLS", "A  CHOOSES / CHANGES A VALUE", "B  GOES BACK", "LB / RB  CHANGE TAB", "Y  AUTOMIX ON / OFF", "X  SKIPS 4 BARS AHEAD, ON THE BEAT", "LT, RT, STICKS  AS ALWAYS", "START + SELECT 5 s  TO LEAVE" };
+        for (int k = 0; k < 8; k++) text_c(F_SEMI, UF(19), x + w / 2.f, y + UY(100 + k * 44), WHITE_, L[k]);
     }
 }
