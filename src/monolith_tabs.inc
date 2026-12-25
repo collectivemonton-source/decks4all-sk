@@ -431,7 +431,7 @@ int mono_search_press(int b) {
 /* ====================================================================
  *  LIVE: visual layers left, glitch pads right, hyperedits in the middle
  * ==================================================================== */
-static int g_live_latch, g_live_deck = -1, g_live_size = 2;   /* size: 1/16 1/8 1/4 1/2 1 2 4 */
+static int g_live_latch, g_live_unlocked, g_live_deck = -1, g_live_size = 2;   /* size: 1/16 1/8 1/4 1/2 1 2 4 */
 static const char *SZ_NAME[7] = { "1/16", "1/8", "1/4", "1/2", "1", "2", "4" };
 static const double SZ_BEATS[7] = { 0.0625, 0.125, 0.25, 0.5, 1, 2, 4 };
 static const int FXMO[6] = { MO_STUTTER, MO_MOSH, MO_WARP, MO_PIXEL, MO_SPLIT, MO_BLUR };
@@ -514,6 +514,10 @@ static void live_fx(int i, int down) {
         else { g->lock[m] = 1; g->ovr[m] = 1; g->rel_at[m] = 0; }
         return;
     }
+    if (down && g->lock[m]) {                       /* FXSTUCK_V1: a pad locked elsewhere (VISUAL LOCK, a saved look) turns off with one tap */
+        g->lock[m] = 0; g->held[m] = 0; g->rel_at[m] = now_seconds(); g_live_unlocked = m + 1; return;
+    }
+    if (!down && g_live_unlocked == m + 1) { g_live_unlocked = 0; return; }
     if (down) { g->held[m] = 1; g->ovr[m] = 1; g->rel_at[m] = 0; }
     else { g->held[m] = 0; if (!g->lock[m]) g->rel_at[m] = now_seconds(); }
 }
@@ -789,6 +793,16 @@ static int inst_touch_down(DjHit *h, int x, int y) {
 #include "monolith_transport.inc"
 #include "monolith_gamepad.inc"
 #include "monolith_midimap.inc"   /* MIDIMAP_V1 */
+
+/* FXSTUCK_V1: a hold whose finger-up never came (focus lost, a second finger, a new touch)
+ * is let go here, so a held video effect, DJ FX fader or SELECT card never stays on. */
+void mono_hold_release(void) {
+    if (g_djdrag.kind == HT_FXPAD) live_fx(g_djdrag.a, 0);
+    else if (g_djdrag.kind == HT_VDJF) { int i = g_djdrag.a; g_mono.held[i] = 0; if (!g_mono.lock[i]) g_mono.rel_at[i] = now_seconds(); }
+    else if (g_djdrag.kind == HT_MCARD) mapping_action(g_djdrag.a, 0);
+    else return;
+    g_djdrag.kind = -1;
+}
 static int mono_macros_up(void) { return g_mac.open && !g_ctl_open; }
 void mono_search_sets(void) { mono_tab_set(TAB_SEARCH); g_ss.mode = SM_SETS; g_ss.sel = sets_active() >= 0 ? sets_active() : 0; g_ss.scroll = 0; g_ss.kb = 0; }   /* NOFINDER_V1 */
 /* WHEEL_V1: the mouse wheel scrolls the list under the pointer (Monton 12-24: "problemas al hacer scroll con el mouse") */
@@ -822,7 +836,11 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
         g_djdrag.kind = HT_SROW; g_djdrag.y = y; g_ss.scroll0 = g_ss.scroll; g_ss.moved = 0; return 1;
     case HT_LPAD:
         if (h->a == -1) mono_auto_toggle();
-        else if (h->a == -2) g_live_latch = !g_live_latch;
+        else if (h->a == -2) { g_live_latch = !g_live_latch;
+            if (!g_live_latch) {                    /* FXSTUCK_V1: LATCH off lets go of every pad it left on */
+                int n = 0; for (int i = 0; i < 6; i++) { int m = FXMO[i]; if (g_mono.lock[m]) { g_mono.lock[m] = 0; g_mono.held[m] = 0; g_mono.rel_at[m] = now_seconds(); n++; } }
+                if (n) ui_toast("LATCH OFF: %d PAD%s RELEASED", n, n > 1 ? "S" : "");
+            } }
         else mono_layer_tap(h->a);
         return 1;
     case HT_FXPAD: live_fx(h->a, 1); g_djdrag.kind = HT_FXPAD; g_djdrag.a = h->a; return 1;

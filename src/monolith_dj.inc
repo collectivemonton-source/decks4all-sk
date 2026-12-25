@@ -507,9 +507,11 @@ static int dj_drag_apply(int x, int y) {
     }
     return 0;
 }
+void mono_hold_release(void);
 int mono_dj_touch(int x, int y, int what) {
     if (what == 1) return g_djdrag.kind >= 0 ? (dj_drag_apply(x, y) || transport_drag(x, y) || tabs_touch_move(x, y)) : 0;
     if (what == 2) { int u = g_djdrag.kind >= 0; if (u) { transport_up(); tabs_touch_up(x, y); } g_djdrag.kind = -1; return u; }
+    mono_hold_release();                                   /* FXSTUCK_V1: a new touch never leaves the last hold on */
     for (int i = g_ndjhit - 1; i >= 0; i--) {
         DjHit *h = &g_djhit[i];
         if (x < h->x || x >= h->x + h->w || y < h->y || y >= h->y + h->h) continue;

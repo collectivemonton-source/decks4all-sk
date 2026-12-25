@@ -2477,7 +2477,7 @@ int main(int argc, char **argv) {
             switch (e.type) {
             case SDL_QUIT: QUIT("window closed"); break;
             case SDL_WINDOWEVENT:
-                if (e.window.event==SDL_WINDOWEVENT_FOCUS_LOST || e.window.event==SDL_WINDOWEVENT_LEAVE) mono_transport_cancel();   /* TRANSPORT_V1: never leave CUE held */
+                if (e.window.event==SDL_WINDOWEVENT_FOCUS_LOST || e.window.event==SDL_WINDOWEVENT_LEAVE) { mono_transport_cancel(); mono_hold_release(); }   /* TRANSPORT_V1: never leave CUE held */
                 if (e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED && g_desktop && e.window.windowID==SDL_GetWindowID(win)) {
                     desktop_resize(win, r, e.window.data1, e.window.data2);
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {

@@ -1211,6 +1211,7 @@ typedef struct {
 float mono_luma(void);                    /* DJTAB_V1 */
 int   mono_dj_touch(int x, int y, int what);
 void  mono_transport_cancel(void);   /* TRANSPORT_V1 */
+void  mono_hold_release(void);       /* FXSTUCK_V1 */
 int   mono_dj_dragging(void);
 void  mono_tab_set(int t);
 void  mono_open_soulseek(void);
