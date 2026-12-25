@@ -38,6 +38,7 @@ static struct {
 /* parameters (the UI shows them; macros set them) */
 static float P_pos = 0.0f, P_len = 1, P_pitch = 0, P_grain = 90, P_dens = 16, P_spray = 0.1f,
              P_cut = 1200, P_res = 0.3f, P_fmix = 0.7f, P_etime = 0.75f, P_fb = 0.55f, P_width = 0.25f, P_emix = 0.35f;
+static float P_dw = 1;   /* DRYWET_V1 (Monton 12-25 "le hace falta un drywet al sampler"): 0 = the grain cloud alone, 1 = all through filter + echo (as before) */
 static int   P_rev = 0, P_type = 1;   /* type 0 LP, 1 HP, 2 BP */
 static float g_mac[8] = { 0.62f, 0.38f, 0.40f, 0.50f, 0.35f, 0.55f, 0.25f, 0.45f };
 
@@ -54,8 +55,8 @@ static void macros_apply(void) {
     P_etime = ETIM[(int)fminf(5, m[6] * 6)]; P_width = m[6];             /* 7 AIR */
     P_len = LENS[(int)fminf(5, m[7] * 6)];                               /* 8 DECAY */
 }
-float sampler_macro_get(int i) { return i >= 0 && i < 8 ? g_mac[i] : 0; }
-void  sampler_macro_set(int i, float v) { if (i < 0 || i >= 8) return; g_mac[i] = v < 0 ? 0 : v > 1 ? 1 : v; macros_apply(); }
+float sampler_macro_get(int i) { return i == 8 ? P_dw : i >= 0 && i < 8 ? g_mac[i] : 0; }   /* 8 = DRY / WET */
+void  sampler_macro_set(int i, float v) { if (i == 8) { P_dw = v < 0 ? 0 : v > 1 ? 1 : v; return; } if (i < 0 || i >= 8) return; g_mac[i] = v < 0 ? 0 : v > 1 ? 1 : v; macros_apply(); }
 int   sampler_macro_moves(int i) { (void)i; return 2; }   /* every macro moves two parameters */
 
 /* ---- parts ---------------------------------------------------------- */
@@ -193,7 +194,8 @@ void sampler_render(float *o, int n) {
         S.echo[S.epos * 2]     = y[0] + P_fb * (dl * (1 - P_width) + dr * P_width);
         S.echo[S.epos * 2 + 1] = y[1] + P_fb * (dr * (1 - P_width) + dl * P_width);
         if (++S.epos >= esz) S.epos = 0;
-        float ol = (y[0] + dl * P_emix) * 1.6f, or_ = (y[1] + dr * P_emix) * 1.6f;
+        float wl_ = y[0] + dl * P_emix, wr_ = y[1] + dr * P_emix;
+        float ol = (in[0] + (wl_ - in[0]) * P_dw) * 1.6f, or_ = (in[1] + (wr_ - in[1]) * P_dw) * 1.6f;   /* DRYWET_V1 */
         o[2 * i] += ol; o[2 * i + 1] += or_;
         float a = fabsf(ol) > fabsf(or_) ? fabsf(ol) : fabsf(or_); if (a > pk) pk = a;
     }

@@ -374,6 +374,7 @@ typedef struct {
     char   formula[64];
     /* GLITCH_V1: beat-synced breakage on the group's output */
     float  glitch;                             /* 0..1 how broken */
+    float  dry;                                /* DRYWET_V1: 0 = all through the glitch (as before), 1 = clean beat */
     float  burst;                              /* extra glitch for the bar after a drop, 0..1 */
     float *ring; int rlen, w;                  /* the last seconds of the group's sound */
     int    gmode, gleft, gslice, glen, ghold, gbits, gcount;
@@ -624,6 +625,7 @@ static float *param_ptr(const char *id, float *lo, float *hi) {
     if (!strcmp(p, "low")) return &q->eq[2];
     if (!strcmp(p, "filter")) { *lo = -1; return &q->filter; }
     if (!strcmp(p, "glitch")) return &q->glitch;
+    if (!strcmp(p, "dry")) return &q->dry;   /* DRYWET_V1 */
     if (strlen(p) > 2 && p[1] == '.' && p[0] >= 'A' && p[0] < 'A' + q->ntr) {
         Trk *k = &q->t[p[0] - 'A']; const char *s = p + 2;
         if (!strcmp(s, "level")) return &k->level;
@@ -857,7 +859,8 @@ void groove_group_render(int g, float *o, int n) {
             y += g < 2 ? snd_fx(&g_snd[g][t], x) : x;                       /* RACK_V1 */
         }
         if (!playing && !aud_only) { p->sgone += inv / 0.12f; if (p->sgone > 1) p->sgone = 1; } else p->sgone = 0;   /* stopped: tails fade out in 120 ms */
-        y = glitch_tick(p, y) * gl * (1 - p->sgone);                    /* GLITCH_V1; the level after it, so a fader at 0 is silence */
+        { float yw = glitch_tick(p, y); y = yw + (y - yw) * p->dry; }   /* DRYWET_V1 */
+        y = y * gl * (1 - p->sgone);                    /* GLITCH_V1; the level after it, so a fader at 0 is silence */
         {
             float lo = onepole(&p->lo_z[0], y, aL), hi = y - onepole(&p->hi_z[0], y, aH), mid = y - lo - hi;
             y = lo * gLo + mid * gM + hi * gH;

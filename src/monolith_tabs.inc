@@ -536,6 +536,7 @@ static float t8_sl_get(int i) {
     char id[24];
     switch (i) {
     case 0: return groove_param_get("808.glitch");
+    case 4: return 1 - groove_param_get("808.dry");   /* DRYWET_V1 */
     case 1: return g_8mute ? g_8mute_lvl / 0.5f : groove_param_get("808.level") / 0.5f;
     case 2: snprintf(id, sizeof id, "808.%c.tune", 'A' + g_8trk); return groove_param_get(id);
     default: snprintf(id, sizeof id, "808.%c.decay", 'A' + g_8trk); return groove_param_get(id);
@@ -546,6 +547,7 @@ static void t8_sl_set(int i, float v) {
     char id[24];
     switch (i) {
     case 0: groove_param_set("808.glitch", v); break;
+    case 4: groove_param_set("808.dry", 1 - v); break;   /* DRYWET_V1 */
     case 1: if (g_8mute) g_8mute_lvl = v * 0.5f; else groove_param_set("808.level", v * 0.5f); break;
     case 2: if (fabsf(v - 0.5f) < 0.03f) v = 0.5f; snprintf(id, sizeof id, "808.%c.tune", 'A' + g_8trk); groove_param_set(id, v); break;
     default: snprintf(id, sizeof id, "808.%c.decay", 'A' + g_8trk); groove_param_set(id, v); break;
@@ -606,8 +608,11 @@ static void draw_808(void) {
         char vt[24]; float v = t8_sl_get(i);
         if (i == 2) snprintf(vt, sizeof vt, "%+d", (int)lroundf((v - 0.5f) * 24)); else snprintf(vt, sizeof vt, "%d", (int)lroundf(v * 100));
         char lb[40]; if (i >= 2) snprintf(lb, sizeof lb, "%s  %s", SL[i], TRK8[g_8trk]); else snprintf(lb, sizeof lb, "%s", SL[i]);
-        dj_slider(UX(708 + (i % 2) * 278), UY(308 + (i / 2) * 82), UX(270), UY(76), lb, v, vt, HT_8SL, i);
+        if (i == 0) dj_slider(UX(708), UY(308), UX(131), UY(76), lb, v, vt, HT_8SL, 0);   /* DRYWET_V1: GLITCH and DRY/WET share the first slot */
+        else dj_slider(UX(708 + (i % 2) * 278), UY(308 + (i / 2) * 82), UX(270), UY(76), lb, v, vt, HT_8SL, i);
     }
+    { char vt[24]; float v = t8_sl_get(4); snprintf(vt, sizeof vt, "%d", (int)lroundf(v * 100));
+      dj_slider(UX(847), UY(308), UX(131), UY(76), "DRY/WET", v, vt, HT_8SL, 4); }
     /* bottom row */
     int by = UY(480), bh = UY(76);
     dj_panel(UX(24), by, UX(304), bh, 236);
@@ -690,7 +695,18 @@ static void draw_sampler(void) {
     { const char *l[4] = { "TIME", "FEEDBACK", "WIDTH", "MIX" }, *vv[4] = { b[12], b[13], b[14], b[15] };
       float fr[4] = { v[12], (v[13] - 0.2f) / 0.65f, v[14], v[15] / 0.7f }; int m[4] = { 7, 6, 7, 6 }, t[4] = { -1, -1, -1, -1 };
       smod(UX(906), UY(176), "ECHO", l, vv, fr, m, t); }
-    { int x = UX(1194), y = UY(176); dj_btn(x, y, UX(62), UY(150), pl >= 0, WHITE_, pl >= 0 ? "STOP" : "-", UF(18), pl >= 0 ? HT_SPART : -1, -1, 0); }
+    { int x = UX(1194), y = UY(176); dj_btn(x, y, UX(62), UY(44), pl >= 0, WHITE_, pl >= 0 ? "STOP" : "-", UF(18), pl >= 0 ? HT_SPART : -1, -1, 0);
+      /* DRYWET_V1: 0 = the grains alone, 100 = all through filter + echo */
+      int fy = y + UY(50), fh = UY(100), w = UX(62); float dw = sampler_macro_get(8);
+      dj_panel(x, fy, w, fh, 236);
+      text_c(F_BOLD, UF(13), x + w / 2.f, fy + UY(4), WHITE_, "DRY/WET");
+      char nb[8]; snprintf(nb, sizeof nb, "%d", (int)lroundf(dw * 100)); text_c(F_BOLD, UF(16), x + w / 2.f, fy + fh - UY(22), DJ_PK, nb);
+      int ry = fy + UY(24), rh = UY(50), rx = x + w / 2 - UX(3);
+      cola(WHITE_, 60); fill(rx, ry, UX(6), rh);
+      int ky = ry + (int)((1 - dw) * (rh - UY(10)));
+      col(DJ_PK); fill(rx, ky, UX(6), ry + rh - ky); fill(x + UX(10), ky, w - UX(20), UY(10));
+      dj_hit(x, fy, w, fh, HT_SMAC, 8, 0, 0);
+      if (g_djdrag.kind == HT_SMAC && g_djdrag.a == 8) { g_djdrag.y = ry + UY(5); g_djdrag.h = rh - UY(10); } }
     /* 8 macros */
     static const char *MAC[8] = { "1 THICK", "2 BRIGHT", "3 CLOUD", "4 PITCH", "5 FILTER", "6 ECHO", "7 AIR", "8 DECAY" };
     for (int i = 0; i < 8; i++) {
@@ -877,7 +893,7 @@ static int tabs_touch_down(DjHit *h, int x, int y) {
     case HT_8SL: g_djdrag.kind = HT_8SL; g_djdrag.a = h->a; g_djdrag.x = h->x + UX(16); g_djdrag.w = h->w - UX(32); t8_sl_set(h->a, (float)(x - g_djdrag.x) / g_djdrag.w); return 1;
     case HT_SPART: if (h->a < 0 || (sampler_playing() == h->a && sampler_deck() == live_k())) sampler_stop(); else sampler_play(live_k(), h->a); return 1;
     case HT_SMOD: if (h->a == 0) sampler_toggle_rev(); else sampler_cycle_type(); return 1;
-    case HT_SMAC: g_djdrag.kind = HT_SMAC; g_djdrag.a = h->a; g_djdrag.y = h->y + UY(60); g_djdrag.h = UY(120);
+    case HT_SMAC: g_djdrag.kind = HT_SMAC; g_djdrag.a = h->a; if (h->a == 8) { g_djdrag.y = h->y + UY(29); g_djdrag.h = UY(40); } else { g_djdrag.y = h->y + UY(60); g_djdrag.h = UY(120); }
         sampler_macro_set(h->a, 1.f - (float)(y - g_djdrag.y) / g_djdrag.h); return 1;
     }
     return 0;
