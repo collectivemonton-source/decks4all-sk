@@ -1488,6 +1488,7 @@ static void continuous(float dt) {
         }
     }
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
+    if (g_mono.on && mono_gamepad_stick(st)) st[0] = st[1] = st[2] = st[3] = 0;   /* GPSTICK_V1 */
     if (g_held[B_SELECT]) {                            /* SELMODE_V1 */
         for (int a = 0; a < 4; a++) if (fabsf(st[a]) > 0.3f) g_ui.sel_used = 1;   /* SELECT + stick: tempo / volume */
     }

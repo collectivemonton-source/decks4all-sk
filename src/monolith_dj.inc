@@ -224,9 +224,10 @@ static float dj_knob_get(int ch, int row) {
     default: return (g_ui.touch_filter[k] + 1) / 2;
     }
 }
+static int g_knob_nosnap;   /* GPSTICK_V1 */
 static void dj_knob_set(int ch, int row, float v) {
     if (v < 0) v = 0; if (v > 1) v = 1;
-    if (fabsf(v - 0.5f) < 0.03f) v = 0.5f;              /* snaps to the middle */
+    if (!g_knob_nosnap && fabsf(v - 0.5f) < 0.03f) v = 0.5f;   /* snaps to the middle (not for the gamepad's small steps) */
     int k = ch_deck(ch);
     if (k < 0) {
         char id[16]; snprintf(id, sizeof id, "%s.%s", ch_grp(ch), KROW[row]);

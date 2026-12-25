@@ -31,7 +31,7 @@ static float gp_get(const DjHit *h) {
 static void gp_set(const DjHit *h, float v) {
     v = v < 0 ? 0 : v > 1 ? 1 : v;
     switch (h->kind) {
-    case HT_KNOB: dj_knob_set(h->a, h->b, v); break;
+    case HT_KNOB: g_knob_nosnap = 1; dj_knob_set(h->a, h->b, v); g_knob_nosnap = 0; break;
     case HT_FADER: dj_fader_set(h->a, v); break;
     case HT_XF: g_eng.xfade = v; break;
     case HT_808LVL: f808_set(v); break;
@@ -130,9 +130,22 @@ int mono_gamepad_press(int b) {
     return 0;
 }
 int mono_gamepad_editing(void) { return g_gp.on && g_gp.edit; }
+/* GPSTICK_V1 (Monton 12-25): while a value is chosen, either stick moves it too (right / up = more).
+ * Returns 1 when it took the sticks, so they do not also drive the deck FX. */
+int mono_gamepad_stick(const float *st) {
+    static double last; double now = now_seconds(); float dt = last > 0 ? (float)(now - last) : 0; last = now;
+    if (!g_gp.on || !g_gp.edit) return 0;
+    if (dt > 0.1f) dt = 0.1f;
+    float m = st[0] - st[1] + st[2] - st[3];
+    if (m > 1) m = 1; if (m < -1) m = -1;
+    if (getenv("OD2_TEST")) dt = 1 / 30.f;          /* the test clock runs faster than real time */
+    if (m != 0) { int i = gp_find(); if (i >= 0) { DjHit *h = &g_djhit[i]; gp_set(h, gp_get(h) + m * fabsf(m) * 0.8f * dt); } }
+    return 1;
+}
 static void gp_frame(int x, int y, int w, int h, int t, Col c) { col(c); fill(x, y, w, t); fill(x, y + h - t, w, t); fill(x, y, t, h); fill(x + w - t, y, t, h); }
 static void draw_gamepad(void) {
     if (!g_gp.on) return;
+    text_flush();                                   /* the frame and cards lie over the labels under them */
     if (!g_gp.has && g_ndjhit) { g_gp.fx = SCREEN_W / 2.f; g_gp.fy = SCREEN_H / 3.f; int i = gp_find(); if (i >= 0) gp_take(i); }
     int i = gp_find();
     const Col FOC = { 0xd8, 0xff, 0x3e, 255 };
@@ -149,7 +162,7 @@ static void draw_gamepad(void) {
             col(BLACK_); fill(bx, by, bw, bh); gp_frame(bx, by, bw, bh, UX(3), FOC);
             char vb[16]; snprintf(vb, sizeof vb, "%d", (int)lroundf(gp_get(h) * 100));
             text_c(F_BOLD, UF(40), bx + bw / 2.f, by + UY(10), FOC, vb);
-            text_c(F_SEMI, UF(13), bx + bw / 2.f, by + bh - UY(24), WHITE_, "D-PAD MOVES  A KEEPS  B UNDO");
+            text_c(F_SEMI, UF(13), bx + bw / 2.f, by + bh - UY(24), WHITE_, "D-PAD OR STICKS MOVE  A KEEPS  B UNDO");
         }
     }
     /* a chip between the header and the tabs */
