@@ -433,7 +433,7 @@ int   mono_layer_sel(void) { return g_lsel; }
 void  mono_layer_tap(int i) {                            /* off -> on + selected; on + selected -> off; on -> selected */
     if (i < 0 || i >= MONO_NLAYER) return;
     int k = classic_find(i);
-    if (k < 0) { SLayer *L = stack_add(EN_KALEIDO + i, NULL, i == 2 ? .8f : i == 3 ? .6f : 1, 0); if (!L) return; k = g_nst - 1; }
+    if (k < 0) { SLayer *L = stack_add(EN_KALEIDO + i, NULL, i == 2 ? .8f : i == 3 ? .6f : 1, 0); if (!L) { ui_toast("VISUAL STACK IS FULL -- REMOVE A LAYER FOR %s", LNAME[i]); return; } k = g_nst - 1; }
     if (!g_st[k].on) { g_st[k].on = 1; g_lsel = i; if (i == 3) memcpy(g_fb, g_out, sizeof g_fb); }
     else if (g_lsel == i) { g_st[k].on = 0; g_lsel = -1; for (int j = 0; j < MONO_NLAYER; j++) if (mono_layer_on(j)) g_lsel = j; }
     else g_lsel = i;

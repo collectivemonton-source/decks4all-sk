@@ -22,7 +22,7 @@ static const int EN_NP[EN_N] = { 4, 6, 3, 0, 0, 0, 0, 0, 0 };
 static const char *EN_MODES[EN_N][4] = { { 0 }, { "I-KILL", "P-BLOOM", "BUFFER CORRUPTION" }, { "VERTICAL", "HORIZONTAL", "RADIAL", "BRIGHTNESS" } };
 static const int EN_NM[EN_N] = { 0, 3, 4 };
 
-#define ST_MAX 16
+#define ST_MAX 24   /* FXSTUCK_V1: was 16; a full stack left no room for the LIVE layer pads (FEEDBACK did nothing) */
 #define TF_N 8
 typedef struct {
     char name[24]; int eng, on, mode, freeze; float wet, p[6];
