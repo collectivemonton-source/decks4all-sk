@@ -33,6 +33,9 @@ typedef struct {
 static SLayer g_st[ST_MAX];
 static int g_nst, g_ssel = -1;       /* -1: DJ FX selected */
 static int g_djfx_on = 1; static float g_djfx_wet = 1;
+/* LIVESEP_V1 (Monton 12-25 "aparta las capas de live por debajo"): the LIVE tab's six layers live apart
+ * from the VISUAL list and run under it (after DJ FX, before the first VISUAL layer). */
+static struct { int on; float wet; } g_livel[6] = { { 0, 1 }, { 0, 1 }, { 0, .8f }, { 0, .6f }, { 0, 1 }, { 0, 1 } };
 static uint32_t g_base[MW * MH];     /* the mix before the DJ FX (for the DJ FX eye / wet) */
 static char g_stack_path[1100];
 
@@ -76,6 +79,7 @@ static void stack_save(void) {
     if (!g_stack_path[0]) return;
     FILE *f = fopen(g_stack_path, "w"); if (!f) return;
     fprintf(f, "djfx\t%d\t%.3f\n", g_djfx_on, g_djfx_wet);
+    for (int i = 0; i < 6; i++) fprintf(f, "live\t%d\t%d\t%.3f\n", i, g_livel[i].on, g_livel[i].wet);   /* LIVESEP_V1 */
     for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i];
         fprintf(f, "layer\t%s\t%d\t%d\t%.3f\t%d\t%d", L->name, L->eng, L->on, L->wet, L->mode, L->freeze);
         for (int k = 0; k < 6; k++) fprintf(f, "\t%.4f", L->p[k]);
@@ -88,7 +92,7 @@ static void stack_save(void) {
 static unsigned stack_sig(void) {
     unsigned h = 2166136261u; const unsigned char *b;
 #define SIG(x) do { b = (const unsigned char *)&(x); for (size_t z = 0; z < sizeof(x); z++) h = (h ^ b[z]) * 16777619u; } while (0)
-    SIG(g_nst); SIG(g_djfx_on); SIG(g_djfx_wet);
+    SIG(g_nst); SIG(g_djfx_on); SIG(g_djfx_wet); SIG(g_livel);
     for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; SIG(L->name); SIG(L->eng); SIG(L->on); SIG(L->mode); SIG(L->freeze); SIG(L->wet); SIG(L->p); }
     for (int i = 0; i < MO_N; i++) { int l = g_mono.lock[i]; SIG(l); if (l) SIG(g_mono.ovr[i]); }
 #undef SIG
@@ -138,6 +142,7 @@ static int stack_read(const char *path) {
     while (fgets(ln, sizeof ln, f)) {
         char nm[64]; int e, on, mo, fr; float w, p[6] = { 0 };
         if (sscanf(ln, "djfx\t%d\t%f", &g_djfx_on, &g_djfx_wet) == 2) continue;
+        { int k, o; float v; if (sscanf(ln, "live\t%d\t%d\t%f", &k, &o, &v) == 3) { if (k >= 0 && k < 6) { g_livel[k].on = o; g_livel[k].wet = v; } continue; } }
         { int k; float v; if (sscanf(ln, "djlock\t%d\t%f", &k, &v) == 2) { if (k >= 0 && k < MO_N) { g_mono.lock[k] = 1; g_mono.ovr[k] = v; } continue; } }
         if (sscanf(ln, "layer\t%63[^\t]\t%d\t%d\t%f\t%d\t%d\t%f\t%f\t%f\t%f\t%f\t%f", nm, &e, &on, &w, &mo, &fr, &p[0], &p[1], &p[2], &p[3], &p[4], &p[5]) >= 6 && e >= 0 && e < EN_N) {
             SLayer *L = stack_add(e, nm, w, on); if (!L) break;
@@ -277,6 +282,7 @@ static void stack_run_(double now, float kick) {
     if (dw < .999f) { int a = (int)(dw * 256), b = 256 - a;
         for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], f = g_base[i];
             g_out[i] = RGB_((R_(c) * a + R_(f) * b) >> 8, (G_(c) * a + G_(f) * b) >> 8, (B_(c) * a + B_(f) * b) >> 8); } }
+    for (int i = 0; i < 6; i++) if (g_livel[i].on && g_livel[i].wet >= .01f) { en_classic(i, g_ltmp, now, kick); blend_into(g_ltmp, g_livel[i].wet); }   /* LIVESEP_V1 */
     for (int i = 0; i < g_nst; i++) {
         SLayer *L = &g_st[i];
         if (!L->on || L->wet < .01f) { if (L->eng == EN_TIME && L->tf) { layer_free(L); } continue; }

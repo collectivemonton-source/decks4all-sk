@@ -423,27 +423,24 @@ static void en_classic(int which, uint32_t *t, double now, float kick) {
                 t[i] = RGB_(clampi((int)(m00 * r + m01 * g + m02 * b), 0, 255), clampi((int)(m10 * r + m11 * g + m12 * b), 0, 255), clampi((int)(m20 * r + m21 * g + m22 * b), 0, 255)); }
         }
 }
-/* the LIVE tab's six layer buttons: each one is the first stack layer of that engine (added if missing) */
-static int classic_find(int i) { for (int k = 0; k < g_nst; k++) if (g_st[k].eng == EN_KALEIDO + i) return k; return -1; }
-static int g_lsel = -1;
+/* the LIVE tab's six layer buttons */
+static int g_lsel = -1;   /* LIVESEP_V1: the LIVE layers are g_livel[], apart from the VISUAL list */
 const char *mono_layer_name(int i) { return i >= 0 && i < MONO_NLAYER ? LNAME[i] : ""; }
-int   mono_layer_on(int i) { int k = classic_find(i); return k >= 0 && g_st[k].on; }
-float mono_layer_wet(int i) { int k = classic_find(i); return k >= 0 ? g_st[k].wet : 0; }
+int   mono_layer_on(int i) { return i >= 0 && i < MONO_NLAYER && g_livel[i].on; }
+float mono_layer_wet(int i) { return i >= 0 && i < MONO_NLAYER ? g_livel[i].wet : 0; }
 int   mono_layer_sel(void) { return g_lsel; }
 void  mono_layer_tap(int i) {                            /* off -> on + selected; on + selected -> off; on -> selected */
     if (i < 0 || i >= MONO_NLAYER) return;
-    int k = classic_find(i);
-    if (k < 0) { SLayer *L = stack_add(EN_KALEIDO + i, NULL, i == 2 ? .8f : i == 3 ? .6f : 1, 0); if (!L) { ui_toast("VISUAL STACK IS FULL -- REMOVE A LAYER FOR %s", LNAME[i]); return; } k = g_nst - 1; }
-    if (!g_st[k].on) { g_st[k].on = 1; g_lsel = i; if (i == 3) memcpy(g_fb, g_out, sizeof g_fb); }
-    else if (g_lsel == i) { g_st[k].on = 0; g_lsel = -1; for (int j = 0; j < MONO_NLAYER; j++) if (mono_layer_on(j)) g_lsel = j; }
+    if (!g_livel[i].on) { g_livel[i].on = 1; g_lsel = i; if (i == 3) memcpy(g_fb, g_out, sizeof g_fb); }
+    else if (g_lsel == i) { g_livel[i].on = 0; g_lsel = -1; for (int j = 0; j < MONO_NLAYER; j++) if (mono_layer_on(j)) g_lsel = j; }
     else g_lsel = i;
 }
-static void classic_set(int i, int on, float wet) {   /* looks: on / off (and wet if > 0) of a classic layer */
-    int k = classic_find(i);
-    if (k < 0) { if (!on) return; if (!stack_add(EN_KALEIDO + i, NULL, 1, 0)) return; k = g_nst - 1; }
-    g_st[k].on = on; if (wet > 0) g_st[k].wet = wet;
+static void classic_set(int i, int on, float wet) {   /* looks: on / off (and wet if > 0) of a LIVE layer */
+    if (i < 0 || i >= MONO_NLAYER) return;
+    if (on && !g_livel[i].on && i == 3) memcpy(g_fb, g_out, sizeof g_fb);
+    g_livel[i].on = on; if (wet > 0) g_livel[i].wet = wet;
 }
-void  mono_layer_set_wet(float v) { int k = g_lsel >= 0 ? classic_find(g_lsel) : -1; if (k >= 0) g_st[k].wet = v < 0 ? 0 : v > 1 ? 1 : v; }
+void  mono_layer_set_wet(float v) { if (g_lsel >= 0) g_livel[g_lsel].wet = v < 0 ? 0 : v > 1 ? 1 : v; }
 
 /* ---- one deck's layer ------------------------------------------------------- */
 static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
