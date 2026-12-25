@@ -35,7 +35,7 @@ void mono_vr_pose(float x, float y, float z, float w) {
     SDL_AtomicLock(&g_vr_lock); g_vr_q[0] = x; g_vr_q[1] = y; g_vr_q[2] = z; g_vr_q[3] = w; SDL_AtomicUnlock(&g_vr_lock);
     atomic_store(&g_vr_new, 1);
 }
-void mono_vr_look(float yaw, float pitch) { g_vr.look_y = yaw; g_vr.look_p = pitch; }
+void mono_vr_look(float yaw, float pitch) { g_vr.t0 = -9; /* tests: no countdown */ g_vr.look_y = yaw; g_vr.look_p = pitch; }
 static float vr_dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static void vr_rot(const float q[4], const float v[3], float o[3]) {   /* turn v by q, then z-up -> y-up */
     float x = q[0], y = q[1], z = q[2], w = q[3];
