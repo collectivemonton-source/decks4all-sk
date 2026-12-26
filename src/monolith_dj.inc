@@ -12,11 +12,13 @@ static int g_ctl_open;                            /* MONOPAD_V1: CONTROLS is up 
 static int g_dj_8x8;                              /* 0: two 4x4 grids, 1: one 8x8 */
 static int g_dj_bank[2];                          /* 0: clips 1-4, 1: clips 5-8 */
 
+static int g_room_open;                           /* ROOM_V1: the ROOM panel is up (monolith_room.inc) */
+static void room_open(void); static void room_shut(void); static void room_tap(int act, int n); static void draw_room(void); static void room_marks(void);
 static void imp_leave(void);                   /* IMPORT_V1 */
 void mono_tab_set(int t) {
     if (t < 0) t = NTABS - 1; if (t >= NTABS) t = 0;
     if (t != g_mono_tab) imp_leave();           /* a file only being listened to does not stay in the beat */
-    g_mono_tab = t; g_ctl_open = 0;
+    g_mono_tab = t; g_ctl_open = 0; if (g_room_open) room_shut();
 }
 void mono_tab_step(int d) { mono_tab_set(g_mono_tab + d); }
 int  mono_tab(void) { return g_mono_tab; }
@@ -33,7 +35,7 @@ static inline int UY(float v) { return (int)lroundf(v * g_djsy); }
 static inline int UF(float v) { int p = (int)lroundf(v * g_djsy); return p < 9 ? 9 : p; }
 
 /* ---- touch targets, rebuilt every frame ---- */
-enum { HT_TAB, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
+enum { HT_GPMODE = 899, HT_CARDBOARD, HT_ROOMGO, HT_ROOM, HT_TAB = 0, HT_GRIDMODE, HT_CLIP, HT_BANK, HT_SCENE, HT_KNOB, HT_FADER, HT_XF, HT_AI, HT_STEP, HT_808LVL, HT_STOPG, HT_REMIXG,
        HT_INST, HT_ICLOSE, HT_ITRK, HT_ISL, HT_ICLIP, HT_ISTEP, HT_IPLAY, HT_ICLR, HT_IDECK, HT_IROW,   /* INST_V1 */
        HT_ISYN, HT_ISEG, HT_IPRE, HT_IPSTEP, HT_IVIEW, HT_IKEY, HT_ISCALE, HT_IOCT, HT_IBARS, HT_IPAGE };   /* RACK_V1, SCALE_V1: monolith_rack.inc */
 /* TRANSPORT_V1 + AUDIOSET_V1 (monolith_transport.inc) */
@@ -43,6 +45,7 @@ static void dj_transport(int k); static void dj_tempo(int k); static void dj_dra
 static struct { int open, g, t, c; Uint32 clr_ms; int snd, low, page, key; } g_inst;   /* INST_V1: the instrument open from a track icon */
 static void dj_inst(void);
 typedef struct { int x, y, w, h, kind, a, b, c; } DjHit;
+static void room_touched(const DjHit *h);
 static DjHit g_djhit[256];
 static int transport_touch_down(DjHit *h, int x, int y); static int transport_drag(int x, int y); static void transport_up(void);
 static int tr_drawer_open(int k);
@@ -441,6 +444,7 @@ static void dj_808(void) {
 
 /* top bar: MONOLITH, 4X4 / 8X8, tabs */
 static void macros_topbar(void); static void controls_topbar(void); static int mono_macros_up(void);
+static int dj_vr_button(void) { return mono_vr_button() && !g_ctl_open && !mono_macros_up() && !g_inst.open && (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL); }
 static void dj_topbar(void) {
     tr_tick();                                          /* TRANSPORT_V1 */
     int over = g_ctl_open || mono_macros_up();          /* MONOPAD_V1: MACROS / CONTROLS over the tab */
@@ -454,7 +458,11 @@ static void dj_topbar(void) {
     } else {
     dj_panel(UX(24), UY(4), UX(190), UY(72), 236);
     col(WHITE_); fill(UX(24), UY(4), UX(5), UY(72));
-    text(F_BOLD, UF(31), UX(44), UY(20), WHITE_, "MONOLITH");
+    { int n = room_people(), ro = room_role(); char s[40];                  /* ROOM_V1 */
+      if (ro == ROOM_HOST) snprintf(s, sizeof s, "ROOM %s - %d IN", room_pass(), n + 1); else if (ro == ROOM_GUEST) snprintf(s, sizeof s, "ROOM OF %.12s", room_person(0)); else snprintf(s, sizeof s, "ROOM");
+      text(F_BOLD, UF(29), UX(44), UY(11), WHITE_, "MONOLITH");
+      text(F_BOLD, UF(15), UX(44), UY(50), ro == ROOM_HOST || ro == ROOM_GUEST ? MONO_OR : (Col){ 170, 170, 170, 255 }, s);
+      dj_hit(UX(24), UY(4), UX(190), UY(72), HT_ROOMGO, 0, 0, 0); }
     }
     }
     for (int b = 0; b < 2 && g_mono_tab == TAB_DJ && !g_inst.open && !over; b++) {
@@ -462,6 +470,11 @@ static void dj_topbar(void) {
         if (on) { col(WHITE_); fill(x, UY(4), UX(72), UY(72)); } else { cola(BLACK_, 236); fill(x, UY(4), UX(72), UY(72)); }
         text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
         dj_hit(x, UY(4), UX(72), UY(72), HT_GRIDMODE, b, 0, 0);
+    }
+    if (dj_vr_button()) {                    /* CARDBOARD_V1: the whole app in a phone headset */
+        col(MONO_OR); fill(UX(478), UY(4), UX(84), UY(72));
+        text_c(F_BOLD, UF(19), UX(520), UY(29), BLACK_, mono_vr_on() ? "EXIT VR" : "CARDBOARD");
+        dj_hit(UX(478), UY(4), UX(84), UY(72), HT_CARDBOARD, 0, 0, 0);
     }
     for (int t = 0; t < NTABS; t++) {
         int x = UX(566 + 116 * t), on = g_mono_tab == t && !over;
@@ -485,6 +498,7 @@ static void draw_mono_dj(void) {
     g_ndjhit = 0;
     dj_veil();
     dj_topbar();
+    if (g_room_open) { g_ndjhit = 0; draw_room(); draw_gamepad(); return; }   /* ROOM_V1 */
     if (g_ctl_open) { if (g_ctl_open == 2) draw_audioset(); else draw_controls(); dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72)); draw_gamepad(); draw_midimap(); return; }   /* MONOPAD_V1 */
     if (mono_macros_up()) { draw_macros(); draw_gamepad(); draw_midimap(); return; }
     if (g_mono_tab == TAB_DJ) {
@@ -494,6 +508,7 @@ static void draw_mono_dj(void) {
         if (!g_inst.open) dj_808();
     } else draw_tab_body();                            /* TABS_V1 */
     draw_gamepad();                                    /* MONOPAD_V1 */
+    room_marks();                                      /* ROOM_V1 */
     draw_midimap();                                    /* MIDIMAP_V1 */
 }
 
@@ -516,8 +531,13 @@ int mono_dj_touch(int x, int y, int what) {
         DjHit *h = &g_djhit[i];
         if (x < h->x || x >= h->x + h->w || y < h->y || y >= h->y + h->h) continue;
         if (mm_tap(h)) return 1;                           /* MIDIMAP_V1: picking, not playing */
+        room_touched(h);
         switch (h->kind) {
+        case HT_ROOMGO: room_open(); return 1;
+        case HT_ROOM: room_tap(h->a, h->b); return 1;
         case HT_TAB: mono_tab_set(h->a); return 1;
+        case HT_GPMODE: mono_gamepad_toggle(); return 1;
+        case HT_CARDBOARD: mono_vr_toggle(R); return 1;
         case HT_GRIDMODE: g_mono_tab = TAB_DJ; g_dj_8x8 = h->a; return 1;
         case HT_BANK: g_dj_bank[h->a] = h->b; return 1;
         case HT_CLIP: {
@@ -529,7 +549,7 @@ int mono_dj_touch(int x, int y, int what) {
             else if (groove_clip_used(g, t, c)) groove_launch_g(g, t, c);
             return 1; }
         case HT_STOPG: groove_auto_g(h->a, 0); groove_stop_g(h->a); ui_toast("%s CLIPS STOP ON THE NEXT BAR", h->a ? "R" : "L"); return 1;
-        case HT_REMIXG: groove_remix_g(h->a); ui_toast("REMIX MIDI ON %s", h->a ? "R" : "L"); return 1;
+        case HT_REMIXG: if (!room_cmd(RC_REMIX, h->a, 0)) groove_remix_g(h->a); ui_toast("REMIX MIDI ON %s", h->a ? "R" : "L"); return 1;
         case HT_SCENE: for (int g = 0; g < 2; g++) for (int t = 0; t < 4; t++) groove_launch_g(g, t, groove_clip_used(g, t, h->a) ? h->a : -1); return 1;
         case HT_AI: groove_auto_g(2, h->a == 0); return 1;
         case HT_STEP: {

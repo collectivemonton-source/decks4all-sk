@@ -8,6 +8,7 @@
 
 int  plat_desktop(void);                          /* 1 = desktop app, 0 = PortMaster handheld */
 int  plat_mkdir(const char *path);
+int  plat_add_songs(void);                       /* phones: pick songs from the device; 0 = not here */
 int  plat_replace_file(const char *tmp, const char *dst);   /* atomic save: tmp -> dst */
 void plat_data_dir(char *out, size_t n);          /* per-user settings folder (desktop) */
 void plat_music_dir(char *out, size_t n);         /* the user's Music folder (desktop) */

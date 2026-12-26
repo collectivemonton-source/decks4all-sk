@@ -13,6 +13,7 @@
  *   676.. 720  hints              change while SELECT is held
  */
 #include "od2.h"
+#include "room.h"
 #include "../third_party/stb_truetype.h"
 #include "../third_party/stb_image.h"
 #include <math.h>
@@ -42,7 +43,7 @@ static void splash_load(SDL_Renderer *r) {
     char base_asset[1024]; const char *base = SDL_GetBasePath();
     if (base) { snprintf(base_asset, sizeof base_asset, "%s../Resources/decks4all-splash.png", base); SDL_free((void *)base); }
     else base_asset[0] = 0;
-    const char *paths[] = { "assets/decks4all-splash.png", "decks4all-splash.png", base_asset, NULL };
+    const char *paths[] = { "monolith-splash.png", "assets/decks4all-splash.png", "decks4all-splash.png", base_asset, NULL };
     unsigned char *pix = NULL; int w = 0, h = 0, n = 0;
     for (int i = 0; paths[i] && !pix; i++) {
         int bytes = 0; unsigned char *file = splash_file(paths[i], &bytes);
@@ -3902,3 +3903,5 @@ void ui_draw(SDL_Renderer *r) {
     }
     text_flush();
 }
+
+#include "monolith_vr.inc"         /* CARDBOARD_V1 */

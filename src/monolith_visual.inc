@@ -59,6 +59,11 @@ static void vis_images(void) {
     if (g_vis.undo_ms && SDL_GetTicks() - g_vis.undo_ms < 8000) dj_btn(UX(143), y, UX(114), h, 1, DJ_PK, "UNDO REMOVE", UF(16), HT_VIMGUNDO, 0, 0);
     else { g_vis.undo_ms = 0; dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "PASTE", UF(18), HT_VPASTE, 0, 0); }
     y = UY(510); h = UY(58);
+    if (mono_vr_button()) {                                      /* FEED_V1: a phone has one screen */
+        dj_btn(UX(24), y, UX(114), h, 0, WHITE_, "CLEAN FEED", UF(18), HT_VCLEAN, 0, 0);
+        dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "VR", UF(22), HT_VSWAP, 0, 0);
+        return;
+    }
     int on = mono_clean_open();
     dj_btn(UX(24), y, UX(114), h, 0, WHITE_, on ? "CLEAN ON" : "CLEAN OFF", UF(17), HT_VCLEAN, 0, 0);
     if (on) { col(DJ_PK); for (int b = 0; b < 2; b++) frame(UX(24) + b, y + b, UX(114) - 2 * b, h - 2 * b); }
@@ -232,8 +237,8 @@ static int vis_touch_down(DjHit *h, int x, int y) {
     case HT_VPAGE: { int n = mono_image_count(), pages = n > 0 ? (n + 14) / 15 : 1; g_vis.page = (g_vis.page + h->a + pages) % pages; return 1; }
     case HT_VAUTO: mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO (every 4 bars)" : "IMAGES: MANUAL (tap to trigger)"); return 1;
     case HT_VPASTE: { char pm[160]; mono_paste(pm, sizeof pm); ui_toast("%s", pm); return 1; }
-    case HT_VCLEAN: mono_clean_toggle(); return 1;
-    case HT_VSWAP: mono_screens_swap(); return 1;
+    case HT_VCLEAN: if (mono_vr_button()) mono_feed_toggle(); else mono_clean_toggle(); return 1;
+    case HT_VSWAP: if (mono_vr_button()) mono_vr_toggle(R); else mono_screens_swap(); return 1;
     case HT_VEYE: mono_st_set_on(h->a, !mono_st_on(h->a)); return 1;
     case HT_VROW: g_djdrag.kind = HT_VROW; g_djdrag.a = h->a; g_vis.y0 = y; g_vis.scroll0 = g_vis.scroll; g_vis.moved = 0; return 1;
     case HT_VWET: g_djdrag.kind = HT_VWET; g_djdrag.a = h->a; g_djdrag.x = h->b; g_djdrag.w = h->c;

@@ -834,7 +834,7 @@ int   monopad_hyper_held(int k);                           /* the edit held on d
 /* MONOPAD_V1 screens (monolith_macros.inc / monolith_controls.inc) */
 int   mono_macros_open(void); void mono_macros_toggle(void); int mono_macros_page(void);
 int   mono_controls_open(void); void mono_controls_button(int b); void mono_quit(void);
-void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); void mono_gamepad_release(int b); int mono_gamepad_editing(void); int mono_gamepad_stick(const float *st);
+void  mono_gamepad_finger(void); int mono_pad_here(void); void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); void mono_gamepad_release(int b); int mono_gamepad_editing(void); int mono_gamepad_stick(const float *st);
 void  monopad_hyper_info(int k, char *size, int sn, char *to, int tn, float *s01, float *t01);
 int         action_deck(int act);                         /* 0 A, 1 B, -1 neither */
 int         action_continuous(int act);
@@ -1228,6 +1228,26 @@ void mono_forget(SDL_Renderer *r);
 void mono_tick(double now);
 void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (visual only) */
 int  mono_clean_open(void);
+/* CARDBOARD_V1: the app in a phone headset (monolith_vr.inc) */
+const uint32_t *mono_pixels(int *w, int *h);     /* the visual as it is now, ARGB */
+int  mono_vr_on(void);
+void mono_vr_gaze_at(int x, int y, float sec);
+int  mono_vr_pad(int show);                     /* VRPAD_V1 */
+int  plat_add_songs(void);                       /* ADDSONGS_V1: plat.c */
+void mono_vr_toggle(SDL_Renderer *r);
+void mono_vr_frame(SDL_Renderer *r);             /* draws one frame: normal, or split for the headset */
+int  mono_vr_touch(int *x, int *y, int what);
+int  mono_vr_dragging(int *x, int *y);
+void mono_vr_pose(float x, float y, float z, float w);
+void mono_vr_ppm(float ppm);
+void mono_vr_look(float yaw, float pitch); void mono_vr_log(void);
+void mono_vr_lost(void);
+int  mono_feed_on(void);                         /* FEED_V1: phone: the clean feed fills the screen */
+void mono_feed_toggle(void);
+void mono_feed_touch(int down);
+void mono_async(int on);                         /* ASYNC_V1: the visual on its own thread, so the head view never waits for it */
+void mono_busy(int on);                          /* 1 / 0 around anything that changes the visual's settings */
+int  mono_vr_button(void);                       /* 1 = show the CARDBOARD button */
 void mono_screens_swap(void);             /* SWAP_V1 */
 void mono_pick(int i);                    /* PICK_V1 */
 int  mono_auto(void);

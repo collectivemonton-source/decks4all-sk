@@ -4,7 +4,7 @@
  * The focus moves over the touch targets of the screen: d-pad = nearest target that way,
  * A = choose (a fader: A enters, d-pad moves it, A leaves, B puts it back), B = up a level,
  * LB / RB = tabs. X, Y, LT, RT and the sticks keep their map. */
-static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp = { .on = 1 };   /* SELMODE_V1: selection mode from the start */
+static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms, ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp = { .on = 1 };   /* SELMODE_V1: selection mode from the start */
 int  mono_gamepad_on(void) { return g_gp.on; }
 void mono_gamepad_toggle(void) {
     g_gp.on = !g_gp.on; g_gp.edit = 0;
@@ -13,13 +13,14 @@ void mono_gamepad_toggle(void) {
 }
 static int gp_drag_kind(int k) {
     return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_ISYN || k == HT_SMAC || k == HT_MMAC
-        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF;
+        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF || k == HT_AMIX || k == HT_ALVL;
 }
 static float gp_get(const DjHit *h) {
     switch (h->kind) {
     case HT_KNOB: return dj_knob_get(h->a, h->b);
     case HT_FADER: return dj_fader_get(h->a);
     case HT_XF: return g_eng.xfade;
+    case HT_AMIX: return g_eng.cue_mix; case HT_ALVL: return g_eng.cue_level;
     case HT_808LVL: return f808_get();
     case HT_8SL: return t8_sl_get(h->a);
     case HT_ISL: { char id[24]; inst_id(id, sizeof id, h->a); return groove_param_get(id); }
@@ -37,6 +38,8 @@ static void gp_set(const DjHit *h, float v) {
     case HT_KNOB: g_knob_nosnap = 1; dj_knob_set(h->a, h->b, v); g_knob_nosnap = 0; break;
     case HT_FADER: dj_fader_set(h->a, v); break;
     case HT_XF: g_eng.xfade = v; break;
+    case HT_AMIX: g_set.cue_mix = (int)lroundf(v * 100); g_eng.cue_mix = v; break;
+    case HT_ALVL: g_set.cue_level = (int)lroundf(v * 100); g_eng.cue_level = v; break;
     case HT_808LVL: f808_set(v); break;
     case HT_8SL: t8_sl_set(h->a, v); break;
     case HT_ISL: inst_sl_set(h->a, v); break;
@@ -59,6 +62,7 @@ static int gp_find(void) {                     /* the focused target in this fra
     }
     return best;
 }
+void mono_gamepad_finger(void) { g_gp.ms = 0; }
 static void gp_take(int i) { DjHit *h = &g_djhit[i]; g_gp.has = 1; g_gp.kind = h->kind; g_gp.a = h->a; g_gp.b = h->b; g_gp.fx = h->x + h->w / 2.f; g_gp.fy = h->y + h->h / 2.f; }
 /* GPLIST_V1 (Monton 12-25 "hay que resolver el scroll", "con botón"): up / down on a list row walks the
  * list itself and scrolls it, so rows below the visible ones are reached; past the ends it moves on as usual.
@@ -105,12 +109,15 @@ static void gp_move(int dx, int dy) {
     }
     if (best >= 0) gp_take(best);
 }
+static void room_back(void);
 static int gp_back(void) {                    /* B outside a fader: up one level */
+    if (g_room_open) { room_back(); return 1; }
     if (g_ctl_open) { if (g_ctl.btn >= 0) g_ctl.btn = -1; else g_ctl_open = 0; return 1; }
     if (g_mac.open) { g_mac.open = 0; return 1; }
     if (g_mono_tab == TAB_VISUAL && g_vis.add) { g_vis.add = 0; return 1; }
     if (g_mono_tab == TAB_808 && g_kitui.open) { if (g_kitui.open == 1) kit_close(); else if (g_kitui.open == 3) imp_up(); else lib_close(); return 1; }
     if (g_mono_tab == TAB_DJ && g_inst.open) { g_inst.open = 0; return 1; }
+    mono_vr_pad(0);                             /* VRPAD_V1: nothing left to close: in the headset B puts the decks away */
     return 1;
 }
 /* a pad button in gamepad mode; 1 = used here (the map does not run) */
@@ -118,7 +125,8 @@ static int g_gp_jump = -1;
 void mono_gamepad_release(int b) { if (b == B_Y) g_gp_jump = -1; }
 int mono_gamepad_press(int b) {
     if (!g_gp.on) return 0;
-    g_gp.card_ms = 0;
+    g_gp.card_ms = 0; g_gp.ms = SDL_GetTicks() | 1;
+    if (((b >= B_UP && b <= B_RIGHT) || b == B_B || b == B_L1 || b == B_R1) && mono_vr_pad(1)) return 1;   /* VRPAD_V1: never move a focus nobody can see */
     if (b == B_X) { automix_toggle(); return 1; }   /* GPAUTOMIX_V1: the Ally's Y = AUTOMIX on / off (Monton 12-25) */
     if (b == B_Y) {                                 /* the Ally's X: skip 4 bars ahead on the deck that is playing, on the bar, faded */
         if (g_gp_jump >= 0) return 1;               /* held: auto-repeat does not skip again */
@@ -126,7 +134,7 @@ int mono_gamepad_press(int b) {
         int k = A->playing && B->playing ? (g_eng.xfade > 0.5f) : B->playing && !A->playing;
         g_gp_jump = k;
         if (!g_eng.deck[k].playing) ui_toast("NO DECK IS PLAYING");
-        else if (hyper_skip(k, 16)) ui_toast("DECK %c: +4 BARS", k ? 'R' : 'L');
+        else if (room_cmd(RC_SKIP, k, 16) || hyper_skip(k, 16)) ui_toast("DECK %c: +4 BARS", k ? 'R' : 'L');
         else ui_toast("DECK %c: CAN'T SKIP HERE", k ? 'R' : 'L');
         return 1; }
     int i = gp_find();
@@ -157,7 +165,7 @@ int mono_gamepad_press(int b) {
         DjHit h = g_djhit[i]; gp_take(i);
         if (gp_drag_kind(h.kind)) { g_gp.orig = gp_get(&h); g_gp.edit = 1; return 1; }
         int cx = h.x + h.w / 2, cy = h.y + h.h / 2;
-        mono_dj_touch(cx, cy, 0); mono_dj_touch(cx, cy, 2);
+        mono_dj_touch(cx, cy, 0); mono_dj_touch(cx, cy, 2); g_gp.ms = SDL_GetTicks() | 1;
         return 1; }
     case B_A: return gp_back();                       /* the Ally's B: back */
     }
@@ -177,8 +185,20 @@ int mono_gamepad_stick(const float *st) {
     return 1;
 }
 static void gp_frame(int x, int y, int w, int h, int t, Col c) { col(c); fill(x, y, w, t); fill(x, y + h - t, w, t); fill(x, y, t, h); fill(x + w - t, y, t, h); }
+/* the chip between the header and the tabs: what the pad does. On a phone it is there only with a pad connected, and a tap changes it. */
+static void gp_chip(void) {
+    const Col FOC = { 0xd8, 0xff, 0x3e, 255 }, off = { 200, 200, 200, 255 }, c = g_gp.on ? FOC : off;
+    int phone = mono_vr_button(), cx = dj_vr_button() ? 231 : 480;   /* the CARDBOARD button keeps its place on a phone */
+    if (phone && !mono_pad_here() && !getenv("OD2_TEST")) return;
+    text_flush();
+    col(BLACK_); fill(UX(cx), UY(4), UX(82), UY(72)); gp_frame(UX(cx), UY(4), UX(82), UY(72), UX(3), c);
+    text_c(F_BOLD, UF(15), UX(cx + 41), UY(18), c, g_gp.on ? "SELECT" : "HOTKEYS"); text_c(F_BOLD, UF(15), UX(cx + 41), UY(42), c, "MODE");
+    if (phone && !mono_vr_on()) dj_hit(UX(cx), UY(4), UX(82), UY(72), HT_GPMODE, 0, 0, 0);
+}
 static void draw_gamepad(void) {
-    if (!g_gp.on) return;
+    int phone = mono_vr_button();
+    if (phone) gp_chip();
+    if (!g_gp.on || (phone && !g_gp.ms)) return;    /* on a phone the frame comes with the first press of a pad, a finger puts it away */
     text_flush();                                   /* the frame and cards lie over the labels under them */
     if (!g_gp.has && g_ndjhit) { g_gp.fx = SCREEN_W / 2.f; g_gp.fy = SCREEN_H / 3.f; int i = gp_find(); if (i >= 0) gp_take(i); }
     int i = gp_find();
@@ -200,9 +220,7 @@ static void draw_gamepad(void) {
             text_c(F_SEMI, UF(13), bx + bw / 2.f, by + bh - UY(24), WHITE_, "D-PAD OR STICKS MOVE  A KEEPS  B UNDO");
         }
     }
-    /* a chip between the header and the tabs */
-    col(BLACK_); fill(UX(480), UY(4), UX(82), UY(72)); gp_frame(UX(480), UY(4), UX(82), UY(72), UX(3), FOC);
-    text_c(F_BOLD, UF(15), UX(521), UY(18), FOC, "SELECT"); text_c(F_BOLD, UF(15), UX(521), UY(42), FOC, "MODE");
+    if (!phone) gp_chip();
     if (g_gp.card_ms && SDL_GetTicks() - g_gp.card_ms < 4000) {
         cola(BLACK_, 184); fill(0, 0, SCREEN_W, SCREEN_H);
         int x = UX(380), y = UY(110), w = UX(520), h = UY(480);

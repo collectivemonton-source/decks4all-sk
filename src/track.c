@@ -17,6 +17,7 @@
  * changes: every library is analysed again after that. */
 #define _GNU_SOURCE
 #include "od2.h"
+#include "room.h"
 #include "../third_party/dr_mp3.h"
 #include "../third_party/dr_flac.h"
 #include "../third_party/dr_wav.h"
@@ -488,7 +489,8 @@ static int pcm_budget(long long bytes) {
 void track_release(Track *t) {
     if (!t) return;
     if (atomic_fetch_sub(&t->refs, 1) != 1) { atomic_store(&t->cancel, 1); return; }
-    for (int i = 0; i < MAX_CHUNKS && t->chunk[i]; i++) pcm_free(t->chunk[i]);
+    if (strncmp(t->path, "room:", 5))                 /* ROOM_V1: a guest's decks share one silent chunk (room.c) */
+        for (int i = 0; i < MAX_CHUNKS && t->chunk[i]; i++) pcm_free(t->chunk[i]);
     stems_free(t);
     free(t->swave);
     free(t->wave);
