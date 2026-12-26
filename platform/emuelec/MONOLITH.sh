@@ -11,12 +11,12 @@ cd "$GAMEDIR" || exit 1
 APPDIR=/storage/monolith; mkdir -p "$APPDIR/data" 2>/dev/null || APPDIR="$GAMEDIR"     # the system's own partition: programs may run there
 DATA="$APPDIR/data"
 mkdir -p "$DATA/sets" music
-[ -f registro.txt ] && mv -f registro.txt registro_anterior.txt
-exec > "$GAMEDIR/registro.txt" 2>&1
+if [ "$1" = "--fuera" ]; then exec >> "$GAMEDIR/registro.txt" 2>&1
+else [ -f registro.txt ] && mv -f registro.txt registro_anterior.txt; exec > "$GAMEDIR/registro.txt" 2>&1; fi
 echo "== MONOLITH launcher == $(date)  uptime $(cut -d. -f1 /proc/uptime)s"
 
 # ---- what this console is (written once a run, nothing private: no Wi-Fi, no serial) ----
-{
+[ "$1" = "--fuera" ] || {
   echo "date $(date)"
   uname -mrs
   echo "device: $(tr '\0' ' ' < /proc/device-tree/model 2>/dev/null) | $(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)"
@@ -39,6 +39,7 @@ echo "== MONOLITH launcher == $(date)  uptime $(cut -d. -f1 /proc/uptime)s"
   grep -E 'ThemeSet|ThemeColor|ThemeSystem' /storage/.config/emulationstation/es_settings.cfg 2>/dev/null
   grep -h -B2 -A12 '<name>ports</name>' /storage/.config/emulationstation/es_systems.cfg /etc/emulationstation/es_systems.cfg 2>/dev/null
   echo "-- memory use"; ps -o pid,rss,args 2>/dev/null | sort -k2 -n -r | head -8
+  echo "-- who has the screen"; cat /sys/kernel/debug/dri/0/clients; ps -o pid,args 2>/dev/null | grep -E "emulationstation|mpv|MONOLITH" | grep -v grep
 } > diagnostico.txt 2>&1
 
 # ---- a MONOLITH tile in the menu, next to the consoles (seen from the next start of the menu) ----
@@ -64,42 +65,10 @@ if [ -d "$ESDIR" ] && [ ! -f "$TILE" ] && [ ! -f sin_cuadro.txt ] && [ -f "$ROMS
   else echo "menu: no Ports entry to copy, no tile"; fi
 fi
 
-# ---- pad: the console's own button map (the menu uses it), turned into SDL's ----
-MAPS=""
-for f in /storage/.config/emulationstation/es_input.cfg /storage/.emulationstation/es_input.cfg; do
-  [ -f "$f" ] || continue
-  MAPS="$(awk '
-    function attr(s, k,   m) { if (match(s, k "=\"[^\"]*\"")) { m = substr(s, RSTART, RLENGTH); sub(/^[^"]*"/, "", m); sub(/"$/, "", m); return m } return "" }
-    /<inputConfig/ { on = (attr($0, "type") == "joystick" && attr($0, "deviceGUID") != ""); if (on) { nm = attr($0, "deviceName"); gsub(/,/, " ", nm); line = attr($0, "deviceGUID") "," nm }; next }
-    /<\/inputConfig/ { if (on) print line ",platform:Linux,"; on = 0; next }
-    on && /<input / {
-      n = attr($0, "name"); t = attr($0, "type"); id = attr($0, "id"); v = attr($0, "value")
-      # EmulationStation: a = right, b = bottom, x = top, y = left.  SDL: a = bottom, b = right, x = left, y = top
-      k = ""
-      if (n == "a") k = "b"; else if (n == "b") k = "a"; else if (n == "x") k = "y"; else if (n == "y") k = "x"
-      else if (n == "select") k = "back"; else if (n == "start") k = "start"
-      else if (n == "up" || n == "down" || n == "left" || n == "right") k = "dp" n
-      else if (n == "leftshoulder" || n == "pageup") k = "leftshoulder"; else if (n == "rightshoulder" || n == "pagedown") k = "rightshoulder"
-      else if (n == "lefttrigger" || n == "l2") k = "lefttrigger"; else if (n == "righttrigger" || n == "r2") k = "righttrigger"
-      else if (n == "leftthumb" || n == "l3") k = "leftstick"; else if (n == "rightthumb" || n == "r3") k = "rightstick"
-      else if (n == "leftanalogleft" || n == "joystick1left") k = "leftx"; else if (n == "leftanalogup" || n == "joystick1up") k = "lefty"
-      else if (n == "rightanalogleft" || n == "joystick2left") k = "rightx"; else if (n == "rightanalogup" || n == "joystick2up") k = "righty"
-      if (k == "") next
-      stick = (k ~ /^(left|right)[xy]$/)
-      if (t == "button") { if (!stick) line = line "," k ":b" id }
-      else if (t == "hat") line = line "," k ":h" id "." v
-      else if (t == "axis") {
-        if (stick) line = line "," k ":a" id (v > 0 ? "~" : "")
-        else line = line "," k ":" (k ~ /trigger$/ ? "" : (v < 0 ? "-" : "+")) "a" id
-      }
-    }' "$f")"
-  [ -n "$MAPS" ] && break
-done
-if [ -n "$MAPS" ]; then
-  export SDL_GAMECONTROLLERCONFIG="$MAPS${SDL_GAMECONTROLLERCONFIG:+
-$SDL_GAMECONTROLLERCONFIG}"
-  echo "pad maps from the menu:"; echo "$MAPS"
-fi
+# ---- pad ----
+# /etc/profile points SDL at the console's own gamecontrollerdb.txt, which knows its pad and names the
+# buttons by their labels: A on screen = the button marked A.
+grep -i "gamepad," "$SDL_GAMECONTROLLERCONFIG_FILE" 2>/dev/null | head -2
 
 # ---- the set CONSOLA = everything in music/, by name (rebuilt only when the files change) ----
 LIST="$(find "$GAMEDIR/music" -type f \( -iname '*.mp3' -o -iname '*.flac' -o -iname '*.wav' \) ! -name '._*' 2>/dev/null | sort)"
@@ -131,13 +100,34 @@ export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_GCConserveMemory=9 DOTNET_
 # The games partition may not allow running programs: run a copy from the system's.
 BIN="$APPDIR/monolith.bin"
 cp -f "$GAMEDIR/monolith.armhf" "$BIN" && chmod 755 "$BIN" || BIN="$GAMEDIR/monolith.armhf"
-"$BIN" &
-APP=$!
-( while kill -0 $APP 2>/dev/null; do
-    echo "[mem] MONOLITH $(awk '/^VmRSS/{print int($2/1024)}' /proc/$APP/status 2>/dev/null) MB, free $(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo) MB, $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
-    sleep 15; done ) &
-wait $APP
-echo "[launcher] exit $?"
+export SDL_RENDER_DRIVER=opengles2 SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"          # what the console's own launcher uses
+
+# Only one program can own the screen (the DRM master). The menu may still have it when we start: SDL
+# then says "No available video device". Wait for it to let go.
+owner() { awk '$4 == "y" { print $1 " (" $2 ")" }' /sys/kernel/debug/dri/0/clients 2>/dev/null | head -1; }
+[ "$1" != "--fuera" ] && [ -f "$APPDIR/.fuera" ] && [ -n "$(owner)" ] && WAIT=2 || WAIT=12
+i=0; while [ -n "$(owner)" ] && [ $i -lt $WAIT ]; do [ $i = 0 ] && echo "screen: busy with $(owner)"; sleep 0.5; i=$((i + 1)); done
+echo "screen: ${i} half seconds of waiting, owner now: $(owner)"
+
+run() {
+  "$BIN" & APP=$!
+  ( while kill -0 $APP 2>/dev/null; do
+      echo "[mem] MONOLITH $(awk '/^VmRSS/{print int($2/1024)}' /proc/$APP/status 2>/dev/null) MB, free $(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo) MB, $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+      sleep 15; done ) &
+  wait $APP; CODE=$?; echo "[launcher] exit $CODE"
+}
+outside() {
+  systemctl reset-failed monolith.service 2>/dev/null
+  systemd-run --unit=monolith -p KillMode=control-group -p ExecStartPre="/usr/bin/systemctl stop emustation" \
+    -p ExecStopPost="/usr/bin/systemctl start emustation" /usr/bin/bash "$HERE/$(basename "$0")" --fuera
+}
+T0=$(cut -d. -f1 /proc/uptime); run
+# It gave up at once: the menu keeps the screen. Do as the console's own tools do: stop the menu, run, start
+# it again. systemd starts the menu again however this ends.
+if [ $CODE -ne 0 ] && [ "$1" != "--fuera" ] && [ $(( $(cut -d. -f1 /proc/uptime) - T0 )) -lt 10 ]; then
+  echo "screen: again, with the menu stopped (owner: $(owner))"
+  touch "$APPDIR/.fuera"; outside && exit 0
+fi
 # our Soulseek helper goes with it: the games need the memory
 pkill -f "$SKD/" 2>/dev/null
 cp -f "$DATA/slskd/slskd-run.log" "$GAMEDIR/registro_soulseek.txt" 2>/dev/null
