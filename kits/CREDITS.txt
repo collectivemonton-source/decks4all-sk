@@ -1,0 +1,14 @@
+MONOLITH drum kits (BEAT tab)
+Built with tools/make_beat_kits.py: trimmed, tuned, layered and processed one-shots.
+Every source is CC0 1.0 / public domain as its publisher states. No credit is required; thank you anyway.
+
+- stargate-sample-pack, CC0 1.0: https://github.com/stargatedaw/stargate-sample-pack
+  (Fugue State Audio, Karoryfer Samples, Versilian Studios / Sam Gossner VCSL and VSCO 2 CE, freesound.org CC0 picks)
+- Kringel samples, CC0 1.0: https://github.com/Gradigang-Solutions/kringel-samples
+  (Roland TR-808 samples by Michael Fischer, Sonic Pi samples)
+- SYOTOS Studio sounds, CC0 1.0 (drum kits only): https://github.com/destinflorida/syotos-sounds
+- Meadowlark factory library, CC0 1.0: https://github.com/BillyDM/meadowlark-factory-library
+- Sampled, "Public Domain" sets only (CR-78, LM-2, TR-505, MRK-2): https://github.com/oramics/sampled
+
+Your own kits: make a folder  data/kits/<GENRE>/<KIT>/  with WAV one-shots inside.
+Each file goes to a track by the word in its name: kick, snare, clap, hat, open hat, tom, cowbell / perc / rim, 808 / bass.

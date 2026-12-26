@@ -718,6 +718,7 @@ static void sync_update(Deck *d, Deck *lead) {
 }
 
 static double quant_start_frames(const Deck *d, const Deck *lead, double ph_d, double ph_l);
+static void hyper_deck_render(Deck *d, float *o, int n);
 
 /* ---- crossfader curves --------------------------------------------------
  * Every curve is smooth (no corners) so a fast cut never clicks:
@@ -909,6 +910,7 @@ void engine_render(float *out, int frames) {
         }
         double phs[2];                                  /* beat phases at the sub-block start */
         for (int k = 0; k < 2; k++) phs[k] = deck_has_grid(&g_eng.deck[k]) ? deck_beat_phase(&g_eng.deck[k]) : -1e9;
+        { float gg[2] = { pa, pb }; groove_block_begin(n, phs, gg); }   /* GROOVE_V2: the clips' clock */
         for (int k = 0; k < 2; k++) {
             Deck *d = &g_eng.deck[k];
             if (k && layout_single_deck()) break;
@@ -924,7 +926,7 @@ void engine_render(float *out, int frames) {
                 } else memset(db, 0, sizeof(float) * 2 * n);
             } else {
                 if (d->playing) d->play_wait = 0;
-                deck_render(d, db, n);
+                hyper_deck_render(d, db, n);               /* HYPER_V1 */
             }
             gain_stage(d, db, n, d->playing || d->cue_preview);
             eq_run(d, db, n, g_eng.rate);                  /* deck -> GAIN -> EQ -> FX -> cue / fader */
@@ -953,7 +955,15 @@ void engine_render(float *out, int frames) {
                 float av = fabsf(v0) > fabsf(v1) ? fabsf(v0) : fabsf(v1); if (av > pk) pk = av;
             }
             if (pk > d->vu) d->vu = pk;
+            /* DECK34_V1: the clips of this side are deck 3 (left) / 4 (right): their own fader
+             * (the group level), on the crossfader with their side's song (1+3 vs 2+4) */
+            float gb[SUB * 2]; memset(gb, 0, sizeof(float) * 2 * n);
+            groove_group_render(k, gb, n);
+            float x0 = k == 0 ? pa : pb, x1 = k == 0 ? na : nb, xs = (x1 - x0) / n;
+            for (int i = 0; i < n; i++) { float g = x0 + xs * (i + 1); o[2 * i] += gb[2 * i] * g; o[2 * i + 1] += gb[2 * i + 1] * g; }
         }
+        groove_group_render(2, o, n);                  /* GROOVE_V2: the 808 channel (not on the crossfader) */
+        sampler_render(o, n);                          /* SAMPLER_V1: on the master too */
         pa = na; pb = nb;
         /* grid editor preview + metronome */
         Track *et = g_eng.ed_track;
@@ -1033,6 +1043,15 @@ void engine_render(float *out, int frames) {
                 }
             }
             g_eng.hp_mix = m;
+            if (g_eng.test_tone > 0) {                        /* AUDIOSET_V1: TEST PHONES, headphones only */
+                static double ph; int tot = (int)(0.6 * g_eng.rate), f = (int)(0.01 * g_eng.rate);
+                for (int i = 0; i < n && g_eng.test_tone > 0; i++, g_eng.test_tone--) {
+                    int left = g_eng.test_tone, done = tot - left;
+                    float e = left < f ? (float)left / f : done < f ? (float)done / f : 1.f;
+                    float s = 0.25f * e * (float)sin(ph); ph += 2 * M_PI * ((done / (tot / 3)) == 1 ? 1100.0 : 880.0) / g_eng.rate;
+                    q[2 * i] += s; q[2 * i + 1] += s;
+                }
+            }
         }
     }
     double dt = (double)(SDL_GetPerformanceCounter() - t0) / SDL_GetPerformanceFrequency();
@@ -1288,7 +1307,7 @@ int engine_open(int want_rate, int block, int offline) {
     for (int k = 0; k < 2; k++) g_eng.deck[k].g_lin = 1.f;
     g_eng.cue_mix = 0.f; g_eng.cue_level = 0.8f; g_eng.out_channels = 2; g_eng.hp_mix = 1.f; g_eng.hp_auto = 1;
     g_eng.offline = offline;
-    if (offline) { g_eng.rate = want_rate; g_eng.block = block; g_eng.float_out = 1; fx_setup(); master_kw_init(); return 0; }
+    if (offline) { g_eng.rate = want_rate; g_eng.block = block; g_eng.float_out = 1; fx_setup(); master_kw_init(); groove_init(g_eng.rate); sampler_init(g_eng.rate); return 0; }
 
     SDL_AudioSpec want, have;
     SDL_zero(want);
@@ -1304,6 +1323,7 @@ int engine_open(int want_rate, int block, int offline) {
         if (!g_eng.dev) { od2_log("audio: %s", SDL_GetError()); return -1; }
     }
     g_eng.rate = have.freq; g_eng.block = have.samples;
+    groove_init(g_eng.rate); sampler_init(g_eng.rate);   /* GROOVE_V1, SAMPLER_V1 */
     g_eng.float_out = have.format == AUDIO_F32SYS;
     g_eng.out_channels = have.channels;
     fx_setup(); master_kw_init();
@@ -1329,6 +1349,38 @@ static void jump_to(Deck *d, double pos) {
     d->pos = pos < 0 ? 0 : pos;
     d->ws_active = 0;
     d->declick = 0;
+}
+
+/* HYPER_V1: a deck block with the beat event queue (groove.c). Each event is
+ * "at track frame AT, continue at TO". The HY_FADE frames before the jump
+ * fade out, the deck's declick fades in after it. */
+static void hyper_deck_render(Deck *d, float *o, int n) {
+    int k = d->id, off = 0, guard = 0;
+    double at, to;
+    while (off < n) {
+        int m = n - off;
+        if (!hyper_peek(k, &at, &to)) { deck_render(d, o + 2 * off, m); return; }
+        if (!d->playing || d->loop_on || !d->track) { hyper_clear(k); deck_render(d, o + 2 * off, m); return; }
+        double sp = d->cur_speed > 0.05 ? d->cur_speed : (1 + d->tempo);
+        double f = (at - d->pos) / sp;
+        if (f < -0.1 * g_eng.rate) { hyper_clear(k); deck_render(d, o + 2 * off, m); return; }   /* stale: a seek or a pause */
+        int fade = hyper_fade_frames();
+        if (f >= m + fade) { deck_render(d, o + 2 * off, m); return; }
+        int s = f <= 0 ? 0 : (int)f; if (s > m) s = m;
+        if (s > 0) {
+            float *p = o + 2 * off;
+            deck_render(d, p, s);
+            for (int i = 0; i < s; i++) {
+                double left = f - i;
+                if (left < fade) { float g = (float)(left / fade); if (g < 0) g = 0; p[2 * i] *= g; p[2 * i + 1] *= g; }
+            }
+        }
+        if (s == m && f >= m) return;                  /* the jump lands in a later block */
+        jump_to(d, to);
+        hyper_pop(k);
+        off += s;
+        if (++guard > 16) { hyper_clear(k); deck_render(d, o + 2 * off, n - off); return; }
+    }
 }
 
 void deck_load(Deck *d, Track *t) {

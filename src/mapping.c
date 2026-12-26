@@ -248,9 +248,26 @@ static const struct { const char *key, *name; int deck, cont; } ACT[NACT] = {
     [ACT_B_LOOP_BAR] = { "B_LOOP_BAR", "Deck B  loop from the next bar (on / off)", 1, 0 },
     [ACT_AUTOMIX] = { "AUTOMIX", "AUTOMIX on / off", -1, 0 },
     [ACT_SETS] = { "SETS", "SETS screen (named sets for AUTOMIX)", -1, 0 },
+    [ACT_A_HJUMP] = { "A_HJUMP", "Deck A  LOOPJUMP (hold)", 0, 0 },
+    [ACT_A_HROLL] = { "A_HROLL", "Deck A  ROLL (hold)", 0, 0 },
+    [ACT_A_HHOOK] = { "A_HHOOK", "Deck A  HOOK (hold)", 0, 0 },
+    [ACT_A_HFAST] = { "A_HFAST", "Deck A  FAST JUMP (hold)", 0, 0 },
+    [ACT_B_HJUMP] = { "B_HJUMP", "Deck B  LOOPJUMP (hold)", 1, 0 },
+    [ACT_B_HROLL] = { "B_HROLL", "Deck B  ROLL (hold)", 1, 0 },
+    [ACT_B_HHOOK] = { "B_HHOOK", "Deck B  HOOK (hold)", 1, 0 },
+    [ACT_B_HFAST] = { "B_HFAST", "Deck B  FAST JUMP (hold)", 1, 0 },
+    [ACT_IMG_PREV] = { "IMG_PREV", "Previous image", -1, 0 },
+    [ACT_IMG_NEXT] = { "IMG_NEXT", "Next image", -1, 0 },
+    [ACT_IMG_AUTO] = { "IMG_AUTO", "Images auto on / off", -1, 0 },
+    [ACT_LAYER_PREV] = { "LAYER_PREV", "FX layer above", -1, 0 },
+    [ACT_LAYER_NEXT] = { "LAYER_NEXT", "FX layer below", -1, 0 },
+    [ACT_LAYER_EYE] = { "LAYER_EYE", "FX layer on / off", -1, 0 },
+    [ACT_LAYER_WET_UP] = { "LAYER_WET_UP", "FX layer more wet", -1, 0 },
+    [ACT_LAYER_WET_DOWN] = { "LAYER_WET_DOWN", "FX layer less wet", -1, 0 },
 };
 
 const char *action_name(int a) { return a > 0 && a < NACT ? ACT[a].name : "--"; }
+const char *action_key(int a) { return a > 0 && a < NACT && ACT[a].key ? ACT[a].key : "NONE"; }
 int action_deck(int a) { return a > 0 && a < NACT ? ACT[a].deck : -1; }
 int action_continuous(int a) { return a > 0 && a < NACT ? ACT[a].cont : 0; }
 
@@ -358,6 +375,7 @@ static void gain_step(int k, float step) {
     else ui_toast("DECK %c  GAIN %+.0f dB", 'A' + k, d->trim_db);
 }
 
+static void hyper_hold(int a, int down);   /* MONOPAD_V1, below */
 static void action_down(int a) {
     Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
     if (remote_library_client()) {
@@ -436,6 +454,15 @@ static void action_down(int a) {
     case ACT_BROWSER: g_ui.browser = 1; break;
     case ACT_AUTOMIX: automix_toggle(); break;
     case ACT_SETS: g_ui.sets_open = 1; g_ui.browser = 0; break;
+    case ACT_A_HJUMP: case ACT_A_HROLL: case ACT_A_HHOOK: case ACT_A_HFAST:
+    case ACT_B_HJUMP: case ACT_B_HROLL: case ACT_B_HHOOK: case ACT_B_HFAST: hyper_hold(a, 1); break;
+    case ACT_IMG_PREV: case ACT_IMG_NEXT: { int n = mono_image_count(); if (n > 0) mono_pick(((mono_current() + (a == ACT_IMG_PREV ? -1 : 1)) % n + n) % n); break; }
+    case ACT_IMG_AUTO: mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO" : "IMAGES: MANUAL"); break;
+    case ACT_LAYER_PREV: case ACT_LAYER_NEXT: { int i = mono_st_sel() + (a == ACT_LAYER_PREV ? -1 : 1), n = mono_st_count();
+        if (i < -1) i = n - 1; if (i >= n) i = -1; mono_st_select(i); ui_toast("FX LAYER: %s", i < 0 ? "DJ FX" : mono_st_name(i)); break; }
+    case ACT_LAYER_EYE: { int i = mono_st_sel(); mono_st_set_on(i, !mono_st_on(i)); ui_toast("%s %s", i < 0 ? "DJ FX" : mono_st_name(i), mono_st_on(i) ? "ON" : "OFF"); break; }
+    case ACT_LAYER_WET_UP: case ACT_LAYER_WET_DOWN: { int i = mono_st_sel(); mono_st_set_wet(i, mono_st_wet(i) + (a == ACT_LAYER_WET_UP ? .1f : -.1f));
+        ui_toast("%s  WET %d", i < 0 ? "DJ FX" : mono_st_name(i), (int)lroundf(mono_st_wet(i) * 100)); break; }
     case ACT_MASTER_UP: case ACT_MASTER_DOWN: case ACT_MASTER_RESET:
         master_manual(a == ACT_MASTER_RESET ? 0 : roundf(g_eng.master_db) + (a == ACT_MASTER_UP ? 1 : -1));
         g_set.headroom_db = (int)lroundf(g_eng.master_db);
@@ -454,6 +481,7 @@ static void action_up(int a) {
         deck_perform(&g_eng.deck[0],a,0);
     if (a == ACT_A_CUE) deck_cue_up(&g_eng.deck[0]);
     else if (a == ACT_B_CUE) deck_cue_up(&g_eng.deck[1]);
+    if (a >= ACT_A_HJUMP && a <= ACT_B_HFAST) hyper_hold(a, 0);
 }
 
 /* faders and knobs: v 0..127 */
@@ -761,6 +789,11 @@ static void midi_open(void) {
 
 static void midi_message(int type, int ch, int num, int val) {
     /* type 1 note on, 0 note off, 2 CC */
+    if (g_learn <= 0 && type == 2 && mono_midimap_cc(num, val, g_mname)) return;   /* MIDIMAP_V1: his ties first */
+    if (g_learn <= 0 && type == 2 && strstr(g_mname, "nanoKONTROL")) {   /* NANO_V1: factory map unless he learned that CC */
+        int mine = 0; for (int a = 1; a < NACT; a++) if (g_midi_map[a].type == 2 && g_midi_map[a].ch == ch && g_midi_map[a].num == num) { mine = 1; break; }
+        if (!mine && mono_nano_cc(num, val)) return;
+    }
     if (g_learn > 0 && (type == 1 || type == 2)) {
         if (g_learn>=ACT_A_JOG && type!=2) return;
         int t = type == 1 ? 1 : 2;
@@ -825,11 +858,138 @@ int mapping_midi_poll(void) {
         if (r < 0) {
             od2_log("midi: %s gone", g_mname);
             ui_toast("MIDI: %s disconnected", g_mname);
-            plat_midi_close(); g_mfd = -1; g_mscan = now;
+            plat_midi_close(); g_mfd = -1; g_mscan = now; mono_nano_reset();   /* NANO_V1: pick up again after a reconnect */
             return total;
         }
         midi_bytes(buf, r); total += r;
         if (r < (int)sizeof buf) break;
     }
     return total;
+}
+
+/* ---- MONOPAD_V1: a button map per MONOLITH tab, and the SELECT macro pages ------------------ */
+static int g_tmap[MP_TABS][NLAYERS][B_COUNT], g_mmap[MP_PAGES][B_COUNT], g_tmap_ok;
+static char g_mp_path[1100];
+static void macro_defaults(void) {
+    memset(g_mmap, 0, sizeof g_mmap);
+    int *j = g_mmap[0];
+    j[B_Y] = ACT_A_HJUMP; j[B_X] = ACT_A_HROLL; j[B_L1] = ACT_A_HHOOK; j[B_L2] = ACT_A_HFAST;
+    j[B_B] = ACT_B_HJUMP; j[B_A] = ACT_B_HROLL; j[B_R1] = ACT_B_HHOOK; j[B_R2] = ACT_B_HFAST;
+    for (int p = 1; p < 4; p++) for (int b = 0; b < B_COUNT; b++) g_mmap[p][b] = g_mode_map[p][b];
+}
+int monopad_default(int tab, int layer, int btn) {
+    if (btn < 0 || btn >= B_COUNT) return 0;
+    if (tab < 0) { int sv[MP_PAGES][B_COUNT]; memcpy(sv, g_mmap, sizeof sv); macro_defaults(); int a = g_mmap[layer & 3][btn]; memcpy(g_mmap, sv, sizeof sv); return a; }
+    (void)tab; return g_pad_map[layer >= 0 && layer < NLAYERS ? layer : 0][btn];   /* every tab starts as DJ = the deck map */
+}
+static void tmap_init(void) {
+    if (g_tmap_ok) return;
+    for (int t = 0; t < MP_TABS; t++) memcpy(g_tmap[t], g_pad_map, sizeof g_tmap[t]);
+    macro_defaults(); g_tmap_ok = 1;
+}
+int monopad_action(int tab, int layer, int btn) {
+    tmap_init();
+    if (tab < 0 || tab >= MP_TABS || layer < 0 || layer >= NLAYERS || btn < 0 || btn >= B_COUNT) return 0;
+    return g_tmap[tab][layer][btn];
+}
+int monopad_macro_action(int page, int btn) { tmap_init(); return page >= 0 && page < MP_PAGES && btn >= 0 && btn < B_COUNT ? g_mmap[page][btn] : 0; }
+void monopad_set(int tab, int layer, int btn, int act) {
+    tmap_init();
+    if (btn < 0 || btn >= B_COUNT || btn == B_START || btn == B_SELECT || act < 0 || act >= NACT || action_continuous(act)) return;
+    if (tab < 0) { if (layer >= 0 && layer < MP_PAGES) g_mmap[layer][btn] = act; }
+    else if (tab < MP_TABS && layer >= 0 && layer < NLAYERS) g_tmap[tab][layer][btn] = act;
+}
+int monopad_differs(int tab, int layer, int btn) { return tab > 0 && monopad_action(tab, layer, btn) != monopad_action(0, layer, btn); }
+void monopad_tab_defaults(int tab) {
+    tmap_init();
+    if (tab < 0) macro_defaults();
+    else if (tab == 0) { int sv[NLAYERS][B_COUNT]; memcpy(sv, g_pad_map, sizeof sv); mapping_defaults(); memcpy(g_tmap[0], g_pad_map, sizeof sv); memcpy(g_pad_map, sv, sizeof sv); }
+    else if (tab < MP_TABS) memcpy(g_tmap[tab], g_tmap[0], sizeof g_tmap[tab]);
+}
+void monopad_copy_to_all(int tab) { tmap_init(); if (tab < 0 || tab >= MP_TABS) return; for (int t = 0; t < MP_TABS; t++) if (t != tab) memcpy(g_tmap[t], g_tmap[tab], sizeof g_tmap[t]); }
+void monopad_save(void) {
+    if (!g_mp_path[0]) return;
+    FILE *f = fopen(g_mp_path, "w"); if (!f) return;
+    fprintf(f, "# MONOLITH buttons per tab (CONTROLS in SETTINGS). Delete this file for the defaults.\n");
+    static const char *LN[NLAYERS] = { "plain", "select", "start" };
+    for (int t = 0; t < MP_TABS; t++) for (int l = 0; l < NLAYERS; l++) for (int b = 0; b < B_COUNT; b++)
+        fprintf(f, "tab %d %s %s %s\n", t, LN[l], BNAME[b], action_key(g_tmap[t][l][b]));
+    for (int p = 0; p < MP_PAGES; p++) for (int b = 0; b < B_COUNT; b++) fprintf(f, "macro %d %s %s\n", p, BNAME[b], action_key(g_mmap[p][b]));
+    fclose(f);
+}
+void monopad_load(const char *data_dir) {
+    snprintf(g_mp_path, sizeof g_mp_path, "%s/monolith_pad.conf", data_dir ? data_dir : ".");
+    g_tmap_ok = 0; tmap_init();
+    FILE *f = fopen(g_mp_path, "r"); if (!f) return;
+    char ln[256], w2[16], w3[16], w4[40]; int t;
+    while (fgets(ln, sizeof ln, f)) {
+        if (sscanf(ln, "tab %d %15s %15s %39s", &t, w2, w3, w4) == 4 && t >= 0 && t < MP_TABS) {
+            int b = btn_by_name(w3), a = !strcmp(w4, "NONE") ? 0 : act_by_key(w4), l = !strcmp(w2, "select") ? LAYER_SELECT : !strcmp(w2, "start") ? LAYER_START : LAYER_PLAIN;
+            if (b >= 0 && (a || !strcmp(w4, "NONE"))) g_tmap[t][l][b] = a;
+        } else if (sscanf(ln, "macro %d %15s %39s", &t, w3, w4) == 3 && t >= 0 && t < MP_PAGES) {
+            int b = btn_by_name(w3), a = !strcmp(w4, "NONE") ? 0 : act_by_key(w4);
+            if (b >= 0 && (a || !strcmp(w4, "NONE"))) g_mmap[t][b] = a;
+        }
+    }
+    fclose(f);
+}
+void monopad_press(int btn, int act) {
+    if (btn < 0 || btn >= B_COUNT) return;
+    g_held_act[btn] = act;
+    if (act) action_down(act);
+}
+
+/* held edits: the gesture repeats while the button is down; release clears the queue */
+static const double HS_BEATS[] = { 1 / 16.0, 1 / 8.0, 1 / 4.0, 1 / 2.0, 1, 2, 4 };
+static const char *HS_NAME[] = { "1/16", "1/8", "1/4", "1/2", "1", "2", "4" };
+static const char *HT_NAME[] = { "BACK 8", "BACK 4", "HOOK", "AHEAD 8" };
+static int g_hh[2], g_hsize[2] = { 2, 2 }, g_hto[2], g_hstick[2];
+static Uint32 g_hlast[2];
+int monopad_hyper_held(int k) { return k >= 0 && k < 2 ? g_hh[k] : 0; }
+void monopad_hyper_info(int k, char *size, int sn, char *to, int tn, float *s01, float *t01) {
+    k = k ? 1 : 0;
+    if (size) snprintf(size, sn, "%s", HS_NAME[g_hsize[k]]);
+    if (to) snprintf(to, tn, "%s", HT_NAME[g_hto[k]]);
+    if (s01) *s01 = g_hsize[k] / 6.f;
+    if (t01) *t01 = g_hto[k] / 3.f;
+}
+static int hyper_fire(int k, int kind) {
+    Deck *d = &g_eng.deck[k];
+    if (!d->track || !d->playing || !deck_has_grid(d) || d->loop_on) return 0;
+    double sz = HS_BEATS[g_hsize[k]];
+    switch (kind) {
+    case 0: {                                   /* LOOPJUMP: to the chosen place, sz long */
+        double away = g_hto[k] == 0 ? -8 : g_hto[k] == 1 ? -4 : g_hto[k] == 3 ? 8 : 0;
+        if (g_hto[k] == 2) { double h = d->hot[0] >= 0 ? d->hot[0] / d->track->rate : d->track->first_beat + 64 * 60.0 / d->track->bpm;
+                             return hyper_hook(k, h, sz < 1 ? 1 : sz, 1); }
+        return hyper_loopjump(k, away, sz < 1 ? 1 : sz); }
+    case 1: return sz < 1 ? hyper_roll(k, (int)lround(1 / sz), 4) : hyper_roll(k, 1, sz * 4);
+    case 2: { double h = d->hot[0] >= 0 ? d->hot[0] / d->track->rate : d->track->first_beat + 64 * 60.0 / d->track->bpm;
+              return hyper_hook(k, h, sz < 1 ? 1 : sz, 2); }
+    case 3: return hyper_fastjump(k, sz < 1 ? 2 : (int)sz * 2, SDL_GetTicks() * 2654435761u);
+    }
+    return 0;
+}
+static void hyper_hold(int a, int down) {
+    int k = a >= ACT_B_HJUMP ? 1 : 0, kind = a - (k ? ACT_B_HJUMP : ACT_A_HJUMP);
+    if (down) {
+        Deck *d = &g_eng.deck[k];
+        if (!d->track || !d->playing) { ui_toast("DECK %c IS NOT PLAYING", k ? 'R' : 'L'); return; }
+        if (!deck_has_grid(d)) { ui_toast("DECK %c HAS NO BEAT GRID YET", k ? 'R' : 'L'); return; }
+        g_hh[k] = a; hyper_clear(k); int ok = hyper_fire(k, kind); g_hlast[k] = SDL_GetTicks(); if (getenv("OD2_TEST")) od2_log("hyper hold %d kind %d -> %d", k, kind, ok);
+    } else if (g_hh[k] == a) { g_hh[k] = 0; hyper_clear(k); }
+}
+void monopad_tick(float lx, float ly) {
+    for (int k = 0; k < 2; k++) {
+        if (!g_hh[k]) continue;
+        int kind = g_hh[k] - (k ? ACT_B_HJUMP : ACT_A_HJUMP);
+        if (!hyper_pending(k) && SDL_GetTicks() - g_hlast[k] > 60) { hyper_fire(k, kind); g_hlast[k] = SDL_GetTicks(); }
+    }
+    /* left stick while an edit is held: flick left / right = size, up / down = where to */
+    int k = g_hh[0] ? 0 : g_hh[1] ? 1 : -1;
+    if (k < 0) { g_hstick[0] = g_hstick[1] = 0; return; }
+    int sx = lx > .6f ? 1 : lx < -.6f ? -1 : 0, sy = ly > .6f ? 1 : ly < -.6f ? -1 : 0;
+    if (sx && !g_hstick[0]) { g_hsize[k] += sx; if (g_hsize[k] < 0) g_hsize[k] = 0; if (g_hsize[k] > 6) g_hsize[k] = 6; ui_toast("SIZE %s", HS_NAME[g_hsize[k]]); }
+    if (sy && !g_hstick[1]) { g_hto[k] = (g_hto[k] + sy + 4) % 4; ui_toast("TO %s", HT_NAME[g_hto[k]]); }
+    g_hstick[0] = sx; g_hstick[1] = sy;
 }

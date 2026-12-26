@@ -376,9 +376,18 @@ static void solo(const char *cache) {
             }
             /* SETS_V1: the active set, in its order; no set (or an empty one): the folder on screen */
             int r = sets_next(c->track->path, i->track ? i->track->path : NULL, M.wanted, sizeof M.wanted);
-            if (r == 0) { toast_once("AUTOMIX: end of the set"); return; }
+            /* NONSTOP_V1: the stream never stops (Monton 12-24: it went silent for hours at the end of a set).
+             * End of the set: start it again from the top. Folder with nothing unplayed: forget the marks, pick again. */
+            if (r == 0) {
+                r = sets_next(NULL, i->track ? i->track->path : NULL, M.wanted, sizeof M.wanted);
+                if (r <= 0) { toast_once("AUTOMIX: end of the set"); return; }
+                library_clear_played(); od2_log("automix: end of the set, playing it again from the top");
+                ui_toast("AUTOMIX: END OF THE SET, AGAIN FROM THE TOP");
+            }
             if (r < 0 && !pick_next(c->track->path, i->track ? i->track->path : NULL, deck_bpm(c), M.wanted, sizeof M.wanted)) {
-                toast_once("AUTOMIX: no unplayed track with a close tempo in this folder"); return;
+                library_clear_played(); od2_log("automix: nothing unplayed with a close tempo, clearing the played marks");
+                if (!pick_next(c->track->path, i->track ? i->track->path : NULL, deck_bpm(c), M.wanted, sizeof M.wanted)) {
+                    toast_once("AUTOMIX: no track with a close tempo in this folder"); return; }
             }
         }
         load_wanted(i, cache); go(ST_LOADING);

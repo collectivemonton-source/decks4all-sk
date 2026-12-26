@@ -415,6 +415,7 @@ typedef struct Engine {
     float   pfl_g[2];             /* ramped PFL gains (audio thread) */
     float   cue_mix;              /* 0 cue only .. 1 master only */
     int     hp_auto;              /* 1: no deck cue on -> headphones play the master */
+    int     test_tone;            /* AUDIOSET_V1: frames of TEST PHONES tone left (headphones only) */
     float   hp_mix;               /* headphones: smoothed cue/master blend (1 = master), audio thread */
     float   cue_level;
     SDL_AudioDeviceID cue_dev;
@@ -494,6 +495,138 @@ const char *deck_message(void);                     /* last command feedback */
 /* automix.c */
 extern const char *AUTOMIX_NAMES[4];
 void    automix_tick(const char *cache_dir);        /* UI thread, every frame */
+/* groove.c: HYPER_V1 deck event queue + GROOVE_V1 track C (clips, 808) */
+int     hyper_peek(int k, double *at, double *to);   /* audio thread */
+void    hyper_pop(int k);
+int     hyper_fade_frames(void);
+int     hyper_pending(int k);
+void    hyper_clear(int k);
+int     hyper_roll(int k, int div, double beats);
+int     hyper_loopjump(int k, double away, double len);
+int     hyper_skip(int k, double beats);           /* SKIP_V1: jump ahead at the next bar, stay there */
+int     hyper_hook(int k, double hook_s, double len, int times);
+int     hyper_fastjump(int k, int beats, unsigned seed);
+void    hyper_auto(int on);
+/* BEATKITS_V1: a one-shot for a BEAT track (kits.c owns it, never freed); NULL = the synth voice */
+typedef struct { float *x; int n; float rate; } GrooveSmp;
+void    groove_sample_set(int t, GrooveSmp *s);
+void    kits_reapply(void);
+void    kits_init(const char *base, const char *data);
+int     kits_slot_of(const char *fname);
+int     kits_count(void);
+int     kits_genres(void);
+const char *kits_genre_name(int g);
+int     kits_in_genre(int g);
+int     kits_at(int g, int i);
+const char *kits_name(int k);
+const char *kits_genre_of(int k);
+int     kits_sounds(int k);
+int     kits_slot(int s);
+const char *kits_slot_label(int s);
+int     kits_current(void);
+int     kits_load(int k);
+void    kits_step(int s, int d);
+int     kits_load_name(const char *id);
+/* BEATSND_V1: one sound per track, like a sampler slot */
+int     kits_total(void);                 /* kits + imported sounds: 0 .. n - 1 are the k of the calls below */
+int     kits_mine(int k);                 /* 1 = a sound the user imported */
+int     kits_has(int k, int s);
+const char *kits_label(int k, int s);
+int     kits_set(int s, int k);
+int     kits_try(int s, const char *path);
+void    kits_try_end(void);
+int     kits_import(void);
+void    groove_init(int rate);
+void    groove_render(float *o, int n, const double *ph, const float *gain);
+/* GROOVE_V2: groups 0 = deck L, 1 = deck R (tracks A-D), 2 = 808 (A-H) */
+void    groove_block_begin(int n, const double *ph, const float *gain);
+void    groove_group_render(int g, float *o, int n);
+int     groove_formula_g(int g, const char *f);
+void    groove_formula_text_g(int g, int queued, char *b, int n);
+void    groove_stop_g(int g);
+void    groove_launch_g(int g, int t, int c);
+int     groove_playing_g(int g, int t);
+int     groove_queued_g(int g, int t);
+int     groove_ntracks(int g);
+double  groove_beat(void);
+float   groove_vu(int g);
+int     groove_auto_on(int g);
+void    groove_auto_g(int g, int on);
+int     groove_kind(int g, int t);
+const char *groove_kind_name(int g, int t);
+int     groove_step(int g, int t, int c, int row, int step);
+void    groove_step_toggle(int g, int t, int c, int row, int step);
+int     groove_clip_used(int g, int t, int c);
+float   groove_param_get(const char *id);
+int     groove_formula(const char *f);
+const char *groove_formula_text(void);
+void    groove_stop(void);
+void    groove_launch(int t, int c);
+int     groove_playing(int t);
+int     groove_bar(void);
+int     groove_param_set(const char *id, float v);
+void    groove_auto(int on, unsigned seed);
+void    groove_tick(void);
+void    groove_variation(int g);                    /* TABS_V1: one AI change now */
+int     hyper_auto_on(void);
+void    groove_step_set(int g, int t, int c, int row, int step, int vel);
+void    groove_clip_clear(int g, int t, int c);
+int     groove_cur_step(void);
+/* SAMPLER_V1 (sampler.c) */
+void  sampler_init(int rate);
+void  sampler_render(float *o, int n);
+void  sampler_play(int k, int part);
+void  sampler_stop(void);
+int   sampler_playing(void);
+int   sampler_deck(void);
+float sampler_vu(void);
+int   sampler_parts(int k, int *by_cues);
+const char *sampler_part_name(int k, int i, char *b, int n);
+float sampler_macro_get(int i);
+void  sampler_macro_set(int i, float v);
+void  sampler_toggle_rev(void);
+void  sampler_cycle_type(void);
+void  sampler_values(float *v);
+void    groove_audition(int g, int t, int r);
+/* tracks A-D of decks 3 / 4 (g 0 / 1): SYNTH_V1 / RACK_V1 sounds. Their values are "L.C.cutoff" ... in groove_param_* */
+int     groove_snd_presets(void);
+const char *groove_snd_name(int t, int i);
+void    groove_snd_load(int g, int t, int i);
+int     groove_snd_preset(int g, int t, int *edited);
+float   groove_osc_draw(int kind, float ph);
+float   groove_lfo_draw(int shape, float turn);
+double  groove_lfo_turn(int g, int t);
+/* SCALE_V1: notes by scale degree, 0 = the lowest; key 0..11 = C..B, one key and scale per deck */
+int     groove_melodic(int g, int t);
+int     groove_key(int g);
+void    groove_key_set(int g, int key);
+int     groove_scale(int g);
+void    groove_scale_set(int g, int s);
+int     groove_scales(void);
+const char *groove_scale_name(int s);
+const char *groove_key_name(int k);
+int     groove_octave_degrees(int g);
+int     groove_degrees(int g);
+int     groove_degree_semi(int g, int d);
+const char *groove_degree_name(int g, int t, int d, char *b, int n);
+int     groove_note(int g, int t, int c, int d, int step);
+void    groove_note_toggle(int g, int t, int c, int d, int step);
+void    groove_note_range(int g, int t, int c, int *lo, int *hi);
+/* LONGCLIP_V1 */
+int     groove_bars(int g, int t, int c);
+void    groove_bars_set(int g, int t, int c, int bars);
+int     groove_clip_pos(int g, int t);              /* the step the playing clip is on, 0 .. 16 * bars - 1; -1 stopped */
+int     groove_mini(int g, int t, int c, int lane, int col);
+void    groove_inst_init(const char *data);
+const char *groove_row_name(int g, int t, int r, char *b, int n);
+void    groove_remix_g(int g);                      /* REMIX_V1 */
+int     mono_load_path(int k, const char *path);   /* TABS_V1 (main.c): load a file on deck k, toast on refusal */
+void    mono_browse(const char *dir);
+void    mono_set_add(const char *path, const char *title);
+int     mono_search_press(int b);                   /* TABS_V1 (ui.c): gamepad on the SEARCH tab, 1 = used */
+int     mono_search_typing(void);
+void    mono_search_text(const char *t);
+void    mono_search_key(int sym);                           /* control thread, every frame */
 int     automix_multiplayer(void);                  /* AUTOMIX is off here */
 const char *automix_state(void);
 /* ---- SETS (sets.c) ------------------------------------------------------ */
@@ -668,6 +801,9 @@ enum {
     ACT_A_JOG, ACT_B_JOG, ACT_A_JOG64, ACT_B_JOG64,
     ACT_AUTOMIX,                                          /* automix.c: AUTOMIX on / off */
     ACT_SETS,                                             /* SETS_V1: open the SETS screen */
+    /* MONOPAD_V1: hold = the edit keeps running, release = the song goes on clean */
+    ACT_A_HJUMP, ACT_A_HROLL, ACT_A_HHOOK, ACT_A_HFAST, ACT_B_HJUMP, ACT_B_HROLL, ACT_B_HHOOK, ACT_B_HFAST,
+    ACT_IMG_PREV, ACT_IMG_NEXT, ACT_IMG_AUTO, ACT_LAYER_PREV, ACT_LAYER_NEXT, ACT_LAYER_EYE, ACT_LAYER_WET_UP, ACT_LAYER_WET_DOWN,
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -679,6 +815,27 @@ int         mapping_layer_used(int layer);                /* any button on that 
 extern MidiBind g_midi_map[NACT];
 extern float    g_midi_fx[2];                             /* MIDI FX knobs, -1..1 */
 const char *action_name(int act);
+const char *action_key(int act);
+/* MONOPAD_V1: per-tab button maps (6 tabs x 3 layers) + 4 SELECT macro pages, data/monolith_pad.conf */
+#define MP_TABS 6
+#define MP_PAGES 4
+int   monopad_action(int tab, int layer, int btn);
+int   monopad_macro_action(int page, int btn);
+void  monopad_set(int tab, int layer, int btn, int act);   /* tab -1 = macro page 'layer' */
+int   monopad_default(int tab, int layer, int btn);
+int   monopad_differs(int tab, int layer, int btn);        /* not the same as DJ */
+void  monopad_tab_defaults(int tab);
+void  monopad_copy_to_all(int tab);
+void  monopad_load(const char *data_dir);
+void  monopad_save(void);
+void  monopad_press(int btn, int act);                     /* run act for this button (held until release) */
+void  monopad_tick(float lx, float ly);                    /* every frame: held edits + left stick */
+int   monopad_hyper_held(int k);                           /* the edit held on deck k (ACT_A_H*), 0 none */
+/* MONOPAD_V1 screens (monolith_macros.inc / monolith_controls.inc) */
+int   mono_macros_open(void); void mono_macros_toggle(void); int mono_macros_page(void);
+int   mono_controls_open(void); void mono_controls_button(int b); void mono_quit(void);
+void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); void mono_gamepad_release(int b); int mono_gamepad_editing(void); int mono_gamepad_stick(const float *st);
+void  monopad_hyper_info(int k, char *size, int sn, char *to, int tn, float *s01, float *t01);
 int         action_deck(int act);                         /* 0 A, 1 B, -1 neither */
 int         action_continuous(int act);
 void        mapping_defaults(void);
@@ -709,6 +866,7 @@ typedef struct {
     int   scroll;
     int   select_held;
     int   start_held;             /* the START layer is in use (START down and another button pressed) */
+    float touch_filter[2];        /* DJTAB_V1: FILTER on the touch console, -1..1 */
     int   kb_hints;               /* hint bar shows keyboard keys (last input was the keyboard) */
     int   reanalyse;              /* the BPM range changed: re-analyse when Settings closes */
     int   fx_lock[2][2];          /* [deck][0 up, 1 down] stick FX locked (stick + SELECT) */
@@ -1050,6 +1208,16 @@ typedef struct {
     double rel_at[MO_N];          /* when the finger let go (0: not overriding) */
     int    drag;                  /* fader being dragged, -1 none */
 } MonoState;
+float mono_luma(void);                    /* DJTAB_V1 */
+int   mono_dj_touch(int x, int y, int what);
+void  mono_transport_cancel(void);   /* TRANSPORT_V1 */
+void  mono_hold_release(void);       /* FXSTUCK_V1 */
+int   mono_dj_dragging(void);
+void  mono_tab_set(int t);
+void  mono_open_soulseek(void);
+void  mono_open_settings(void);
+void  mono_tab_step(int d);
+int   mono_tab(void);
 int  mono_overridden(int i);
 int  mono_touch(int x, int y, int what);   /* what: 0 down, 1 move, 2 up; returns 1 if MONOLITH used it */
 extern MonoState g_mono;
@@ -1076,6 +1244,21 @@ float mono_layer_wet(int i);
 int   mono_layer_sel(void);
 void  mono_layer_tap(int i);
 void  mono_layer_set_wet(float v);
+/* STACK_V1: the FX layer stack (monolith_stack.inc). Index -1 = DJ FX */
+int   mono_st_count(void); const char *mono_st_name(int i); const char *mono_st_engine(int i); int mono_st_eng(int i);
+int   mono_st_on(int i); float mono_st_wet(int i); void mono_st_set_on(int i, int on); void mono_st_set_wet(int i, float v);
+int   mono_st_sel(void); void mono_st_select(int i); int mono_st_npar(int i); const char *mono_st_parname(int i, int k);
+float mono_st_par01(int i, int k); void mono_st_parset01(int i, int k, float v); void mono_st_partext(int i, int k, char *b, int n);
+int   mono_st_nmodes(int i); const char *mono_st_mode(int i); void mono_st_mode_step(int i, int d); void mono_st_trigger(int i);
+void  mono_st_capture(int i); int mono_st_freeze(int i); void mono_st_toggle_freeze(int i); void mono_st_move(int from, int to);
+int   mono_st_duplicate(int i); void mono_st_remove(int i); int mono_st_add_engine(int eng); int mono_st_npresets(int eng);
+const char *mono_st_preset(int eng, int k); int mono_st_preset_in_stack(int eng, int k); int mono_st_add_preset(int eng, int k);
+void  mono_search_sets(void); void mono_stack_bench(int n); int mono_dj_wheel(int x, int y, int dy); int mono_nano_cc(int cc, int val); void mono_nano_reset(void); void mono_nano_learn(void); const char *od2_data_dir(void);   /* NANO_V1 */
+int   mono_image_remove(int i); int mono_image_undo(void);   /* IMGDEL_V1 */
+int   mono_undo(void); void mono_undo_push_image(void);   /* UNDO_V1 */
+int   mono_midimap_cc(int cc, int val, const char *dev); void mono_midimap_toggle(void); int mono_midimap_on(void);   /* MIDIMAP_V1 */   /* NOFINDER_V1 */
+void  mono_st_defaults(int i); void mono_st_save(void); const char *mono_st_engname(int e);
+enum { EN_ORGANIC, EN_DATAMOSH, EN_TIME, EN_KALEIDO, EN_MIRROR, EN_THERMAL, EN_FEEDBACK, EN_INVERT, EN_HUE, EN_N };
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
 const char *mono_image_dir(void);
 int  mono_image_count(void);

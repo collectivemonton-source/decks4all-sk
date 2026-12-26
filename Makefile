@@ -19,10 +19,10 @@
 #   make clean
 
 VERSION = 1.34
-SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
+SRC = src/main.c src/engine.c src/groove.c src/kits.c src/sampler.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/automix.c src/sets.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c src/fxhost.c src/monolith.c
-HDR = src/link_cache.inc src/monolith_ui.inc third_party/stb_image.h src/od2.h src/plat.h src/fxhost.h third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
+HDR = src/groove_snd.inc src/groove_inst.inc src/monolith_rack.inc src/monolith_kits.inc src/monolith_gamepad.inc src/monolith_macros.inc src/monolith_controls.inc src/monolith_stack.inc src/monolith_visual.inc src/link_cache.inc src/monolith_ui.inc src/monolith_dj.inc src/monolith_tabs.inc third_party/stb_image.h src/od2.h src/plat.h src/fxhost.h third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
 
 CFLAGS  ?= -O3
 CFLAGS  += -Ithird_party/clap/include -fno-math-errno -std=gnu11 -Wall -Wno-misleading-indentation -Wno-unused-function
@@ -152,7 +152,7 @@ linux: build/linux/decks4all.x86_64
 fetch-sdl-windows:
 	mkdir -p cross/windows && cd cross/windows && curl -fsSLo sdl2-mingw.tar.gz $(WIN_SDL_URL) && tar xzf sdl2-mingw.tar.gz && rm sdl2-mingw.tar.gz
 
-build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest
+build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest platform/icons/monolith.ico
 	@[ -d "$(WIN_SDL)" ] || { echo "SDL2 for Windows missing: run 'make fetch-sdl-windows'"; exit 1; }
 	mkdir -p build/win
 	$(WINDRES) platform/windows/decks4all.rc -O coff -o build/win/decks4all-res.o

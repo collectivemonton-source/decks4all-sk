@@ -73,6 +73,7 @@ static float envf(const char *k, float d) { const char *v = getenv(k); return v 
 static const char *envs(const char *k, const char *d) { const char *v = getenv(k); return v && *v ? v : d; }
 
 static char g_music[1024], g_data[1024], g_cache[1024];
+const char *od2_data_dir(void) { return g_data; }   /* NANO_V1 */
 static Uint32 g_quit_hold;   /* MONOLITH: when SELECT+START went down, 0 none */
 static int  g_pending_cue[2];
 static int  g_quit;                 /* SK_ESC_FIX_V3 */
@@ -209,6 +210,7 @@ static void remote_load_one(int k) {
 }
 /* SK_REMOTE_SEARCH_V5: $DATA/remote_search.txt = a search text from the MCP */
 static void sk_send_query(void);
+static int g_br_allow;                                /* PADMAP_V1: the old finder was opened on purpose */
 static void remote_search(void) {
     char f[1100]; snprintf(f, sizeof f, "%s/remote_search.txt", g_data);
     FILE *fp = fopen(f, "r");
@@ -218,7 +220,7 @@ static void remote_search(void) {
     size_t n = strlen(q); while (n && (q[n-1] == '\n' || q[n-1] == '\r')) q[--n] = 0;
     for (char *c = q; *c; c++) if (*c == '\t') *c = ' ';
     snprintf(g_sk.q, sizeof g_sk.q, "%s", q);
-    g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1;
+    g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1; g_br_allow = 1;
     sk_send_query();
     ui_toast("Claude: %s", q[0] ? q : "your music");
     od2_log("sk: remote search seq %d: %s", g_sk.sent_seq, q);
@@ -296,6 +298,27 @@ static void remote_set(void) {
             Deck *dk = &g_eng.deck[b[0] - 'A'];
             if (dk->track && !dk->playing) deck_play(dk);
         }
+        else if (!strcmp(a, "formula")) {                     /* GROOVE_V1: formula<TAB>A1+B3 [<TAB>L|R|808] */
+            int g = !c ? 2 : !strcmp(c, "L") ? 0 : !strcmp(c, "R") ? 1 : 2;
+            if (groove_formula_g(g, b)) ui_toast("MONOLITH // %s", b);
+        }
+        else if (!strcmp(a, "groove")) {
+            if (!strcmp(b, "off")) { groove_stop(); groove_auto(0, 0); }
+            else if (!strcmp(b, "auto")) groove_auto(1, 0);
+            else if (!strcmp(b, "hold")) groove_auto(0, 0);
+        }
+        else if (!strcmp(a, "nanolearn")) mono_nano_learn();   /* NANO_V1 */
+        else if (!strcmp(a, "fxsave")) { mono_st_save(); ui_toast("FX STACK SAVED"); }   /* REMOTE_FX_V1: VISUAL stack from outside */
+        else if (!strcmp(a, "fxeye") || !strcmp(a, "fxwet")) {   /* fxeye<TAB>layer<TAB>on|off   fxwet<TAB>layer<TAB>0..100 */
+            int li = -2; for (int k = 0; k < mono_st_count(); k++) if (!strcasecmp(mono_st_name(k), b)) { li = k; break; }
+            if (!strcasecmp(b, "DJ FX")) li = -1;
+            if (li > -2 && c) {
+                if (a[2] == 'e') mono_st_set_on(li, !strcmp(c, "on") || !strcmp(c, "1"));
+                else mono_st_set_wet(li, (float)atof(c) / 100.f);
+                ui_toast("%s: %s %s", b, a[2] == 'e' ? "EYE" : "MIX", c);
+            }
+        }
+        else if (!strcmp(a, "hyper")) hyper_auto(!strcmp(b, "on") || !strcmp(b, "1"));   /* HYPER_V1 */
         else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
     }
     fclose(fp); remove(f);
@@ -1271,6 +1294,7 @@ static void select_gestures(void) {
  * when it is let go without another button. In the mapping menu, START let
  * go alone (while waiting for a button) assigns START itself. */
 static int g_start_armed, g_start_used, g_start_map;
+static Uint32 g_combo_at; static int g_combo_done, g_combo_shown;   /* MONOPAD_V1: START + SELECT held */
 
 static void press(int b) {
     Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
@@ -1300,7 +1324,8 @@ static void press(int b) {
      * releasing START cannot accidentally dispatch its plain BROWSE action. */
     if (b != B_START && b != B_SELECT && g_held[B_START] && g_start_armed) g_start_used = 1;
     if (b == B_SELECT && g_held[B_START] && g_start_armed && !g_ui.settings && !g_ed.open && !g_ui.browser) {
-        g_start_used = 1; automix_toggle();   /* START + SELECT: AUTOMIX on / off */
+        /* MONOPAD_V1: START + SELECT. Let go before 1 s = AUTOMIX; 5 s = gamepad mode on / off */
+        g_start_used = 1; g_combo_at = SDL_GetTicks(); if (!g_combo_at) g_combo_at = 1; g_combo_done = 0;
         g_ui.sel_used = 1; g_ui.sel_down_at = SDL_GetTicks();   /* MONOLITH: this SELECT is not a tap / long hold */
         return;
     }
@@ -1314,7 +1339,11 @@ static void press(int b) {
         }
         return;
     }
-    if (g_held[B_SELECT] && b == B_START) {          /* QUITASK_V1 + MONOLITH: hold 2 s, then the card asks */
+    if (g_held[B_SELECT] && b == B_START) {          /* MONOPAD_V1: SELECT then START = the same combo (quit is in CONTROLS now) */
+        if (g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser) {
+            g_combo_at = SDL_GetTicks(); if (!g_combo_at) g_combo_at = 1; g_combo_done = 0;
+            g_ui.sel_used = 1; g_start_armed = 1; g_start_used = 1; return;
+        }
         g_quit_hold = SDL_GetTicks(); if (!g_quit_hold) g_quit_hold = 1;
         ui_toast("HOLD SELECT+START 2 s TO QUIT");
         return;
@@ -1331,6 +1360,9 @@ static void press(int b) {
     }
     if (g_ui.sets_open) { sets_press(b); return; }
     if (g_ui.browser) { browser_press(b); return; }
+    if (g_mono.on && mono_gamepad_press(b)) { g_swallow[b] = 1; return; }   /* MONOPAD_V1: gamepad mode moves the focus */
+    if (g_mono.on && mono_controls_open() == 1) { mono_controls_button(b); g_swallow[b] = 1; return; }   /* MONOPAD_V1: CONTROLS picks the button, nothing runs */
+    if (g_mono.on && !g_held[B_SELECT] && !g_held[B_START] && !mono_macros_open() && mono_search_press(b)) return;   /* TABS_V1 */
     if (g_ui.mixer_open && layout_single_deck() && !g_set.hide_mixer && b>=B_UP && !g_held[B_SELECT] && !g_held[B_START]) {
         int count=mixer_count();
         if (b==B_LEFT || b==B_RIGHT)
@@ -1344,6 +1376,12 @@ static void press(int b) {
     /* the deck screen: whatever the mapping says (the default is the original layout) */
     if (b == B_START && !g_held[B_SELECT]) { g_start_armed = 1; g_start_used = 0; return; }
     int layer = g_held[B_SELECT] ? LAYER_SELECT : g_held[B_START] && g_start_armed ? LAYER_START : LAYER_PLAIN;
+    if (g_mono.on) {                                   /* MONOPAD_V1: the open macro page, else this tab's own map */
+        int a = mono_macros_open() && layer == LAYER_PLAIN ? monopad_macro_action(mono_macros_page(), b) : 0;
+        if (!a) a = monopad_action(mono_tab(), layer, b);
+        monopad_press(b, a);
+        return;
+    }
     if (layer == LAYER_PLAIN && g_ui.sel_mode) mapping_mode_press(b, g_ui.sel_mode);   /* SELMODE_V1 */
     else mapping_pad_press(b, layer);
     (void)A; (void)B;
@@ -1352,6 +1390,7 @@ static void press(int b) {
 static void release(int b) {
     g_last_input = now_seconds();
     g_held[b] = 0; g_ui.pad_held[b] = 0;
+    mono_gamepad_release(b);                       /* GPAUTOMIX_V1: X loopjumps end on release */
     if (g_swallow[b]) { g_swallow[b] = 0; return; }   /* QUITASK_V1 */
     if (g_ed.open && b != B_START && g_editor_hot_pending[b]) {
         if (remote_library_client()) link_remote_command(
@@ -1379,6 +1418,7 @@ static void release(int b) {
                 if(remote_library_client()) link_remote_command(LINK_CMD_GRID_BUTTON,B_START);
                 else editor_toggle_play();
             }
+            else if (g_mono.on) mono_tab_step(1);       /* PADMAP_V1: in MONOLITH, START only changes tab (next) */
             else mapping_pad_press(B_START, LAYER_PLAIN), mapping_pad_release(B_START);
         }
         return;
@@ -1388,11 +1428,14 @@ static void release(int b) {
     if (b == B_SELECT && !g_ui.sel_used && !g_held[B_START] && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
         /* SELMODE_V1: SELECT alone, with no other button or stick: a tap steps the
          * mode, half a second or more goes back to NORMAL */
-        if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
+        if (g_mono.on) {                               /* MONOPAD_V1: a SELECT tap opens / closes the MACROS screen */
+            if (SDL_GetTicks() - g_ui.sel_down_at < 500) mono_macros_toggle();
+            g_ui.sel_mode = 0;
+        } else if (SDL_GetTicks() - g_ui.sel_down_at < 500) {
             g_ui.sel_mode = (g_ui.sel_mode + 1) % 4;
             ui_toast("MODE: %s%s", mapping_mode_name(g_ui.sel_mode), g_ui.sel_mode ? "   (hold SELECT: back to NORMAL)" : "");
-        } else {   /* MONOLITH_V1: a long SELECT always switches the view (and goes back to NORMAL) */
-            g_ui.sel_mode = 0; g_mono.on = !g_mono.on;
+        } else {   /* classic view: a long SELECT goes back to MONOLITH (never away from it) */
+            g_ui.sel_mode = 0; g_mono.on = 1;
             ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW   (hold SELECT: back to MONOLITH)");
         }
     }
@@ -1413,6 +1456,29 @@ static float reach_scale(int a, float v) {
 /* continuous controls, every frame */
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
+    /* PADMAP_V1: in MONOLITH every way into the old finder lands on SEARCH, except
+     * the explicit SOULSEEK button (and Claude's remote search), which keep the launcher */
+    /* NOFINDER_V1: in MONOLITH the old track finder never shows. Only its Soulseek panel and SETTINGS
+     * are still allowed; closing them goes back to SEARCH, not to the old list. */
+    if (g_mono.on && g_ui.browser && !g_ui.settings && !(g_sk.open && g_br_allow)) { g_ui.browser = 0; g_sk.open = 0; g_br_allow = 0; mono_tab_set(5); }
+    if (!g_ui.browser) g_br_allow = 0;
+    if (g_mono.on && g_ui.sets_open && !g_ui.sets_ren) { g_ui.sets_open = 0; mono_search_sets(); }   /* the old SETS screen -> SEARCH > SETS */
+    if (!g_mono.on && !getenv("OD2_MONO")) g_mono.on = 1;   /* NOFINDER_V1: no way back to the classic decks view */
+    if (g_combo_at) {                                  /* MONOPAD_V1: START + SELECT */
+        Uint32 el = now - g_combo_at;
+        if (!g_held[B_SELECT] || !g_held[B_START]) {
+            if (!g_combo_done) { if (el < 1000) automix_toggle(); else ui_toast("CANCELLED"); }
+            g_combo_at = 0; g_combo_shown = 0;
+        } else if (!g_combo_done && el >= 3000) {   /* SELMODE_V1: was 5 s */
+            g_combo_done = 1; mono_gamepad_toggle();
+        } else if (!g_combo_done && el >= 1000 && (int)(el / 1000) != g_combo_shown) {
+            g_combo_shown = el / 1000; ui_toast("KEEP HOLDING: %s MODE IN %d", mono_gamepad_on() ? "HOTKEYS" : "SELECTION", 3 - g_combo_shown);
+        }
+    }
+    monopad_tick(axis(0), axis(1));
+    if (g_mono.on && mono_gamepad_on() && !g_ui.settings && !g_ui.browser)   /* MONOPAD_V1: the d-pad repeats while held */
+        for (int b = B_UP; b <= B_RIGHT; b++)
+            if (g_held[b] && now - g_down_at[b] > 350 && now - g_repeat_at[b] > (mono_gamepad_editing() ? 50 : 140)) { g_repeat_at[b] = now; mono_gamepad_press(b); }
     if (g_quit_hold) {                                 /* MONOLITH: quitting needs SELECT+START held 2 s */
         if (!g_held[B_SELECT] || !g_held[B_START]) g_quit_hold = 0;
         else if (now - g_quit_hold >= 2000) {
@@ -1422,6 +1488,7 @@ static void continuous(float dt) {
         }
     }
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
+    if (g_mono.on && mono_gamepad_stick(st)) st[0] = st[1] = st[2] = st[3] = 0;   /* GPSTICK_V1 */
     if (g_held[B_SELECT]) {                            /* SELMODE_V1 */
         for (int a = 0; a < 4; a++) if (fabsf(st[a]) > 0.3f) g_ui.sel_used = 1;   /* SELECT + stick: tempo / volume */
     }
@@ -1435,6 +1502,7 @@ static void continuous(float dt) {
             if (fabsf(x) < 0.15f && fabsf(y) < 0.15f) g_stick_used[k] = 0;
             else x = y = 0;
         }
+        if (k == 0 && (monopad_hyper_held(0) || monopad_hyper_held(1))) x = y = 0;   /* MONOPAD_V1: the stick sets the held edit */
         if (g_ui.settings || g_ed.open) { d->jog = 0; }
         else if (g_ui.browser) {
             d->jog = 0;
@@ -1471,6 +1539,9 @@ static void continuous(float dt) {
         float jog=d->jog;
         link_sticks(k,&jog,tg);
         d->jog=jog;
+        { float tf = g_ui.touch_filter[k];               /* DJTAB_V1: FILTER on the touch console */
+          if (tf > 0.02f && tg[0] < tf) tg[0] = tf;
+          if (tf < -0.02f && tg[1] < -tf) tg[1] = -tf; }
         float a = dt * 18; if (a > 1) a = 1;
         for (int i = 0; i < 2; i++) {
             d->fx_amt[i] += (tg[i] - d->fx_amt[i]) * a;
@@ -1651,6 +1722,23 @@ static void browse_to(const char *dir, const char *select_path) {
     } else if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;  /* the first thing inside */
 }
 
+/* TABS_V1: the SEARCH tab loads and browses through these */
+void mono_open_soulseek(void) { g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1; g_br_allow = 1; }   /* PADMAP_V1 */
+void mono_open_settings(void) { g_ui.settings = 1; }
+void mono_quit(void) { if (g_ui.settings) settings_save(); QUIT("CONTROLS > QUIT, confirmed"); }   /* MONOPAD_V1 */
+int mono_load_path(int k, const char *path) {
+    if (layout_single_deck()) k = 0;
+    if (k < 0 || k > 1 || !path || !path[0]) return 0;
+    Deck *d = &g_eng.deck[k];
+    if (d->playing) { ui_toast("DECK %c IS PLAYING -- PAUSE IT TO LOAD", k ? 'R' : 'L'); return 0; }
+    FILE *chk = fopen(path, "rb"); if (!chk) { ui_toast("FILE NOT FOUND -- MOVED OR DELETED?"); return 0; } fclose(chk);
+    deck_load(d, track_load(path, g_eng.rate, g_cache, 1));
+    g_pending_cue[k] = 1;
+    return 1;
+}
+void mono_browse(const char *dir) { char p[1024]; snprintf(p, sizeof p, "%s", dir); browse_to(p, NULL); }
+void mono_set_add(const char *path, const char *title) { sets_add_path(path, title); }
+
 /* desktop: a folder (or a track in it) dropped on the window becomes the music folder */
 static void drop_path(const char *p) {
     char dir[1024]; snprintf(dir, sizeof dir, "%s", p);
@@ -1745,6 +1833,10 @@ static void run_cmd(const char *c) {
         else if (IS("in")) deck_perform(d,ACT_LOOP_IN,1);
         else if (IS("out")) deck_perform(d,ACT_LOOP_OUT,1);
         else if (IS("keylock")) deck_keylock_toggle(d);
+        else if (IS("hroll")) od2_log("hyper: roll 1/%d %s", (int)v, hyper_roll(d->id, (int)v, 2) ? "queued" : "refused");   /* HYPER_V1 */
+        else if (IS("hjump")) od2_log("hyper: loopjump %+g %s", v, hyper_loopjump(d->id, v, 2) ? "queued" : "refused");
+        else if (IS("hhook")) od2_log("hyper: hook %gs %s", v, hyper_hook(d->id, v, 2, 2) ? "queued" : "refused");
+        else if (IS("hfast")) od2_log("hyper: fastjump %s", hyper_fastjump(d->id, (int)(v ? v : 2), 7) ? "queued" : "refused");
         else if (IS("tempo")) deck_tempo_nudge(d, v - d->tempo);
         else if (IS("jog")) d->jog = (float)v;
         else if (IS("filter")) { d->filter = (float)v; d->fx_amt[0] = v > 0 ? (float)v : 0; d->fx_amt[1] = v < 0 ? (float)-v : 0; }
@@ -1782,7 +1874,7 @@ static void run_cmd(const char *c) {
             deck_bpm(a),a->track?a->track->first_beat:0,a->loop_on,!!a->slipping,deck_seconds(a));
     }
     else if (IS("browser")) g_ui.browser = (int)v;
-    else if (IS("skq")) { snprintf(g_sk.q, sizeof g_sk.q, "%s", eq ? eq + 1 : ""); g_sk.open = 1; sk_send_query(); }
+    else if (IS("skq")) { snprintf(g_sk.q, sizeof g_sk.q, "%s", eq ? eq + 1 : ""); g_sk.open = 1; g_ui.browser = 1; g_br_allow = 1; sk_send_query(); }
     else if (IS("skwait")) {                       /* wait up to v s for the bridge */
         for (int i = 0; i < (int)(v * 4); i++) { SDL_Delay(250); g_sk.force = 1; sk_read(); if (g_sk.got && strncmp(g_sk.status, "Search", 6)) break; }
         od2_log("sk: %d shown, %d here, %d on soulseek | %s", g_sk.n, g_sk.nl, g_sk.nc, g_sk.status);
@@ -1837,6 +1929,31 @@ static void run_cmd(const char *c) {
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
     else if (IS("pq")) { g_set.play_quant = (int)v; g_eng.play_quant = (int)v; }
     else if (IS("automix")) g_set.automix = (int)v & 3;
+    else if (IS("formula") && eq) od2_log("groove: formula %s -> %d tracks", eq + 1, groove_formula(eq + 1));   /* GROOVE_V1 */
+    else if (IS("fl") && eq) od2_log("groove: L formula %s -> %d", eq + 1, groove_formula_g(0, eq + 1));   /* GROOVE_V2 */
+    else if (IS("fr") && eq) od2_log("groove: R formula %s -> %d", eq + 1, groove_formula_g(1, eq + 1));
+    else if (IS("gautol")) groove_auto_g(0, (int)v);
+    else if (IS("gautor")) groove_auto_g(1, (int)v);
+    else if (IS("gauto")) groove_auto((int)v, 0);
+    else if (IS("hauto")) hyper_auto((int)v);
+    else if (IS("gstop")) groove_stop();
+    else if (IS("kit") && eq) od2_log("kits: load %s -> %d", eq + 1, *(eq + 1) == '-' ? kits_load(-1) : kits_load_name(eq + 1));   /* BEATKITS_V1 test */
+    else if (IS("gpat") && eq) { int pt = 0, pc = 0; char ps[32] = ""; if (sscanf(eq + 1, "%d/%d/%31s", &pt, &pc, ps) == 3) for (int i = 0; ps[i] && i < 16; i++) groove_step_set(2, pt, pc, 0, i, ps[i] == 'X' ? 127 : ps[i] == 'x' ? 80 : 0); }
+    else if (IS("gp") && eq) { char id[24]; float gv = 0; if (sscanf(eq + 1, "%23[^:]:%f", id, &gv) == 2) groove_param_set(id, gv); }   /* DECK34_V1 test */
+    else if (IS("synth") && eq) { int sg = 0, st = 0, si = 0; sscanf(eq + 1, "%d/%d/%d", &sg, &st, &si); groove_snd_load(sg, st, si); }   /* SYNTH_V1 tests: deck/track/preset */
+    else if (IS("bars") && eq) { int sg = 0, st = 0, sc = 0, sb = 1; sscanf(eq + 1, "%d/%d/%d/%d", &sg, &st, &sc, &sb); groove_bars_set(sg, st, sc, sb); }
+    else if (IS("scale") && eq) { int sg = 0, sk = 0, ss = 0; sscanf(eq + 1, "%d/%d/%d", &sg, &sk, &ss); groove_key_set(sg, sk); groove_scale_set(sg, ss); }
+    else if (IS("note") && eq) { int sg = 0, st = 0, sc = 0, sd = 0, sp = 0; sscanf(eq + 1, "%d/%d/%d/%d/%d", &sg, &st, &sc, &sd, &sp); groove_note_toggle(sg, st, sc, sd, sp); }
+    else if (IS("pdown")) press((int)v);              /* PADMAP_V1 test: button down / up by index */
+    else if (IS("pup")) release((int)v);
+    else if (IS("mtab")) { g_mono.on = 1; mono_tab_set((int)v); }   /* DJTAB_V1 */
+    else if (IS("nanocc") && eq) { int c = 0, v = 0; sscanf(eq + 1, "%d/%d", &c, &v); mono_nano_cc(c, v);   /* NANO_V1 test */
+        od2_log("nano test cc %d val %d -> volL %.3f volR %.3f xf %.3f mac0 %.3f", c, v, g_eng.deck[0].volume, g_eng.deck[1].volume, g_eng.xfade, sampler_macro_get(0)); }
+    else if (IS("mmap")) mono_midimap_toggle();   /* MIDIMAP_V1 tests */
+    else if (IS("mmcc") && eq) { int c = 0, v = 0; sscanf(eq + 1, "%d/%d", &c, &v); mono_midimap_cc(c, v, "Test Controller"); od2_log("mmcc %d %d -> wet1 %.3f", c, v, mono_st_wet(1)); }
+    else if (IS("undo")) { mono_undo(); od2_log("undo -> wet1 %.3f", mono_st_wet(1)); }
+    else if (IS("wheel") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_dj_wheel(tx, ty, w); }   /* WHEEL_V1 test */
+    else if (IS("mtouch") && eq) { int tx = 0, ty = 0, w = 0; sscanf(eq + 1, "%d/%d/%d", &tx, &ty, &w); mono_touch(tx, ty, w); }
     else if (IS("amtoggle")) automix_toggle();                             /* the AUTOMIX button */                    /* automix.c test */
     else if (IS("amlog")) od2_log("automix: %s | A %s %.2fs vol %.2f low %.2f sync %d | B %s %.2fs vol %.2f low %.2f sync %d | xfade %.2f",
         automix_state(), g_eng.deck[0].playing ? "PLAY" : "    ", deck_seconds(&g_eng.deck[0]), g_eng.deck[0].volume, g_eng.deck[0].eq[2], g_eng.deck[0].sync,
@@ -1884,6 +2001,8 @@ static void run_cmd(const char *c) {
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
     else if (IS("mpick")) mono_pick((int)v);
     else if (IS("mhelp")) mono_help_toggle();
+    else if (IS("stackbench")) mono_stack_bench((int)v);
+    else if (IS("gpmode")) mono_gamepad_toggle();
     else if (IS("mpaste")) { char pm[160]; mono_paste(pm, sizeof pm); od2_log("mpaste: %s", pm); fprintf(stderr, "mpaste: %s\n", pm); fflush(stderr); }
     else if (IS("mlayer")) mono_layer_tap((int)v);                        /* LAYERS_V1 test */
     else if (IS("mwet")) mono_layer_set_wet((float)v);                              /* PICK_V1 test */
@@ -1993,6 +2112,8 @@ static int run_test(void) {
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), 512, 1);
     load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
+    { char *kb = SDL_GetBasePath(); const char *ke = getenv("OD2_KITS"); kits_init(ke && *ke ? ke : kb, g_data); if (kb) SDL_free(kb); }   /* BEATKITS_V1 */
+    groove_inst_init(g_data);                       /* INSTSAVE_V1 */
     if (envi("OD2_TEST_DESKTOP", 0)) {
         int w = 1280, h = 800;
         env_res(&w, &h);
@@ -2005,7 +2126,7 @@ static int run_test(void) {
     if (getenv("OD2_WAVE")) g_set.wave = envi("OD2_WAVE", 0);
     if (getenv("OD2_BACKDROP")) g_set.backdrop = envi("OD2_BACKDROP", 0);
     ui_apply_look();
-    mapping_load(g_data);
+    mapping_load(g_data); monopad_load(g_data);   /* MONOPAD_V1 */
     sets_init(g_data);                              /* SETS_V1 */
     library_setup();
     library_open(g_music, g_cache, g_eng.rate);
@@ -2061,6 +2182,7 @@ static int run_test(void) {
         while (ci < nc && cmds[ci].t <= t) run_cmd(cmds[ci++].c);
         if (!remote_library_client()) editor_poll();
         automix_tick(g_cache);
+        groove_tick();                                  /* GROOVE_V1 */
         mapping_midi_poll();
         static int was_playing[2];
         engine_render(buf, 512);
@@ -2278,7 +2400,9 @@ int main(int argc, char **argv) {
     g_set.single=1;
 #endif
     load_settings(); mono_init(g_data);   /* MONOLITH_V1 */
-    mapping_load(g_data);
+    { char *kb = SDL_GetBasePath(); const char *ke = getenv("OD2_KITS"); kits_init(ke && *ke ? ke : kb, g_data); if (kb) SDL_free(kb); }   /* BEATKITS_V1 */
+    groove_inst_init(g_data);                       /* INSTSAVE_V1 */
+    mapping_load(g_data); monopad_load(g_data);   /* MONOPAD_V1 */
     sets_init(g_data);                              /* SETS_V1 */
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
     library_setup();
@@ -2301,7 +2425,7 @@ int main(int argc, char **argv) {
     if (SCREEN_W != pw || SCREEN_H != ph || g_desktop) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     Uint32 wf = SDL_WINDOW_SHOWN | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
               | (g_desktop ? SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI : 0);
-    SDL_Window *win = SDL_CreateWindow("decks4all versi\xC3\xB3n MONTON", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
+    SDL_Window *win = SDL_CreateWindow("MONOLITH",   /* TITLE_V1: Monton 12-26 "también el nombre"; Ally scripts match it exactly */ SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -2337,7 +2461,7 @@ int main(int argc, char **argv) {
         const char *c = getenv("OD2_MONO_CLEAN");
         if (c && (!strcmp(c, "1") || (!strcmp(c, "auto") && SDL_GetNumVideoDisplays() > 1))) mono_clean_toggle();
     }
-    g_ui.browser = 1;
+    g_ui.browser = !g_mono.on;                         /* PADMAP_V1: MONOLITH starts on its tabs, not the old finder */
     if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;   /* start on the first thing in the folder */
 
     int vsync = (ri.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
@@ -2353,6 +2477,7 @@ int main(int argc, char **argv) {
             switch (e.type) {
             case SDL_QUIT: QUIT("window closed"); break;
             case SDL_WINDOWEVENT:
+                if (e.window.event==SDL_WINDOWEVENT_FOCUS_LOST || e.window.event==SDL_WINDOWEVENT_LEAVE) { mono_transport_cancel(); mono_hold_release(); }   /* TRANSPORT_V1: never leave CUE held */
                 if (e.window.event==SDL_WINDOWEVENT_SIZE_CHANGED && g_desktop && e.window.windowID==SDL_GetWindowID(win)) {
                     desktop_resize(win, r, e.window.data1, e.window.data2);
                 } else if (e.window.event==SDL_WINDOWEVENT_CLOSE) {
@@ -2448,6 +2573,7 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_TEXTINPUT:
+                if (mono_search_typing() && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) { mono_search_text(e.text.text); break; }   /* TABS_V1 */
                 if (g_ui.sets_open && g_ui.sets_ren && !g_ui.settings && !g_ed.open) { sets_ren_add(e.text.text); break; }   /* SETS_V2 */
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open) {
                     if (g_sk.login) sk_kb_add(e.text.text);          /* SK_LOGIN_V1 into the focused field */
@@ -2520,11 +2646,15 @@ int main(int argc, char **argv) {
                 }
                 break;
             case SDL_MOUSEMOTION:
-                if (g_mono.drag >= 0) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 */
+                if (g_mono.drag >= 0 || mono_dj_dragging()) { mono_touch(e.motion.x, e.motion.y, 1); g_last_input = now_seconds(); }   /* TOUCH_V1 + DJTAB_V1 */
                 if (e.motion.windowID == SDL_GetWindowID(win) && g_ui.settings && !g_ui.sub)
                     ui_settings_hover(e.motion.y);
                 break;
             case SDL_MOUSEWHEEL:
+                if (g_mono.on && !g_ui.settings && e.wheel.y) {   /* WHEEL_V1 */
+                    int mx, my; SDL_GetMouseState(&mx, &my);
+                    if (mono_dj_wheel(mx, my, e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y)) { g_last_input = now_seconds(); break; }
+                }
                 if (g_ui.settings && !g_ui.sub && e.wheel.y) {
                     int n = settings_visible_count();
                     g_ui.set_sel = (g_ui.set_sel - (e.wheel.y > 0 ? 1 : -1) + n) % n;
@@ -2533,6 +2663,10 @@ int main(int argc, char **argv) {
                 break;
             case SDL_KEYDOWN:
             case SDL_KEYUP: {
+                if (mono_search_typing() && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {   /* TABS_V1: typing in SEARCH */
+                    if (e.type == SDL_KEYDOWN) mono_search_key(e.key.keysym.sym);
+                    break;
+                }
                 if (g_ui.sets_open && g_ui.sets_ren && !g_ui.settings && !g_ed.open) {   /* SETS_V2: typing a set name */
                     if (e.type != SDL_KEYDOWN) break;
                     SDL_Keycode k = e.key.keysym.sym;
@@ -2559,7 +2693,12 @@ int main(int argc, char **argv) {
                 case SDLK_UP: b = B_UP; break; case SDLK_DOWN: b = B_DOWN; break;
                 case SDLK_LEFT: b = B_LEFT; break; case SDLK_RIGHT: b = B_RIGHT; break;
                 case SDLK_RETURN: b = B_START; break; case SDLK_LSHIFT: b = B_SELECT; break;
-                case SDLK_z: b = B_L3; break; case SDLK_m: b = B_R3; break;
+                case SDLK_z: case SDLK_m:              /* UNDO_V1 Ctrl+Z, MIDIMAP_V1 Ctrl+M; alone they stay L3 / R3 */
+                    if ((e.key.keysym.mod & KMOD_CTRL) && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) {
+                        if (e.type == SDL_KEYDOWN && !e.key.repeat) { if (e.key.keysym.sym == SDLK_z) mono_undo(); else mono_midimap_toggle(); }
+                        break;
+                    }
+                    b = e.key.keysym.sym == SDLK_z ? B_L3 : B_R3; break;
                 case SDLK_ESCAPE:                      /* key-down only; twice within 2 s */
                     if (e.type != SDL_KEYDOWN) break;
                     if (now_seconds() - g_esc_t < 2.0) QUIT("ESC twice");
@@ -2576,8 +2715,11 @@ int main(int argc, char **argv) {
                 case SDLK_F1: case SDLK_SLASH:         /* HELP_V1: the controls screen ("?" = shift + /) */
                     if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_help_toggle();
                     break;
+                case SDLK_F2: case SDLK_F3:            /* DJTAB_V1: next / previous tab (START / SELECT come with the mapping) */
+                    if (e.type == SDL_KEYDOWN && g_mono.on && !g_ui.settings && !g_ed.open && !g_ui.browser && !g_ui.sets_open) mono_tab_step(e.key.keysym.sym == SDLK_F2 ? 1 : -1);
+                    break;
                 case SDLK_F8:                          /* MONOLITH_V1: MONOLITH / decks view */
-                    if (e.type == SDL_KEYDOWN) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }
+                    if (e.type == SDL_KEYDOWN && getenv("OD2_MONO")) { g_mono.on = !g_mono.on; ui_toast(g_mono.on ? "MONOLITH VIEW" : "DECKS VIEW"); }
                     break;
                 case SDLK_F10:                         /* SWAP_V1: swap the two monitors */
                     if (e.type == SDL_KEYDOWN) mono_screens_swap();
@@ -2613,6 +2755,7 @@ int main(int argc, char **argv) {
         apply_pending_cues();
         editor_poll();
         automix_tick(g_cache);
+        groove_tick();                                  /* GROOVE_V1 */
         const char *m = deck_message(); if (m) ui_toast("%s", m);
 
         update_second(pw,ph);
