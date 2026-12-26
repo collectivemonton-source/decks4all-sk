@@ -2440,7 +2440,7 @@ int main(int argc, char **argv) {
     if (SCREEN_W != pw || SCREEN_H != ph || g_desktop) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     Uint32 wf = SDL_WINDOW_SHOWN | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
               | (g_desktop ? SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI : 0);
-    SDL_Window *win = SDL_CreateWindow("decks4all versi\xC3\xB3n MONTON", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
+    SDL_Window *win = SDL_CreateWindow("MONOLITH",   /* TITLE_V1: Monton 12-26 "también el nombre"; Ally scripts match it exactly */ SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);

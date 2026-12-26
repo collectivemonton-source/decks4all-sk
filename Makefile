@@ -152,7 +152,7 @@ linux: build/linux/decks4all.x86_64
 fetch-sdl-windows:
 	mkdir -p cross/windows && cd cross/windows && curl -fsSLo sdl2-mingw.tar.gz $(WIN_SDL_URL) && tar xzf sdl2-mingw.tar.gz && rm sdl2-mingw.tar.gz
 
-build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest
+build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest platform/icons/monolith.ico
 	@[ -d "$(WIN_SDL)" ] || { echo "SDL2 for Windows missing: run 'make fetch-sdl-windows'"; exit 1; }
 	mkdir -p build/win
 	$(WINDRES) platform/windows/decks4all.rc -O coff -o build/win/decks4all-res.o
