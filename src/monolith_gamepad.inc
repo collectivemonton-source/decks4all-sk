@@ -1,13 +1,15 @@
 /* MONOPAD_V1: gamepad mode (START + SELECT 5 s): use everything with the pad alone.
+ * SELMODE_V1 (Monton 12-26, on a call): MONOLITH always starts in this mode ("modo seleccion");
+ * START + SELECT held 3 s switches to HOTKEYS (the button map fires directly) and back.
  * The focus moves over the touch targets of the screen: d-pad = nearest target that way,
  * A = choose (a fader: A enters, d-pad moves it, A leaves, B puts it back), B = up a level,
  * LB / RB = tabs. X, Y, LT, RT and the sticks keep their map. */
-static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp;
+static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp = { .on = 1 };   /* SELMODE_V1: selection mode from the start */
 int  mono_gamepad_on(void) { return g_gp.on; }
 void mono_gamepad_toggle(void) {
     g_gp.on = !g_gp.on; g_gp.edit = 0;
     if (g_gp.on) g_gp.card_ms = SDL_GetTicks(); else g_gp.card_ms = 0;
-    ui_toast(g_gp.on ? "GAMEPAD MODE ON  (START + SELECT 5 s: OFF)" : "GAMEPAD MODE OFF");
+    ui_toast(g_gp.on ? "SELECTION MODE: D-PAD MOVES, A CHOOSES  (START + SELECT 3 s: HOTKEYS)" : "HOTKEYS MODE: BUTTONS FIRE DIRECTLY  (START + SELECT 3 s: SELECTION)");
 }
 static int gp_drag_kind(int k) {
     return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_ISYN || k == HT_SMAC || k == HT_MMAC
@@ -200,13 +202,13 @@ static void draw_gamepad(void) {
     }
     /* a chip between the header and the tabs */
     col(BLACK_); fill(UX(480), UY(4), UX(82), UY(72)); gp_frame(UX(480), UY(4), UX(82), UY(72), UX(3), FOC);
-    text_c(F_BOLD, UF(15), UX(521), UY(18), FOC, "GAMEPAD"); text_c(F_BOLD, UF(15), UX(521), UY(42), FOC, "MODE");
+    text_c(F_BOLD, UF(15), UX(521), UY(18), FOC, "SELECT"); text_c(F_BOLD, UF(15), UX(521), UY(42), FOC, "MODE");
     if (g_gp.card_ms && SDL_GetTicks() - g_gp.card_ms < 4000) {
         cola(BLACK_, 184); fill(0, 0, SCREEN_W, SCREEN_H);
         int x = UX(380), y = UY(110), w = UX(520), h = UY(480);
         col(BLACK_); fill(x, y, w, h); gp_frame(x, y, w, h, UX(5), FOC);
-        text_c(F_BOLD, UF(34), x + w / 2.f, y + UY(30), FOC, "GAMEPAD MODE");
-        static const char *L[] = { "D-PAD  MOVES BETWEEN CONTROLS", "A  CHOOSES / CHANGES A VALUE", "B  GOES BACK", "LB / RB  CHANGE TAB", "Y  AUTOMIX ON / OFF", "X  SKIPS 4 BARS AHEAD, ON THE BEAT", "LT, RT, STICKS  AS ALWAYS", "START + SELECT 5 s  TO LEAVE" };
+        text_c(F_BOLD, UF(34), x + w / 2.f, y + UY(30), FOC, "SELECTION MODE");
+        static const char *L[] = { "D-PAD  MOVES BETWEEN CONTROLS", "A  CHOOSES / CHANGES A VALUE", "B  GOES BACK", "LB / RB  CHANGE TAB", "Y  AUTOMIX ON / OFF", "X  SKIPS 4 BARS AHEAD, ON THE BEAT", "LT, RT, STICKS  AS ALWAYS", "START + SELECT 3 s  HOTKEYS MODE" };
         for (int k = 0; k < 8; k++) text_c(F_SEMI, UF(19), x + w / 2.f, y + UY(100 + k * 44), WHITE_, L[k]);
     }
 }

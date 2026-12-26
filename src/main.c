@@ -1471,10 +1471,12 @@ static void continuous(float dt) {
                 else if (el >= 2000 && envi("OD2_CONSOLE", 0)) { g_ui.quit_ask = now ? now : 1; od2_log("quit: asked (START+SELECT let go after 2 s)"); }   /* CONSOLE_V1: no touch screen or keyboard: the way out */
                 else ui_toast("CANCELLED"); }
             g_combo_at = 0; g_combo_shown = 0;
-        } else if (!g_combo_done && el >= 5000) {
+        } else if (!g_combo_done && el >= 3000) {   /* SELMODE_V1: was 5 s */
             g_combo_done = 1; mono_gamepad_toggle();
         } else if (!g_combo_done && el >= 1000 && (int)(el / 1000) != g_combo_shown) {
-            g_combo_shown = el / 1000; ui_toast(envi("OD2_CONSOLE", 0) && el >= 2000 ? "LET GO: QUIT   KEEP HOLDING: GAMEPAD MODE IN %d" : "KEEP HOLDING: GAMEPAD MODE IN %d", 5 - g_combo_shown);
+            g_combo_shown = el / 1000;
+            if (envi("OD2_CONSOLE", 0) && el >= 2000) ui_toast("LET GO: QUIT   KEEP HOLDING: %s MODE", mono_gamepad_on() ? "HOTKEYS" : "SELECTION");
+            else ui_toast("KEEP HOLDING: %s MODE IN %d", mono_gamepad_on() ? "HOTKEYS" : "SELECTION", 3 - g_combo_shown);
         }
     }
     monopad_tick(axis(0), axis(1));
@@ -2429,7 +2431,7 @@ int main(int argc, char **argv) {
     if (SCREEN_W != pw || SCREEN_H != ph || g_desktop) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     Uint32 wf = SDL_WINDOW_SHOWN | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
               | (g_desktop ? SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI : 0);
-    SDL_Window *win = SDL_CreateWindow("decks4all versi\xC3\xB3n MONTON", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
+    SDL_Window *win = SDL_CreateWindow("MONOLITH",   /* TITLE_V1: Monton 12-26 "también el nombre"; Ally scripts match it exactly */ SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
