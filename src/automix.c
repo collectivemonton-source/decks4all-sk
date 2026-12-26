@@ -41,6 +41,7 @@
  *
  * Contributed by Monton (Monton Collective). GPL-3.0-or-later, like decks4all. */
 #include "od2.h"
+#include "room.h"
 #include "plat.h"
 #include <math.h>
 #include <stdio.h>
@@ -520,6 +521,7 @@ static void vs(int cpu, const char *cache) {
 int automix_multiplayer(void) { return layout_single_multiplayer() || g_set.sharing == 3; }
 
 void automix_tick(const char *cache_dir) {
+    if (room_guest()) return;                          /* ROOM_V1: it runs on the host */
     int mode = g_set.automix;
     if (mode != M.mode) {                              /* switching modes: give back any bass it pulled */
         if (mode != AM_OFF)                            /* switching off leaves the mix exactly as it is */
@@ -538,10 +540,11 @@ void automix_tick(const char *cache_dir) {
     }
 }
 
-int automix_on(void) { return g_set.automix == AM_SOLO; }
+int automix_on(void) { return room_guest() ? room_automix() : g_set.automix == AM_SOLO; }
 
 /* the one-press switch: AUTOMIX on, or off (from AUTOMIX or VS COMPUTER) */
 void automix_toggle(void) {
+    if (room_cmd(RC_AUTOMIX, 0, 0)) return;
     if (g_set.automix != AM_OFF) {
         g_set.automix = AM_OFF;
         ui_toast("AUTOMIX OFF -- the mix is yours");

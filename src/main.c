@@ -17,6 +17,7 @@
  * command is one more IS("name") line there. See docs/ARCHITECTURE.md. */
 #define _GNU_SOURCE
 #include "od2.h"
+#include "room.h"
 #include "fxhost.h"   /* FXHOST_V1 */
 #ifdef OD2_DRAWCOUNT
 #include "../test/drawcount.h"
@@ -1546,6 +1547,7 @@ static void continuous(float dt) {
         for (int i = 0; i < 2; i++) if (g_ui.fx_lock[k][i]) tg[i] = g_ui.fx_lock_val[k][i];
         float jog=d->jog;
         link_sticks(k,&jog,tg);
+        room_sticks(k,&jog,tg);                          /* ROOM_V1 */
         d->jog=jog;
         { float tf = g_ui.touch_filter[k];               /* DJTAB_V1: FILTER on the touch console */
           if (tf > 0.02f && tg[0] < tf) tg[0] = tf;
@@ -1558,6 +1560,10 @@ static void continuous(float dt) {
         d->filter = d->fx_amt[0] - d->fx_amt[1];
         /* VU decay */
         float v = d->vu; d->vu = 0;
+        if (room_guest() && d->playing && d->track && d->track->wave) {   /* ROOM_V1: no sound here, the meter reads the waveform */
+            int c = (int)(d->pos / d->track->rate * WAVE_CPS), n = atomic_load(&d->track->wave_cols); const uint8_t *w = d->track->wave + (c > 0 && c < n ? c : 0) * NBANDS;
+            v = 0; for (int b = 0; b < NBANDS; b++) v = fmaxf(v, w[b] / 255.f); v *= .7f * d->volume;
+        }
         g_ui.vu[k] = fmaxf(v, g_ui.vu[k] * powf(0.05f, dt));
     }
     if (g_ed.open && !g_ui.settings) {
@@ -1737,6 +1743,7 @@ void mono_quit(void) { if (g_ui.settings) settings_save(); QUIT("CONTROLS > QUIT
 int mono_load_path(int k, const char *path) {
     if (layout_single_deck()) k = 0;
     if (k < 0 || k > 1 || !path || !path[0]) return 0;
+    if (room_load(k, path)) return 0;                  /* ROOM_V1: the host loads it */
     Deck *d = &g_eng.deck[k];
     if (d->playing) { ui_toast("DECK %c IS PLAYING -- PAUSE IT TO LOAD", k ? 'R' : 'L'); return 0; }
     FILE *chk = fopen(path, "rb"); if (!chk) { ui_toast("FILE NOT FOUND -- MOVED OR DELETED?"); return 0; } fclose(chk);
@@ -1757,6 +1764,7 @@ static void drop_path(const char *p) {
         char *s = s1 > s2 ? s1 : s2; if (!s) return; *s = 0;
     }
     browse_to(dir, NULL);
+    if (mono_vr_button()) mono_sx_rescan(dir);         /* ADD SONGS */
     g_ui.browser = 1;
     ui_toast("Music folder: %d tracks", g_lib.ntracks);
 }
@@ -2010,6 +2018,16 @@ static void run_cmd(const char *c) {
     else if (IS("vr")) { if (!g_shot_s) screenshot("/dev/null"); if (!mono_vr_on() == !!(int)v) mono_vr_toggle(g_shot_r); }   /* CARDBOARD_V1 tests */
     else if (IS("vrlook") && eq) { float a = 0, b = 0; sscanf(eq + 1, "%f/%f", &a, &b); mono_vr_look(a, b); }
     else if (IS("gaze") && eq) { int x = 0, y = 0; float s = 0; sscanf(eq + 1, "%d/%d/%f", &x, &y, &s); mono_vr_gaze_at(x, y, s); }   /* GAZE_V1 tests */
+    else if (IS("room") && eq) {                          /* ROOM_V1 tests: room=host/1234, room=join/ip/port/1234, room=look, room=leave */
+        char ip[64], pw[16]; int port;
+        if (sscanf(eq + 1, "host/%15s", pw) == 1) room_host(pw);
+        else if (sscanf(eq + 1, "join/%63[^/]/%d/%15s", ip, &port, pw) == 3) room_join_ip(ip, port, pw);
+        else if (!strcmp(eq + 1, "look")) room_look(1);
+        else if (!strcmp(eq + 1, "leave")) room_leave();
+        else if (!strcmp(eq + 1, "dump")) room_dump();
+        else if (!strcmp(eq + 1, "state")) { char b[256]; room_state(b, sizeof b); od2_log("room: %s", b); }
+        else if (sscanf(eq + 1, "load/%d/%d", &port, (int *)ip) == 2) { snprintf(pw, sizeof pw, "room:%d", *(int *)ip); mono_load_path(port, pw); }
+    }
     else if (IS("feedtap")) mono_feed_touch((int)v);
     else if (IS("feed")) { if (mono_feed_on() != (int)v) mono_feed_toggle(); }   /* FEED_V1 tests */
     else if (IS("vrtap") && eq) { int x = 0, y = 0; sscanf(eq + 1, "%d/%d", &x, &y); int u = mono_vr_touch(&x, &y, 0); od2_log("vrtap: used %d, app %d,%d", u, x, y); if (!u) { mono_touch(x, y, 0); mono_vr_touch(&x, &y, 2); mono_touch(x, y, 2); } }
@@ -2094,7 +2112,7 @@ static void library_setup(void) {
 /* the manual deck GAIN, remembered per track: written 1 s after the last change */
 static void gain_persist(void) {
     static const Track *t0[2]; static float saved[2], last[2]; static double changed_at[2];
-    if (g_eng.ag_trim_mode != TRIM_PER_TRACK) return;
+    if (g_eng.ag_trim_mode != TRIM_PER_TRACK || room_guest()) return;
     double now = now_seconds();
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
@@ -2108,6 +2126,7 @@ static void gain_persist(void) {
 /* played this set: 30 s on the master (deck playing, fader and crossfader open) */
 static void played_update(float dt) {
     static const Track *seen[2]; static float aired[2]; static int marked[2];
+    if (room_guest()) return;
     float pa, pb; xfade_gains(g_eng.xcurve, g_eng.xfade, &pa, &pb);
     if (layout_single_deck()) { pa = 1; pb = 0; }
     for (int k = 0; k < 2; k++) {
@@ -2269,6 +2288,16 @@ static void pad_use(SDL_JoystickID id) {
     g_gc = c; od2_log("pad: now %s", SDL_GameControllerName(c));
 }
 int mono_pad_here(void) { return atomic_load(&g_ap_here) || g_gc != NULL || g_joy != NULL; }
+/* OD2_LIVE_SCRIPT="2:room=host/1234,3:A.play": the test commands in the real app, by its clock (two of them can play together) */
+static void live_script(double now) {
+    static char *s; static double t0; static int on = -1;
+    if (on < 0) { const char *e = getenv("OD2_LIVE_SCRIPT"); on = e && *e; if (on) { s = SDL_strdup(e); t0 = now; } }
+    while (on && s && *s && now - t0 >= atof(s)) {
+        char *c = strchr(s, ':'), *n = strchr(s, ','); if (n) *n = 0;
+        if (c && (!n || c < n)) run_cmd(c + 1);
+        s = n ? n + 1 : NULL;
+    }
+}
 int mono_vr_button(void) {
     static int on = -1;
     if (on < 0) {
@@ -2802,6 +2831,8 @@ int main(int argc, char **argv) {
         if (dt > 0.1f) dt = 0.1f;
         continuous(dt);
         link_tick(now);
+        room_tick(now);                                 /* ROOM_V1 */
+        live_script(now);
         service_remote_library_request();
         played_update(dt);
         gain_persist();
@@ -2846,7 +2877,7 @@ int main(int argc, char **argv) {
          * ~15 fps and sleep in the event queue, which wakes at once on input.
          * Keeps the handheld cool, so it never throttles when it matters. */
         {
-            int busy = mono_vr_on() || mono_feed_on() || link_active() || g_eng.ed_playing || now - g_last_input < 2.0 || SDL_GetTicks() < g_ui.toast_until + 300;
+            int busy = mono_vr_on() || mono_feed_on() || link_active() || room_role() || g_eng.ed_playing || now - g_last_input < 2.0 || SDL_GetTicks() < g_ui.toast_until + 300;
             for (int k = 0; k < 2 && !busy; k++) {
                 Deck *d = &g_eng.deck[k];
                 if (d->playing || d->cue_preview || g_ui.vu[k] > 0.002f || d->fx_amt[0] > 0.002f || d->fx_amt[1] > 0.002f) busy = 1;

@@ -13,6 +13,7 @@
  *   676.. 720  hints              change while SELECT is held
  */
 #include "od2.h"
+#include "room.h"
 #include "../third_party/stb_truetype.h"
 #include "../third_party/stb_image.h"
 #include <math.h>

@@ -30,6 +30,7 @@
  * files; an optimisation must give a byte-identical file.
  */
 #include "od2.h"
+#include "room.h"
 #include "plat.h"
 #include "fxhost.h"   /* FXHOST_V1 */
 #include <math.h>
@@ -1215,6 +1216,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int frames = len / ((g_eng.float_out ? 4 : 2) * ch);
     if (frames > 8192) frames = 8192;
     engine_render(g_mix, frames);
+    if (room_guest()) memset(g_mix, 0, sizeof *g_mix * 2 * frames);      /* ROOM_V1: only the host sounds */
     if (ch == 2 && g_eng.out_mode != OUT_SPLIT && !g_eng.master_mono) {
         to_device(stream, g_mix, frames * 2, g_eng.float_out);          /* the plain case: no copy */
     } else {
@@ -1837,5 +1839,31 @@ void deck_hot_tick(Deck *d) {
         d->loop_beats = d->loop_arm_beats;
         d->loop_on = 1; d->loop_arm = 0;
     }
+    engine_unlock();
+}
+
+/* ROOM_V1: the state of a deck as another MONOLITH left it (seconds; hot < 0 = empty).
+ * It only jumps when the position is really off, so nothing is heard when it is not. */
+void deck_room_apply(Deck *d, int flags, double pos, double ls, double le, double cue, const double *hot, int force) {
+    if (!d->track) return;
+    engine_lock();
+    double r = d->track->rate, len = (double)d->track->total_frames;
+    d->loop_on = 0;
+    if (le > ls + .005 && ls >= 0) { d->loop_start = ls * r; d->loop_end = le * r; d->loop_on = flags >> 3 & 1; }
+    d->cue = cue < 0 ? 0 : cue * r; for (int i = 0; i < 4; i++) d->hot[i] = hot[i] < 0 ? -1 : hot[i] * r;
+    int play = flags & 1;
+    if (play != (d->playing != 0)) { d->playing = play; atomic_fetch_add(&d->jumps, 1); if (play) d->declick = 0; }
+    d->cue_preview = flags >> 1 & 1; d->play_wait = flags >> 2 & 1; d->reverse = flags >> 4 & 1; d->slip = flags >> 5 & 1;
+    double p = pos * r; if (p < 0) p = 0; if (len > 0 && p > len) p = len;
+    if (fabs(p - d->pos) > (force ? .004 : .03) * r) jump_to(d, p);
+    engine_unlock();
+}
+void deck_room_nudge(Deck *d, double pos) {        /* a guest's deck drifts a little: pull it back unseen */
+    if (!d->track) return;
+    engine_lock();
+    double r = d->track->rate, e = pos * r - d->pos;
+    if (fabs(e) > .08 * r) { double l = d->loop_end - d->loop_start; if (!(d->loop_on && fabs(fabs(e) - l) < .08 * r)) jump_to(d, pos * r); }
+    else if (!d->ws_active) d->pos += e * .25;
+    else if (fabs(e) > .02 * r) jump_to(d, pos * r);
     engine_unlock();
 }

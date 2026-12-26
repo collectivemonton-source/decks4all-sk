@@ -114,6 +114,7 @@ static void undo_push_stack(void) {
 }
 void mono_undo_push_image(void) { undo_push(1); }
 int mono_undo(void) {
+    if (room_guest()) { ui_toast("ONLY THE HOST CAN UNDO"); return 0; }
     if (stack_sig() != g_sig_saved && stack_read(g_stack_path)) { g_sig_saved = g_sig_last = stack_sig(); ui_toast("UNDO: LAYERS AS BEFORE"); return 1; }   /* the change not saved yet */
     if (!g_undo_n) { ui_toast("NOTHING TO UNDO"); return 0; }
     g_undo_top = (g_undo_top + UNDO_N - 1) % UNDO_N; g_undo_n--;
@@ -124,6 +125,7 @@ int mono_undo(void) {
     ui_toast("UNDO: LAYERS AS BEFORE"); return 1;
 }
 static void stack_autosave(double now) {
+    if (room_guest()) return;                          /* ROOM_V1: those are the host's layers */
     unsigned s = stack_sig();
     if (s != g_sig_last) { g_sig_last = s; g_sig_at = now; return; }
     if (s != g_sig_saved && now - g_sig_at >= (getenv("OD2_TEST") ? 0 : 1.5)) { undo_push_stack(); stack_save(); g_sig_saved = s; }
@@ -378,4 +380,38 @@ void mono_stack_bench(int n) {   /* test: cost of the stack as it is now, n fram
     for (int i = 0; i < g_nst; i++) if (g_st[i].on) { int o[ST_MAX]; for (int j = 0; j < g_nst; j++) { o[j] = g_st[j].on; g_st[j].on = j == i; }
         double t1 = now_seconds(); for (int k = 0; k < n; k++) stack_run_(t1 + k / 30.0, 0); fprintf(stderr, "  %-18s %.2f ms\n", g_st[i].name, (now_seconds() - t1) * 1000 / n);
         for (int j = 0; j < g_nst; j++) g_st[j].on = o[j]; }
+}
+
+/* ROOM_V1: the layer list as bytes, for the other MONOLITHs in the room. The locks travel as controls. */
+typedef struct { int32_t n, djfx_on; float djfx_wet; struct { int32_t on; float wet; } live[6]; } StHead;
+typedef struct { char name[24]; int32_t eng, on, mode, freeze; float wet, p[6]; } StRow;
+int mono_st_pack(uint8_t *b, int cap) {
+    StHead h; memset(&h, 0, sizeof h); h.n = g_nst; h.djfx_on = g_djfx_on; h.djfx_wet = g_djfx_wet;
+    for (int i = 0; i < 6; i++) { h.live[i].on = g_livel[i].on; h.live[i].wet = g_livel[i].wet; }
+    int n = (int)(sizeof h + g_nst * sizeof(StRow)); if (n > cap) return 0;
+    memcpy(b, &h, sizeof h);
+    for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; StRow r; memset(&r, 0, sizeof r); snprintf(r.name, sizeof r.name, "%s", L->name); r.eng = L->eng; r.on = L->on; r.mode = L->mode; r.freeze = L->freeze; r.wet = L->wet; memcpy(r.p, L->p, sizeof r.p); memcpy(b + sizeof h + i * sizeof r, &r, sizeof r); }
+    return n;
+}
+unsigned mono_st_sig(void) {
+    static uint8_t b[4096]; int n = mono_st_pack(b, sizeof b); unsigned h = 2166136261u;
+    for (int i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+void mono_st_unpack(const uint8_t *b, int n) {
+    StHead h; if (n < (int)sizeof h) return; memcpy(&h, b, sizeof h);
+    if (h.n < 0 || h.n > ST_MAX || n != (int)(sizeof h + h.n * sizeof(StRow))) return;
+    StRow r[ST_MAX]; memcpy(r, b + sizeof h, h.n * sizeof(StRow));
+    for (int i = 0; i < h.n; i++) { if (r[i].eng < 0 || r[i].eng >= EN_N || !isfinite(r[i].wet)) return; for (int k = 0; k < 6; k++) if (!isfinite(r[i].p[k])) return; r[i].name[23] = 0; }
+    g_djfx_on = h.djfx_on != 0; if (isfinite(h.djfx_wet)) g_djfx_wet = clampf(h.djfx_wet, 0, 1);
+    for (int i = 0; i < 6; i++) { g_livel[i].on = h.live[i].on != 0; if (isfinite(h.live[i].wet)) g_livel[i].wet = clampf(h.live[i].wet, 0, 1); }
+    for (int i = h.n; i < g_nst; i++) layer_free(&g_st[i]);
+    for (int i = 0; i < h.n; i++) {
+        SLayer *L = &g_st[i];
+        if (i >= g_nst) memset(L, 0, sizeof *L); else if (L->eng != r[i].eng) { layer_free(L); memset(L, 0, sizeof *L); }
+        snprintf(L->name, sizeof L->name, "%s", r[i].name); L->eng = r[i].eng; L->on = r[i].on != 0; L->freeze = r[i].freeze != 0;
+        L->mode = EN_NM[L->eng] ? clampi(r[i].mode, 0, EN_NM[L->eng] - 1) : 0; L->wet = clampf(r[i].wet, 0, 1);
+        for (int k = 0; k < 6; k++) L->p[k] = k < EN_NP[L->eng] ? clampf(r[i].p[k], EN_P[L->eng][k].lo, EN_P[L->eng][k].hi) : 0;
+    }
+    g_nst = h.n; if (g_ssel >= g_nst) g_ssel = g_nst - 1;
 }

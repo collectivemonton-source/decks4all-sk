@@ -20,6 +20,7 @@
  * (.jpg / .png). With none, a generated plasma stands in.
  */
 #include "od2.h"
+#include "room.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -154,6 +155,7 @@ static void plasma(void) {           /* fallback: a few generated plasma frames 
  * their own: the folder is looked at every 3 s, one new picture is read per frame. */
 static double g_rescan_next;
 static void mono_rescan(double now) {
+    if (room_guest()) return;                          /* ROOM_V1 */
     static char *pend[256]; static int np, pi; static char pdir[1200];
     if (pi < np) {                                   /* read one pending picture */
         char p[2048]; snprintf(p, sizeof p, "%s/%s", pdir, pend[pi]);
@@ -313,6 +315,24 @@ int mono_image_undo(void) {
 void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; g_idx[0] = g_idx[1] = i; if (!g_plasma) looks_track(i); }
 int  mono_auto(void) { return g_auto; }
 void mono_auto_toggle(void) { g_auto = !g_auto; }
+/* ROOM_V1: a guest looks at the host's images; its own wait here */
+static struct { Img *img[MAXIMG]; char *names[MAXIMG], dir[1024]; int n, plasma, idx[2], on; } g_mine;
+int mono_room_nimg(void) { return g_nimg; }
+unsigned mono_room_imgsig(void) { unsigned h = (unsigned)g_nimg; for (int i = 0; i < g_nimg; i++) h = h * 16777619u ^ (unsigned)((uintptr_t)g_img[i] >> 4); return h; }
+const uint32_t *mono_room_px(int i) { return g_img[i]->px; }
+int  mono_room_idx(int k) { return g_idx[k]; }
+void mono_room_idx_set(int k, int i) { g_idx[k] = i < 0 ? 0 : room_guest() ? i : i % (g_nimg ? g_nimg : 1); }
+void mono_room_auto_set(int on) { g_auto = on; }
+void mono_room_images(uint32_t **px, int n) {
+    if (px && !g_mine.on) {
+        memcpy(g_mine.img, g_img, sizeof g_img); memcpy(g_mine.names, g_names, sizeof g_names); memcpy(g_mine.dir, g_dir, sizeof g_dir);
+        g_mine.n = g_nimg; g_mine.plasma = g_plasma; g_mine.on = 1;
+    }
+    if (px) { memset(g_names, 0, sizeof g_names); for (int i = 0; i < n; i++) g_img[i] = (Img *)px[i]; g_nimg = n; g_plasma = 1; g_atl_dirty = 1; return; }
+    if (!g_mine.on) return;
+    memcpy(g_img, g_mine.img, sizeof g_img); memcpy(g_names, g_mine.names, sizeof g_names); memcpy(g_dir, g_mine.dir, sizeof g_dir);
+    g_nimg = g_mine.n; g_plasma = g_mine.plasma; g_mine.on = 0; g_atl_dirty = 1;
+}
 int  mono_current(void) { return g_mono.mods.img - 1; }
 /* thumbnails of all images in one texture (THW x THH each, 8 per row), per renderer */
 #define THW 96
@@ -471,9 +491,9 @@ static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
     /* image choice: hot cue jumps, otherwise every 4 bars */
     int j = atomic_load(&((Deck *)d)->jumps);
     if (g_jumps[k] < 0) g_jumps[k] = j;
-    if (j != g_jumps[k]) { g_jumps[k] = j; if (d->last_hot >= 0 && d->last_hot < 8) g_idx[k] = (d->last_hot * 3 + k * (g_nimg / 2)) % g_nimg; }
+    if (j != g_jumps[k]) { g_jumps[k] = j; if (!room_guest() && d->last_hot >= 0 && d->last_hot < 8) g_idx[k] = (d->last_hot * 3 + k * (g_nimg / 2)) % g_nimg; }
     long seg = in->playing ? (long)floor(in->beat / 16.0) : g_seg[k];
-    if (seg != g_seg[k]) { if (g_seg[k] >= 0 && g_auto) g_idx[k] = (g_idx[k] + 1) % g_nimg; g_seg[k] = seg; }
+    if (seg != g_seg[k]) { if (g_seg[k] >= 0 && g_auto && !room_guest()) g_idx[k] = (g_idx[k] + 1) % g_nimg; g_seg[k] = seg; }
     const uint32_t *src = g_img[g_idx[k] % g_nimg]->px;
 
     int bass_on = !(d->track && d->track->stem && d->stem_mute[STEM_BAS]);
@@ -627,6 +647,7 @@ static void look_apply(int img) {          /* LOOKS_V2: no saved look = keep wha
     for (int i = 0; i < MONO_NLAYER; i++) classic_set(i, L->lon >> i & 1, L->lwet[i]);
 }
 static void looks_track(int img) {
+    if (room_guest()) return;
     if (!g_looks_loaded) looks_load();
     if (img == g_look_cur) return;
     if (g_look_cur >= 0) look_store(g_look_cur);

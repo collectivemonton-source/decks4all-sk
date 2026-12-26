@@ -106,7 +106,9 @@ static void gp_move(int dx, int dy) {
     }
     if (best >= 0) gp_take(best);
 }
+static void room_back(void);
 static int gp_back(void) {                    /* B outside a fader: up one level */
+    if (g_room_open) { room_back(); return 1; }
     if (g_ctl_open) { if (g_ctl.btn >= 0) g_ctl.btn = -1; else g_ctl_open = 0; return 1; }
     if (g_mac.open) { g_mac.open = 0; return 1; }
     if (g_mono_tab == TAB_VISUAL && g_vis.add) { g_vis.add = 0; return 1; }
@@ -129,7 +131,7 @@ int mono_gamepad_press(int b) {
         int k = A->playing && B->playing ? (g_eng.xfade > 0.5f) : B->playing && !A->playing;
         g_gp_jump = k;
         if (!g_eng.deck[k].playing) ui_toast("NO DECK IS PLAYING");
-        else if (hyper_skip(k, 16)) ui_toast("DECK %c: +4 BARS", k ? 'R' : 'L');
+        else if (room_cmd(RC_SKIP, k, 16) || hyper_skip(k, 16)) ui_toast("DECK %c: +4 BARS", k ? 'R' : 'L');
         else ui_toast("DECK %c: CAN'T SKIP HERE", k ? 'R' : 'L');
         return 1; }
     int i = gp_find();

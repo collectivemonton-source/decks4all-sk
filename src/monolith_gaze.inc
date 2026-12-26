@@ -37,7 +37,7 @@ static void gz_tick(int gx, int gy, int active, double now) {
     if (g_gz.grab) {
         DjHit *h = NULL; for (int i = 0; i < g_ndjhit && !h; i++) if (gz_same(&g_djhit[i], &g_gz.h)) h = &g_djhit[i];
         if (!h) { gz_drop(); return; }
-        g_gz.h = *h; int hz = g_gz.hz;
+        g_gz.h = *h; room_touched(h); int hz = g_gz.hz;
         float side = hz ? fabsf(y - h->y - h->h / 2.f) - h->h / 2.f : fabsf(x - h->x - h->w / 2.f) - h->w / 2.f;
         if (side > 70) { gz_drop(); return; }
         if (side < 25) {                                  /* leaving sideways does not move it */
