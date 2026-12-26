@@ -27,6 +27,11 @@ using System; using System.IO; using System.Runtime.InteropServices; using Syste
 namespace Mnlth { public static class Raw {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern SafeFileHandle CreateFile(string n, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr t);
+  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+  [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr h, out uint m);
+  [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint m);
+  // a tap on the window would select text and pause the copy: QuickEdit off
+  public static void NoPauseOnTap() { uint m; var h = GetStdHandle(-10); if (GetConsoleMode(h, out m)) SetConsoleMode(h, (m & ~0x40u) | 0x80u); }
   // read only: GENERIC_READ, open existing
   public static Stream OpenDisk(string n) {
     if (!n.StartsWith(@"\\.\")) return new FileStream(n, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -47,6 +52,7 @@ namespace Mnlth { public static class Raw {
     } } } }
 '@
 }
+if ($env:OS -eq 'Windows_NT') { [Mnlth.Raw]::NoPauseOnTap() }
 function Copy-DiskRange($disk, [int64]$from, [int64]$len, $dest) {
     [Mnlth.Raw]::Copy($disk, $from, $len, $dest, [Action[int]] { param($p) Write-Progress -Activity 'Leyendo la tarjeta' -PercentComplete $p })
 }
