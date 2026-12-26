@@ -1469,10 +1469,10 @@ static void continuous(float dt) {
         if (!g_held[B_SELECT] || !g_held[B_START]) {
             if (!g_combo_done) { if (el < 1000) automix_toggle(); else ui_toast("CANCELLED"); }
             g_combo_at = 0; g_combo_shown = 0;
-        } else if (!g_combo_done && el >= 5000) {
+        } else if (!g_combo_done && el >= 3000) {   /* SELMODE_V1: was 5 s */
             g_combo_done = 1; mono_gamepad_toggle();
         } else if (!g_combo_done && el >= 1000 && (int)(el / 1000) != g_combo_shown) {
-            g_combo_shown = el / 1000; ui_toast("KEEP HOLDING: GAMEPAD MODE IN %d", 5 - g_combo_shown);
+            g_combo_shown = el / 1000; ui_toast("KEEP HOLDING: %s MODE IN %d", mono_gamepad_on() ? "HOTKEYS" : "SELECTION", 3 - g_combo_shown);
         }
     }
     monopad_tick(axis(0), axis(1));
