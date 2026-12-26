@@ -50,7 +50,7 @@ endif
 MUSIC   ?= $(HOME)/Music
 NAME    = decks4all-$(VERSION)
 
-.PHONY: host drawcount aarch64 port linux windows macos source dist test clean fetch-sdl-windows print-src sd
+.PHONY: host drawcount aarch64 armhf emuelec port linux windows macos source dist test clean fetch-sdl-windows print-src sd
 
 print-src:                     # used by platform/macos/build_macos.sh
 	@echo $(SRC)
@@ -99,6 +99,38 @@ else
 	$(ZIG) cc -target aarch64-linux-gnu.2.29 -mcpu=cortex_a35 $(ARM_CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
 	  -o $@ $(SRC) -L$(ARM_LIB) -lSDL2 -lm -lpthread -Wl,--as-needed -s
 endif
+
+# ---- 32-bit handheld (EmuELEC, Cortex-A7 + Mali-400, e.g. RK3128) ------------------
+# zig cc against glibc 2.28. ARMHF_LIB holds an armhf libSDL2-2.0.so.0 (only to
+# resolve names; the console's own SDL2 is loaded at run time).
+# _FILE_OFFSET_BITS=64: without it stat / readdir fail on some card file systems
+# and the library and the drum kits come up empty.
+ARMHF_LIB ?= /usr/lib/arm-linux-gnueabihf
+armhf: build/monolith.armhf
+build/monolith.armhf: $(SRC) $(HDR)
+	mkdir -p build/armhf-sdl
+	cp -L $(ARMHF_LIB)/libSDL2-2.0.so.0 build/armhf-sdl/ && ln -sf libSDL2-2.0.so.0 build/armhf-sdl/libSDL2.so
+	$(ZIG) cc -target arm-linux-gnueabihf.2.28 -mcpu=cortex_a7 $(CFLAGS) -O3 -fomit-frame-pointer -D_FILE_OFFSET_BITS=64 \
+	  -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT -o $@ $(SRC) -Lbuild/armhf-sdl -lSDL2 -lm -lpthread \
+	  -Wl,--as-needed -Wl,--allow-shlib-undefined -s
+
+# The card package: Windows helpers (backup, install) + the files for the card.
+# EMUELEC_MUSIC = a folder with a few tracks to ship with it (optional).
+emuelec: build/monolith.armhf
+	rm -rf build/emuelec && mkdir -p build/emuelec/scripts build/emuelec/MUSICA build/emuelec/tarjeta/ports_scripts/images build/emuelec/tarjeta/ports/monolith/music dist
+	cp platform/emuelec/LEEME.txt build/emuelec/ && cp platform/emuelec/windows/*.cmd build/emuelec/ && cp platform/emuelec/windows/*.ps1 build/emuelec/scripts/
+	cp platform/emuelec/MONOLITH.sh build/emuelec/tarjeta/ports_scripts/
+	cp platform/emuelec/MONOLITH-image.png build/emuelec/tarjeta/ports_scripts/images/
+	mkdir -p build/emuelec/tarjeta/monolith build/emuelec/tarjeta/themes/-theme-switch/monolith build/emuelec/tarjeta/themes/-theme-switch/_art/artwork
+	cp platform/emuelec/MONOLITH.sh build/emuelec/tarjeta/monolith/
+	cp platform/emuelec/theme-switch/theme.xml build/emuelec/tarjeta/themes/-theme-switch/monolith/
+	cp platform/emuelec/theme-switch/monolith.jpg build/emuelec/tarjeta/themes/-theme-switch/_art/artwork/
+	cp build/monolith.armhf LICENSE THIRD_PARTY.md build/emuelec/tarjeta/ports/monolith/
+	mkdir -p build/emuelec/tarjeta/ports/monolith/soulseek && cp soulseek/sk_bridge.py build/emuelec/tarjeta/ports/monolith/soulseek/
+	cp -r kits build/emuelec/tarjeta/ports/monolith/
+	if [ -n "$(EMUELEC_MUSIC)" ]; then cp "$(EMUELEC_MUSIC)"/*.mp3 build/emuelec/tarjeta/ports/monolith/music/; fi
+	echo "Pon aqui las canciones del set (mp3, flac o wav)." > build/emuelec/MUSICA/PON_AQUI_TUS_CANCIONES.txt
+	rm -f dist/MONOLITH-EmuELEC-armhf.zip && cd build/emuelec && zip -qrX ../../dist/MONOLITH-EmuELEC-armhf.zip .
 
 # copy the handheld build onto the SD card (mounted on this computer)
 SDCARD ?= /Volumes/STORAGE/games-internal/roms/ports

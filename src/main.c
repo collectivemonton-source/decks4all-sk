@@ -1467,12 +1467,16 @@ static void continuous(float dt) {
     if (g_combo_at) {                                  /* MONOPAD_V1: START + SELECT */
         Uint32 el = now - g_combo_at;
         if (!g_held[B_SELECT] || !g_held[B_START]) {
-            if (!g_combo_done) { if (el < 1000) automix_toggle(); else ui_toast("CANCELLED"); }
+            if (!g_combo_done) { if (el < 1000) automix_toggle();
+                else if (el >= 2000 && envi("OD2_CONSOLE", 0)) { g_ui.quit_ask = now ? now : 1; od2_log("quit: asked (START+SELECT let go after 2 s)"); }   /* CONSOLE_V1: no touch screen or keyboard: the way out */
+                else ui_toast("CANCELLED"); }
             g_combo_at = 0; g_combo_shown = 0;
         } else if (!g_combo_done && el >= 3000) {   /* SELMODE_V1: was 5 s */
             g_combo_done = 1; mono_gamepad_toggle();
         } else if (!g_combo_done && el >= 1000 && (int)(el / 1000) != g_combo_shown) {
-            g_combo_shown = el / 1000; ui_toast("KEEP HOLDING: %s MODE IN %d", mono_gamepad_on() ? "HOTKEYS" : "SELECTION", 3 - g_combo_shown);
+            g_combo_shown = el / 1000;
+            if (envi("OD2_CONSOLE", 0) && el >= 2000) ui_toast("LET GO: QUIT   KEEP HOLDING: %s MODE", mono_gamepad_on() ? "HOTKEYS" : "SELECTION");
+            else ui_toast("KEEP HOLDING: %s MODE IN %d", mono_gamepad_on() ? "HOTKEYS" : "SELECTION", 3 - g_combo_shown);
         }
     }
     monopad_tick(axis(0), axis(1));
@@ -1723,7 +1727,7 @@ static void browse_to(const char *dir, const char *select_path) {
 }
 
 /* TABS_V1: the SEARCH tab loads and browses through these */
-void mono_open_soulseek(void) { g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1; g_br_allow = 1; }   /* PADMAP_V1 */
+void mono_open_soulseek(void) { if (envi("OD2_CONSOLE", 0)) sk_bridge_ensure(); g_sk.open = 1; g_sk.kb = 0; g_ui.browser = 1; g_br_allow = 1; }   /* PADMAP_V1 */
 void mono_open_settings(void) { g_ui.settings = 1; }
 void mono_quit(void) { if (g_ui.settings) settings_save(); QUIT("CONTROLS > QUIT, confirmed"); }   /* MONOPAD_V1 */
 int mono_load_path(int k, const char *path) {
@@ -2127,6 +2131,7 @@ static int run_test(void) {
     if (getenv("OD2_BACKDROP")) g_set.backdrop = envi("OD2_BACKDROP", 0);
     ui_apply_look();
     mapping_load(g_data); monopad_load(g_data);   /* MONOPAD_V1 */
+    if (envi("OD2_CONSOLE", 0) && !mono_gamepad_on()) mono_gamepad_toggle();   /* CONSOLE_V1: a handheld with buttons only starts in gamepad mode */
     sets_init(g_data);                              /* SETS_V1 */
     library_setup();
     library_open(g_music, g_cache, g_eng.rate);
@@ -2403,12 +2408,13 @@ int main(int argc, char **argv) {
     { char *kb = SDL_GetBasePath(); const char *ke = getenv("OD2_KITS"); kits_init(ke && *ke ? ke : kb, g_data); if (kb) SDL_free(kb); }   /* BEATKITS_V1 */
     groove_inst_init(g_data);                       /* INSTSAVE_V1 */
     mapping_load(g_data); monopad_load(g_data);   /* MONOPAD_V1 */
+    if (envi("OD2_CONSOLE", 0) && !mono_gamepad_on()) mono_gamepad_toggle();   /* CONSOLE_V1: a handheld with buttons only starts in gamepad mode */
     sets_init(g_data);                              /* SETS_V1 */
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
     library_setup();
     fxhost_load_clap(g_data);                      /* FXHOST_V1: $DATA/clap.conf, none = no plugins */
     library_open(g_music, g_cache, g_eng.rate);
-    sk_bridge_ensure();                             /* SK_SELFSTART_V1: Soulseek with nothing started by hand */
+    if (!envi("OD2_CONSOLE", 0)) sk_bridge_ensure();  /* SK_SELFSTART_V1: Soulseek with nothing started by hand. CONSOLE_V1: 512 MB of memory, so there only once its panel is opened */
 
     int pw = 720, ph = 720;                         /* physical screen (handheld) / window (desktop) */
     SDL_DisplayMode dm;
