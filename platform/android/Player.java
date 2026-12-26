@@ -149,11 +149,18 @@ public final class Player extends SDLActivity {
         android.util.DisplayMetrics d=new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(d);
         screenPpm((d.xdpi+d.ydpi)/2/25.4f);
+        if (wifi==null) {                                   /* ROOM_V1: without this the phone naps between packets and the sound of the room comes in lumps */
+            android.net.wifi.WifiManager m=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (m!=null) { wifi=m.createWifiLock(Build.VERSION.SDK_INT>=29 ? android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY : android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF,"monolith:room"); wifi.setReferenceCounted(false); }
+        }
+        if (wifi!=null) wifi.acquire();
     }
+    private android.net.wifi.WifiManager.WifiLock wifi;
     @Override protected void onPause() {
         ((android.hardware.input.InputManager)getSystemService(INPUT_SERVICE)).unregisterInputDeviceListener(pads);
         if (pad!=-1) { padHere(false); java.util.Arrays.fill(held,false); pad=-1; lt=rt=false; hat=0; }     /* nothing stays pressed while we are away */
         if (sensors!=null) sensors.unregisterListener(head);
+        if (wifi!=null) wifi.release();
         super.onPause();
     }
     /* drum kits, pictures and a demo song travel inside the APK as files */

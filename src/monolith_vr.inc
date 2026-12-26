@@ -22,8 +22,9 @@ static const struct { const char *name, *unit; float lo, hi, step, def; } VOPT[V
 static struct {
     int on, panel, set, tap, tile;    /* panel: 0 = only the visual; tap: finger down on the glass; tile: looked at */
     float v[VO_N], ppm;               /* ppm: screen pixels per mm */
-    float fwd[3], right[3], up[3], yaw0, look_y, look_p;   /* look_*: no sensor (tests, computers) */
+    float fwd[3], right[3], up[3], yaw0, pit0, look_y, look_p;   /* look_*: no sensor (tests, computers) */
     int have_pose, w, h, gx, gy, center;
+    int grab; float still[3]; double grab_t, still_t;   /* RECENTER: the window hangs from the head until it holds still */
     double t0, tile_t, last, pad_t;   /* pad_t: last pad press on the app */
     SDL_Texture *ui; SDL_Renderer *r;
 } g_vr = { .panel = 1, .ppm = 0 };
@@ -38,6 +39,7 @@ void mono_vr_pose(float x, float y, float z, float w) {
     atomic_store(&g_vr_new, 1);
 }
 void mono_vr_look(float yaw, float pitch) { g_vr.t0 = -9; /* tests: no countdown */ g_vr.look_y = yaw; g_vr.look_p = pitch; }
+void mono_vr_log(void) { od2_log("vr: window %.1f %.1f, dot %d %d, carried %d", g_vr.yaw0 * 57.29578f, g_vr.pit0 * 57.29578f, g_vr.gx, g_vr.gy, g_vr.grab); }
 static float vr_dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static void vr_rot(const float q[4], const float v[3], float o[3]) {   /* turn v by q, then z-up -> y-up */
     float x = q[0], y = q[1], z = q[2], w = q[3];
@@ -46,6 +48,19 @@ static void vr_rot(const float q[4], const float v[3], float o[3]) {   /* turn v
     o[0] = a; o[1] = c; o[2] = -b;
 }
 static void vr_yaw(float *v, float a) { float c = cosf(a), s = sinf(a), x = v[0]; v[0] = c * x + s * v[2]; v[2] = -s * x + c * v[2]; }
+static void vr_pitch(float *v, float a) { float c = cosf(a), s = sinf(a), y = v[1]; v[1] = c * y + s * v[2]; v[2] = -s * y + c * v[2]; }
+#define VR_HOLD 1.3
+/* Monton 12-26: "arrastrar la ventana y si te quedas quieto, se recentra". Pressing RECENTER takes the window,
+ * it comes to the dot and goes where you look, up and down too; head still for VR_HOLD seconds = it stays there. */
+static void vr_carry(double now) {
+    static double last; float dt = (float)(now - last); last = now; if (dt > .1f) dt = .1f;
+    if (vr_dot(g_vr.fwd, g_vr.still) < .99905f) { memcpy(g_vr.still, g_vr.fwd, 12); g_vr.still_t = now; }     /* 2.5 degrees */
+    float k = 1 - expf(-dt * 9), y = atan2f(g_vr.fwd[0], -g_vr.fwd[2]) - g_vr.yaw0, p = asinf(fmaxf(-1, fminf(1, g_vr.fwd[1])));
+    y -= 2 * (float)M_PI * roundf(y / (2 * (float)M_PI)); p = fmaxf(-1.05f, fminf(1.05f, p));                 /* 60 degrees up or down */
+    if (hypotf(g_vr.fwd[0], g_vr.fwd[2]) > .2f) g_vr.yaw0 += y * k;
+    g_vr.pit0 += (p - g_vr.pit0) * k;
+    if (now - g_vr.still_t >= VR_HOLD) { g_vr.grab = 0; g_vr.tile = -1; g_vr.tile_t = now; }
+}
 static void vr_head(void) {
     if (atomic_load(&g_vr_new)) {
         float q[4]; SDL_AtomicLock(&g_vr_lock); memcpy(q, g_vr_q, sizeof q); SDL_AtomicUnlock(&g_vr_lock);
@@ -55,8 +70,10 @@ static void vr_head(void) {
         float cy = cosf(g_vr.look_y), sy = sinf(g_vr.look_y), cp = cosf(g_vr.look_p), sp = sinf(g_vr.look_p);
         memcpy(g_vr.fwd, (float[]){ sy * cp, sp, -cy * cp }, 12); memcpy(g_vr.up, (float[]){ -sy * sp, cp, cy * sp }, 12); memcpy(g_vr.right, (float[]){ cy, 0, sy }, 12);
     }
-    if (g_vr.center) { g_vr.center = 0; g_vr.yaw0 = g_vr.have_pose ? atan2f(g_vr.fwd[0], -g_vr.fwd[2]) : 0; if (!g_vr.have_pose) g_vr.look_y = g_vr.look_p = 0; }
+    if (g_vr.grab) vr_carry(now_seconds());
+    if (g_vr.center) { g_vr.center = 0; g_vr.pit0 = 0; g_vr.yaw0 = g_vr.have_pose ? atan2f(g_vr.fwd[0], -g_vr.fwd[2]) : 0; if (!g_vr.have_pose) g_vr.look_y = g_vr.look_p = 0; }
     vr_yaw(g_vr.fwd, g_vr.yaw0); vr_yaw(g_vr.up, g_vr.yaw0); vr_yaw(g_vr.right, g_vr.yaw0);
+    vr_pitch(g_vr.fwd, g_vr.pit0); vr_pitch(g_vr.up, g_vr.pit0); vr_pitch(g_vr.right, g_vr.pit0);
 }
 
 static void vr_path(char *p, size_t n) { snprintf(p, n, "%s/cardboard2.txt", od2_data_dir()); }
@@ -78,7 +95,7 @@ static void vr_drop(void) {   /* textures only */
 }
 void mono_vr_lost(void) { vr_drop(); }                          /* the GPU context went away */
 void mono_vr_toggle(SDL_Renderer *r) {
-    g_vr.on = !g_vr.on; g_vr.set = 0; g_vr.tap = 0; g_vr.r = r; g_vr.tile = -1;
+    g_vr.on = !g_vr.on; g_vr.set = 0; g_vr.tap = 0; g_vr.r = r; g_vr.tile = -1; g_vr.grab = 0;
     if (g_vr.on) {
         static int loaded; if (!loaded) { vr_load(); loaded = 1; }
         SDL_RenderSetLogicalSize(r, 0, 0); SDL_GetRendererOutputSize(r, &g_vr.w, &g_vr.h);
@@ -142,13 +159,13 @@ static const char *vr_tile_name(int i) { static const char *N[VT_N] = { "RECENTE
 static SDL_Rect vr_tile(int i) { return (SDL_Rect){ 120 + 210 * i, VR_UIH + 16, 200, VR_BAR - 20 }; }
 static void vr_step(int o, int up) { float v = g_vr.v[o] + (up ? 1 : -1) * VOPT[o].step; g_vr.v[o] = fminf(fmaxf(v, VOPT[o].lo), VOPT[o].hi); vr_save(); }
 static void vr_fire(int i) {
-    if (i == VT_CENTER) g_vr.center = 1; else if (i == VT_DECKS) g_vr.panel = !g_vr.panel; else if (i == VT_EXIT) mono_vr_toggle(R);
+    if (i == VT_CENTER) { g_vr.grab = 1; g_vr.still_t = now_seconds(); memset(g_vr.still, 0, sizeof g_vr.still); } else if (i == VT_DECKS) g_vr.panel = !g_vr.panel; else if (i == VT_EXIT) mono_vr_toggle(R);
     else if (g_vr.panel) vr_step(VO_DIST, i == VT_FAR); else vr_step(VO_PIC, i == VT_NEAR);
 }
 static void vr_strip(double now) {
     int hit = -1;
     for (int i = 0; i < VT_N; i++) { SDL_Rect q = vr_tile(i); if (g_vr.gx >= q.x && g_vr.gx < q.x + q.w && g_vr.gy >= q.y - 8 && g_vr.gy < q.y + q.h + 8) hit = i; }
-    if (now - g_vr.t0 < 5) hit = -1;
+    if (now - g_vr.t0 < 5 || g_vr.grab) hit = -1;
     if (hit != g_vr.tile) { g_vr.tile = hit; g_vr.tile_t = now; }
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE);
     cola(BLACK_, 0); fill(0, VR_UIH, VR_UIW, VR_BAR);
@@ -164,6 +181,11 @@ static void vr_strip(double now) {
     if (now - g_vr.t0 < 5) {
         SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND); char s[64]; snprintf(s, sizeof s, "PUT THE PHONE IN THE HEADSET  %d", 5 - (int)(now - g_vr.t0));
         col(BLACK_); fill(240, 300, 800, 120); text_c(F_BOLD, 48, 640, 330, WHITE_, s); text_flush();
+    }
+    if (g_vr.grab) {                                         /* the bar fills while the head is still */
+        float q = (float)((now - g_vr.still_t) / VR_HOLD); q = q < 0 ? 0 : q > 1 ? 1 : q;
+        SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE); col(BLACK_); fill(290, 430, 700, 110); col(MONO_OR); fill(290, 532, (int)(700 * q), 8); SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+        text_c(F_BOLD, 40, 640, 456, WHITE_, "MOVE IT, THEN HOLD STILL"); text_flush();
     }
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
     if (p >= 1) { g_vr.tile_t = hit == VT_FAR || hit == VT_NEAR ? now - .75 : -1; vr_fire(hit); }
@@ -316,9 +338,10 @@ int mono_vr_touch(int *px, int *py, int what) {
         }
         if (y < u * 4 && x < u * 6) { mono_vr_toggle(R); return 1; }
         if (y < u * 4 && x > g_vr.w - u * 6) { g_vr.set = 1; return 1; }
+        if (g_vr.grab) { g_vr.grab = 0; return 1; }              /* a tap leaves it here at once */
         int gx, gy, in = vr_gaze(&gx, &gy);
         if (in && gy >= VR_UIH) { for (int i = 0; i < VT_N; i++) { SDL_Rect q = vr_tile(i); if (gx >= q.x && gx < q.x + q.w) { vr_fire(i); return 1; } } return 1; }
-        if (!in || !g_vr.panel || now_seconds() - g_vr.t0 < 5) return 1;
+        if (!in || !g_vr.panel || g_vr.grab || now_seconds() - g_vr.t0 < 5) return 1;
         g_vr.tap = 1; *px = gx; *py = gy; return 0;
     }
     if (!g_vr.tap) return 1;
@@ -339,7 +362,7 @@ static void vr_draw(SDL_Renderer *r) {
     if (g_vr.t0 > 0 && now - g_vr.t0 > 4.8 && g_vr.last - g_vr.t0 <= 4.8) g_vr.center = 1;   /* the phone is in the headset now */
     g_vr.last = now;
     vr_head(); vr_gaze(&g_vr.gx, &g_vr.gy);
-    gz_tick(g_vr.gx, g_vr.gy, g_vr.panel && !g_vr.set && !g_vr.tap && g_mono.on && !g_ui.settings && !g_ui.browser && now - g_vr.t0 >= 5 && now - g_vr.pad_t > 8, now);
+    gz_tick(g_vr.gx, g_vr.gy, g_vr.panel && !g_vr.set && !g_vr.tap && !g_vr.grab && g_mono.on && !g_ui.settings && !g_ui.browser && now - g_vr.t0 >= 5 && now - g_vr.pad_t > 8, now);
     if (!g_vr.on) return;                                        /* the button looked at was EXIT VR */
     SDL_SetRenderTarget(r, g_vr.ui); if (g_vr.panel) { ui_draw(r); gz_draw(); } vr_strip(now); SDL_SetRenderTarget(r, NULL);
     if (!g_vr.on) return;                                        /* EXIT was looked at */

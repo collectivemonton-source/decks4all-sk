@@ -6,7 +6,7 @@ struct Deck;
 enum { ROOM_OFF, ROOM_HOST, ROOM_GUEST, ROOM_LOOK, ROOM_JOINING };
 enum { RC_AUTOMIX = 1, RC_SKIP, RC_REMIX };
 int   room_role(void);
-int   room_guest(void);                         /* 1: inside somebody else's room: this one only mirrors, no sound */
+int   room_guest(void);                         /* 1: inside somebody else's room: this one only mirrors, its sound is the host's */
 int   room_host(const char *pass);
 void  room_look(int on);                        /* search for rooms */
 int   room_found(void); const char *room_found_name(int i); int room_found_people(int i);
@@ -21,6 +21,9 @@ void  room_dump(void);                          /* every control's value, for th
 void  room_lib_changed(void);
 int   room_ping(void);                          /* ms, guest */
 void  room_tick(double now);                    /* UI thread, every frame */
+int   room_sound(void); void room_sound_set(int on);   /* guest: play the host's sound here too */
+int   room_sound_ms(void);                     /* how far behind it is, -1: none coming */
+void  room_audio_push(const float *m, int n); void room_audio_pull(float *m, int n, int rate);   /* audio thread */
 int   room_cmd(int what, float a, float b);     /* 1: sent to the host, do nothing here */
 int   room_load(int k, const char *path);       /* 1: "room:N", the host loads it */
 void  room_sticks(int k, float *jog, float fx[2]);

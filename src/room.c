@@ -2,7 +2,7 @@
  * room.c -- ROOM_V1 (Monton 12-26: "la persona que trae el VR con control de Xbox, y el que trae el Ally").
  *
  * One MONOLITH hosts a room with a password, others join it, any device either way.
- * Only the host makes sound. A guest keeps the same decks (waveform and grid, no audio),
+ * The host makes the sound, and sends it to the guests that want it (room_audio.inc). A guest keeps the same decks (waveform and grid, no audio),
  * images and layers, and runs the same engine muted, so a press shows on its own screen at
  * once and on the others one network trip later. No video travels: only what changed.
  *
@@ -187,6 +187,8 @@ static void put(Conn *c, int type, const void *p, int n) {
     c->nout += tot + 2;
 }
 static void put_all(int type, const void *p, int n, const Conn *but) { for (int i = 0; i < MAXC; i++) if (g_c[i].st == C_IN && &g_c[i] != but) put(&g_c[i], type, p, n); }
+
+#include "room_audio.inc"
 
 /* ---- params: every control as a number ----------------------------------- */
 enum { D_VOL, D_EQ, D_KILL = D_EQ + 3, D_TRIM = D_KILL + 3, D_FILT, D_TEMPO, D_RANGE, D_KEYLOCK, D_HPF, D_SYNC, D_KEYSHIFT, D_LOOPB, D_FXT, D_STEMM = D_FXT + 2, D_N = D_STEMM + NSTEMS };
@@ -494,13 +496,14 @@ static void cmd_in(Conn *c, const uint8_t *b, int n) {
 }
 
 /* ---- in and out -------------------------------------------------------------- */
-static void enter(void) {                                    /* guest: put this device's own set aside */
+static void enter(const Conn *c) {                                    /* guest: put this device's own set aside */
     RM.have_clock = 0; RM.seq = 0; memset(g_mine, 0, sizeof g_mine); g_lmine = 0; g_nlib = 0; g_automix = 0;
     for (int i = 0; i < NP; i++) g_stash[i] = g_last[i] = pget(i);
     g_nstash = mono_st_pack(g_lstash, sizeof g_lstash); g_lsig = mono_st_sig(); groove_room_stash(1); RM.role = ROOM_GUEST; mono_sx_room(1);
     for (int i = 0; i < 192; i++) g_csig[i] = groove_room_hash(i / 64, i / 8 % 8, i % 8);
     for (int k = 0; k < 2; k++) { memset(&g_dk[k], 0, sizeof g_dk[k]); deck_load(&g_eng.deck[k], NULL); }
     for (int i = 0; i < P_XF; i++) g_last[i] = pget(i);
+    au_start(0, c);
 }
 static void restore(void) {
     for (int k = 0; k < 2; k++) deck_load(&g_eng.deck[k], NULL);
@@ -509,6 +512,7 @@ static void restore(void) {
     mono_st_unpack(g_lstash, g_nstash);
 }
 void room_leave(void) {
+    au_stop();
     int was = RM.role; for (int i = 0; i < MAXC; i++) if (g_c[i].st) { flush_out(&g_c[i]); if (g_c[i].st < 0) g_c[i].st = -g_c[i].st; conn_free(&g_c[i]); }
     if (RM.udp != NOSOCK) closesocket(RM.udp);
     if (RM.tcp != NOSOCK) closesocket(RM.tcp);
@@ -530,7 +534,7 @@ int room_host(const char *pass) {
 #endif
     if (RM.tcp == NOSOCK || bind(RM.tcp, (struct sockaddr *)&a, sizeof a) || listen(RM.tcp, 4)) { room_leave(); snprintf(RM.err, sizeof RM.err, "CAN'T OPEN THE ROOM: THE PORT IS TAKEN"); return 0; }
     nonblock(RM.tcp); if (!udp_open(UDP_PORT)) od2_log("room: no announcements on port %d", UDP_PORT);
-    RM.role = ROOM_HOST; RM.fails = 0; for (int i = 0; i < NP; i++) g_last[i] = pget(i);
+    au_start(1, NULL); RM.role = ROOM_HOST; RM.fails = 0; for (int i = 0; i < NP; i++) g_last[i] = pget(i);
     g_lsig = mono_st_sig(); g_isig = mono_room_imgsig(); for (int i = 0; i < 192; i++) g_csig[i] = groove_room_hash(i / 64, i / 8 % 8, i % 8);
     for (int k = 0; k < 2; k++) { uint32_t r = g_dk[k].rev; memset(&g_dk[k], 0, sizeof g_dk[k]); g_dk[k].rev = r + 1; }
     mono_sx_ready(); od2_log("room: open on port %d", RM.port); return 1;
@@ -608,12 +612,12 @@ static int message(Conn *c, int type, const uint8_t *p, int n) {        /* 0: dr
     }
     if (c->st == C_PROOF && host) {
         proof(c, "g", h); if (type != M_PROOF || n != 32 || !same_bytes(h, p, 32)) { RM.fails++; RM.fail_at = now_seconds(); uint8_t v = 1; put(c, M_NO, &v, 1); flush_out(c); od2_log("room: wrong password"); return 0; }
-        proof(c, "h", h); put(c, M_OK, h, 32); session_key(c); welcome(c); return 1;
+        proof(c, "h", h); put(c, M_OK, h, 32); session_key(c); au_peer((int)(c - g_c), c); welcome(c); return 1;
     }
     if (!host && c->st != C_IN) {
         if (type == M_NO) { snprintf(RM.err, sizeof RM.err, n > 0 && p[0] == 2 ? "THAT ROOM RUNS ANOTHER VERSION OF MONOLITH" : "WRONG PASSWORD"); return 0; }
         if (type == M_CHAL && c->st == C_HELLO && n == 48) { memcpy(c->nh, p, 16); clean_name(c->name, p + 16); proof(c, "g", h); put(c, M_PROOF, h, 32); c->st = C_PROOF; return 1; }
-        if (type == M_OK && c->st == C_PROOF && n == 32) { proof(c, "h", h); if (!same_bytes(h, p, 32)) return 0; session_key(c); enter(); ui_toast("IN THE ROOM OF %s", c->name); return 1; }
+        if (type == M_OK && c->st == C_PROOF && n == 32) { proof(c, "h", h); if (!same_bytes(h, p, 32)) return 0; session_key(c); enter(c); ui_toast("IN THE ROOM OF %s", c->name); return 1; }
         return 0;
     }
     if (c->st != C_IN) return 0;
@@ -675,7 +679,7 @@ void room_tick(double now) {
         if (ok && c->st != C_IN && now - c->at > 5) ok = 0;
         if (ok && now - c->heard > 6) ok = 0;
         if (ok) continue;
-        int in = c->st == C_IN || c->st == -C_IN; char nm[32]; memcpy(nm, c->name, 32); if (c->st < 0) c->st = -c->st; conn_free(c);
+        int in = c->st == C_IN || c->st == -C_IN; char nm[32]; memcpy(nm, c->name, 32); if (c->st < 0) c->st = -c->st; conn_free(c); if (RM.role == ROOM_HOST) au_peer(i, NULL);
         if (RM.role != ROOM_HOST) { char er[80]; snprintf(er, sizeof er, "%s", RM.err[0] ? RM.err : in ? "THE ROOM CLOSED" : "CAN'T REACH THAT ROOM"); room_leave(); snprintf(RM.err, sizeof RM.err, "%s", er); ui_toast("%s", er); mono_busy(0); return; }
         if (in) { ui_toast("%s LEFT THE ROOM", nm); od2_log("room: %s left", nm); }
     }
@@ -694,7 +698,7 @@ void room_state(char *b, int n) {
     unsigned h = 0; for (int i = 0; i < 192; i++) h = h * 31 + groove_room_hash(i / 64, i / 8 % 8, i % 8);
     float p = 0; for (int i = 0; i < NP; i++) p += pget(i) * (float)(i % 97 + 1);
     const Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1]; const char *x, *d = "-", *s; mono_sx_get(0, &x, &d, &s);
-    snprintf(b, n, "t %.3f role %d in %d found %d ping %d | L %d %.3f loop %d wave %d | R %d %.3f wave %d | params %.3f clips %08x layers %08x images %d/%08x songs %d", hclock(), RM.role, room_people(), RM.nf, room_ping(),
+    snprintf(b, n, "t %.3f role %d in %d found %d ping %d | L %d %.3f loop %d wave %d | R %d %.3f wave %d | params %.3f clips %08x layers %08x images %d/%08x songs %d sound %d ms late %d", hclock(), RM.role, room_people(), RM.nf, room_ping(),
         A->playing, A->track ? A->pos / A->track->rate : -1, A->loop_on, A->track ? atomic_load(&((Track *)A->track)->wave_cols) : 0, B->playing, B->track ? B->pos / B->track->rate : -1, B->track ? atomic_load(&((Track *)B->track)->wave_cols) : 0,
-        p, h, mono_st_sig(), mono_room_nimg(), mono_room_nimg() ? mono_room_px(0)[1000] & 0xf8fcf8 : 0, g_nlib);
+        p, h, mono_st_sig(), mono_room_nimg(), mono_room_nimg() ? mono_room_px(0)[1000] & 0xf8fcf8 : 0, g_nlib, room_sound_ms(), atomic_load(&AU.late));
 }

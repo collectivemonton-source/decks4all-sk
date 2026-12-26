@@ -1216,7 +1216,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int frames = len / ((g_eng.float_out ? 4 : 2) * ch);
     if (frames > 8192) frames = 8192;
     engine_render(g_mix, frames);
-    if (room_guest()) memset(g_mix, 0, sizeof *g_mix * 2 * frames);      /* ROOM_V1: only the host sounds */
+    if (room_guest()) room_audio_pull(g_mix, frames, g_eng.rate); else room_audio_push(g_mix, frames);      /* ROOM_V1: a room has one sound, the host's */
     if (ch == 2 && g_eng.out_mode != OUT_SPLIT && !g_eng.master_mono) {
         to_device(stream, g_mix, frames * 2, g_eng.float_out);          /* the plain case: no copy */
     } else {

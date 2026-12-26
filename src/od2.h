@@ -1240,7 +1240,7 @@ int  mono_vr_touch(int *x, int *y, int what);
 int  mono_vr_dragging(int *x, int *y);
 void mono_vr_pose(float x, float y, float z, float w);
 void mono_vr_ppm(float ppm);
-void mono_vr_look(float yaw, float pitch);
+void mono_vr_look(float yaw, float pitch); void mono_vr_log(void);
 void mono_vr_lost(void);
 int  mono_feed_on(void);                         /* FEED_V1: phone: the clean feed fills the screen */
 void mono_feed_toggle(void);

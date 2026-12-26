@@ -2016,6 +2016,7 @@ static void run_cmd(const char *c) {
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
     else if (IS("vr")) { if (!g_shot_s) screenshot("/dev/null"); if (!mono_vr_on() == !!(int)v) mono_vr_toggle(g_shot_r); }   /* CARDBOARD_V1 tests */
+    else if (IS("vrstate")) mono_vr_log();
     else if (IS("vrlook") && eq) { float a = 0, b = 0; sscanf(eq + 1, "%f/%f", &a, &b); mono_vr_look(a, b); }
     else if (IS("gaze") && eq) { int x = 0, y = 0; float s = 0; sscanf(eq + 1, "%d/%d/%f", &x, &y, &s); mono_vr_gaze_at(x, y, s); }   /* GAZE_V1 tests */
     else if (IS("room") && eq) {                          /* ROOM_V1 tests: room=host/1234, room=join/ip/port/1234, room=look, room=leave */
@@ -2025,6 +2026,7 @@ static void run_cmd(const char *c) {
         else if (!strcmp(eq + 1, "look")) room_look(1);
         else if (!strcmp(eq + 1, "leave")) room_leave();
         else if (!strcmp(eq + 1, "dump")) room_dump();
+        else if (!strcmp(eq + 1, "sound")) room_sound_set(!room_sound());
         else if (!strcmp(eq + 1, "state")) { char b[256]; room_state(b, sizeof b); od2_log("room: %s", b); }
         else if (sscanf(eq + 1, "load/%d/%d", &port, (int *)ip) == 2) { snprintf(pw, sizeof pw, "room:%d", *(int *)ip); mono_load_path(port, pw); }
     }
