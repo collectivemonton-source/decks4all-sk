@@ -1230,6 +1230,10 @@ void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (
 int  mono_clean_open(void);
 /* CARDBOARD_V1: the app in a phone headset (monolith_vr.inc) */
 const uint32_t *mono_pixels(int *w, int *h);     /* the visual as it is now, ARGB */
+void mono_balls(int on);                         /* BALLS_V1: paint the three spheres of the headset */
+const uint32_t *mono_ball_pixels(int s);
+int  mono_st_ball(int i);
+void mono_st_ball_set(int i, int s);
 int  mono_vr_on(void);
 void mono_vr_toggle(SDL_Renderer *r);
 void mono_vr_frame(SDL_Renderer *r);             /* draws one frame: normal, or split for the headset */

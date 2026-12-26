@@ -22,7 +22,7 @@ VERSION = 1.34
 SRC = src/main.c src/engine.c src/groove.c src/kits.c src/sampler.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c src/key.c \
       src/stems.c src/automix.c src/sets.c src/cover.c src/link.c src/dvs.c src/rekordbox.c src/playlist.c third_party/yxml/yxml.c third_party/xwax/lut.c third_party/xwax/timecoder.c src/fxhost.c src/monolith.c
-HDR = src/groove_snd.inc src/groove_inst.inc src/monolith_rack.inc src/monolith_kits.inc src/monolith_gamepad.inc src/monolith_macros.inc src/monolith_controls.inc src/monolith_stack.inc src/monolith_visual.inc src/link_cache.inc src/monolith_ui.inc src/monolith_dj.inc src/monolith_tabs.inc third_party/stb_image.h src/od2.h src/plat.h src/fxhost.h third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
+HDR = src/monolith_vr.inc src/groove_snd.inc src/groove_inst.inc src/monolith_rack.inc src/monolith_kits.inc src/monolith_gamepad.inc src/monolith_macros.inc src/monolith_controls.inc src/monolith_stack.inc src/monolith_visual.inc src/link_cache.inc src/monolith_ui.inc src/monolith_dj.inc src/monolith_tabs.inc third_party/stb_image.h src/od2.h src/plat.h src/fxhost.h third_party/yxml/yxml.h $(wildcard third_party/xwax/*.h)
 
 CFLAGS  ?= -O3
 CFLAGS  += -Ithird_party/clap/include -fno-math-errno -std=gnu11 -Wall -Wno-misleading-indentation -Wno-unused-function
