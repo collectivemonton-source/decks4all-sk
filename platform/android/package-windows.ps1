@@ -32,7 +32,7 @@ foreach($abi in $Abis.Split(',')){
   Pop-Location
   Run "strip $abi" { & "$bin\llvm-strip.exe" --strip-unneeded "$lib\libmain.so" "$lib\libSDL2.so" }
 }
-Copy-Item "$PSScriptRoot\icon.png" "$w\res\drawable\icon.png"
+Remove-Item "$w\res\drawable\*"; Copy-Item "$PSScriptRoot\res\drawable\*" "$w\res\drawable"
 Copy-Item -Recurse "$root\kits" "$apk\assets\files\kits"; Copy-Item -Recurse "$PSScriptRoot\files\*" "$apk\assets\files"
 Copy-Item "$PSScriptRoot\worlds\web\*" "$apk\assets\web"
 Copy-Item "$root\THIRD_PARTY.md","$root\LICENSE","$root\assets\OFL.txt","$root\cross\LICENSE-SDL2.txt","$root\assets\decks4all-splash.png" "$apk\assets"
@@ -52,5 +52,6 @@ $v=[regex]::Match((Get-Content "$PSScriptRoot\AndroidManifest.xml" -Raw),'versio
 $out="$root\dist\MONOLITH-android-$v.apk"; New-Item -ItemType Directory -Force "$root\dist" | Out-Null
 Run 'align' { & "$bt\zipalign.exe" -P 16 -f 4 "$w\base.apk" "$w\aligned.apk" }
 Run 'sign' { & "$bt\apksigner.bat" sign --ks $Key --ks-pass "pass:$KeyPass" --out $out "$w\aligned.apk" }
+Run 'badging' { & "$bt\aapt2.exe" dump badging $out | Select-String 'package:|launchable|native-code' }
 Run 'verify' { & "$bt\apksigner.bat" verify $out }
 Write-Output "APK $out $((Get-Item $out).Length) bytes"
