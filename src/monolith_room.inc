@@ -1,7 +1,7 @@
 /* ROOM_V1: the ROOM panel, opened from the MONOLITH name in the corner. Included by monolith_tabs.inc.
  * HOST A ROOM (a 4-digit password) or JOIN A ROOM (the list, then the password). Digits only and big
  * targets: it has to work by touch, with the pad and by looking. */
-enum { RA_CLOSE, RA_HOST, RA_JOIN, RA_PICK, RA_KEY, RA_DEL, RA_GO, RA_LEAVE, RA_BACK, RA_SOUND };
+enum { RA_CLOSE, RA_HOST, RA_JOIN, RA_PICK, RA_KEY, RA_DEL, RA_GO, RA_LEAVE, RA_BACK, RA_SOUND, RA_PHONES };
 enum { RS_MENU, RS_HOSTPW, RS_LIST, RS_JOINPW };
 static struct { int step, pick; char pw[5]; } g_rm;
 static void room_open(void) { g_room_open = 1; g_rm.step = RS_MENU; g_gp.has = 0; g_gp.fx = UX(440); g_gp.fy = UY(300); }
@@ -27,6 +27,7 @@ static void room_tap(int act, int n) {
         if (g_rm.step == RS_HOSTPW) room_host(g_rm.pw); else room_join(g_rm.pick, g_rm.pw);
         return;
     case RA_SOUND: room_sound_set(!room_sound()); return;
+    case RA_PHONES: g_eng.pfl[n] = !g_eng.pfl[n]; return;
     case RA_LEAVE: room_leave(); g_rm.step = RS_MENU; return;
     }
 }
@@ -64,11 +65,15 @@ static void draw_room(void) {
     }
     if (role == ROOM_GUEST) {
         snprintf(s, sizeof s, "YOU ARE IN THE ROOM OF %s", room_person(0)); text(F_BOLD, UF(28), UX(120), UY(196), WHITE_, s);
-        int ms = room_ping(); if (ms >= 0) { snprintf(s, sizeof s, "PING %d MS", ms); text(F_BOLD, UF(48), UX(120), UY(260), MONO_OR, s); }
-        text(F_SEMI, UF(22), UX(120), UY(350), WHITE_, "WHAT YOU MOVE MOVES THERE. THE SOUND OF THE HOST PLAYS HERE TOO, A MOMENT LATER.");
-        dj_btn(UX(120), UY(400), UX(404), UY(84), room_sound(), MONO_OR, room_sound() ? "SOUND HERE: ON" : "SOUND HERE: OFF", UF(26), HT_ROOM, RA_SOUND, 0);
+        int ms = room_ping(); if (ms >= 0) { snprintf(s, sizeof s, "PING %d MS", ms); text_r(F_BOLD, UF(28), UX(1136), UY(196), MONO_OR, s); }
+        text(F_SEMI, UF(22), UX(120), UY(236), DJ_DIM, "THE CROWD HEARS THE HOST. THIS DEVICE IS YOUR HEADPHONES.");
+        dj_btn(UX(120), UY(280), UX(404), UY(84), room_sound(), MONO_OR, room_sound() ? "SOUND HERE: ON" : "SOUND HERE: OFF", UF(26), HT_ROOM, RA_SOUND, 0);
         int sm = room_sound_ms(); if (sm >= 0) snprintf(s, sizeof s, "%d MS BEHIND THE HOST", sm); else snprintf(s, sizeof s, "NO SOUND FROM THE HOST YET. IT NEEDS THIS VERSION TOO.");
-        if (room_sound()) text(F_SEMI, UF(20), UX(556), UY(430), DJ_DIM, s);
+        if (room_sound()) {
+            text(F_SEMI, UF(20), UX(556), UY(310), DJ_DIM, s);
+            for (int k = 0; k < 2; k++) dj_btn(UX(120 + 208 * k), UY(388), UX(196), UY(112), g_eng.pfl[k], WHITE_, k ? "PHONES R" : "PHONES L", UF(26), HT_ROOM, RA_PHONES, k);
+            dj_slider(UX(556), UY(388), UX(404), UY(112), "CUE / MAIN MIX", g_set.cue_mix / 100.f, NULL, HT_AMIX, 0);
+        }
         dj_btn(UX(120), UY(520), UX(404), UY(84), 0, WHITE_, "LEAVE", UF(26), HT_ROOM, RA_LEAVE, 0);
         dj_btn(UX(556), UY(520), UX(404), UY(84), 1, MONO_OR, "PLAY", UF(28), HT_ROOM, RA_CLOSE, 0);
         return;

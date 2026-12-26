@@ -46,6 +46,7 @@ Engine g_eng;
 static char   g_msg[160];
 static float  g_win[WS_N];
 static float  g_mix[8192 * 2];
+static float  g_pre[2][8192 * 2];      /* ROOM_V1: each deck before its fader, for the headphones of the guests */
 static float  g_cue[8192 * 2];                 /* headphone cue mix of the last render */
 static float  g_out[8192 * 8];                 /* arranged for the device's channels */
 const char *OUT_MODE_NAMES[NOUTMODES] = { "STEREO MASTER", "SPLIT CUE (L master, R cue)", "4-CHANNEL INTERFACE", "TWO DEVICES" };
@@ -894,6 +895,7 @@ void engine_render(float *out, int frames) {
         float *o = out + off * 2, *q = g_cue + off * 2;
         memset(o, 0, sizeof(float) * 2 * n);
         memset(q, 0, sizeof(float) * 2 * n);
+        memset(g_pre[0] + off * 2, 0, sizeof(float) * 2 * n); memset(g_pre[1] + off * 2, 0, sizeof(float) * 2 * n);
         if (layout_single_deck()) {
             sync_update(&g_eng.deck[0], &g_eng.deck[1]);
             /* A master hand-off is the network equivalent of pressing SYNC
@@ -937,6 +939,7 @@ void engine_render(float *out, int frames) {
             fxhost_process(k, db, n, bpm, ph0);            /* FXHOST_V1: freeze + CLAP insert */
             hpf_run(d, db, n, g_eng.rate);
             /* headphone cue: after the FX, before the channel fader */
+            memcpy(g_pre[k] + off * 2, db, sizeof(float) * 2 * n);
             float pt = g_eng.pfl[k] ? 1.f : 0.f, pg = g_eng.pfl_g[k];
             if (pt > 0 || pg > 0) {
                 float st = 1.f / (0.005f * g_eng.rate);
@@ -1216,7 +1219,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int frames = len / ((g_eng.float_out ? 4 : 2) * ch);
     if (frames > 8192) frames = 8192;
     engine_render(g_mix, frames);
-    if (room_guest()) room_audio_pull(g_mix, frames, g_eng.rate); else room_audio_push(g_mix, frames);      /* ROOM_V1: a room has one sound, the host's */
+    if (room_guest()) room_audio_pull(g_mix, frames, g_eng.rate); else room_audio_push(g_mix, g_pre[0], g_pre[1], frames);      /* ROOM_V1: a room has one sound, the host's */
     if (ch == 2 && g_eng.out_mode != OUT_SPLIT && !g_eng.master_mono) {
         to_device(stream, g_mix, frames * 2, g_eng.float_out);          /* the plain case: no copy */
     } else {

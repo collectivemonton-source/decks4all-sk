@@ -13,13 +13,14 @@ void mono_gamepad_toggle(void) {
 }
 static int gp_drag_kind(int k) {
     return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_ISYN || k == HT_SMAC || k == HT_MMAC
-        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF;
+        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF || k == HT_AMIX || k == HT_ALVL;
 }
 static float gp_get(const DjHit *h) {
     switch (h->kind) {
     case HT_KNOB: return dj_knob_get(h->a, h->b);
     case HT_FADER: return dj_fader_get(h->a);
     case HT_XF: return g_eng.xfade;
+    case HT_AMIX: return g_eng.cue_mix; case HT_ALVL: return g_eng.cue_level;
     case HT_808LVL: return f808_get();
     case HT_8SL: return t8_sl_get(h->a);
     case HT_ISL: { char id[24]; inst_id(id, sizeof id, h->a); return groove_param_get(id); }
@@ -37,6 +38,8 @@ static void gp_set(const DjHit *h, float v) {
     case HT_KNOB: g_knob_nosnap = 1; dj_knob_set(h->a, h->b, v); g_knob_nosnap = 0; break;
     case HT_FADER: dj_fader_set(h->a, v); break;
     case HT_XF: g_eng.xfade = v; break;
+    case HT_AMIX: g_set.cue_mix = (int)lroundf(v * 100); g_eng.cue_mix = v; break;
+    case HT_ALVL: g_set.cue_level = (int)lroundf(v * 100); g_eng.cue_level = v; break;
     case HT_808LVL: f808_set(v); break;
     case HT_8SL: t8_sl_set(h->a, v); break;
     case HT_ISL: inst_sl_set(h->a, v); break;

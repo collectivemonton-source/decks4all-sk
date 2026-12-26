@@ -159,7 +159,7 @@ static void dj_drawer(int k) {
     text_c(F_BOLD, UF(25), X + kw / 2.f, ky + UY(14), d->keylock ? BLACK_ : WHITE_, "KEY LOCK");
     text_c(F_SEMI, UF(18), X + kw / 2.f, ky + UY(48), d->keylock ? BLACK_ : (Col){ 170, 170, 170, 255 }, d->keylock ? "ON" : "OFF");
     dj_hit(X, ky, kw, kh, HT_DKEY, k, 0, 0);
-    int phx = X + W - kw, setup = g_eng.out_mode == OUT_STEREO, on = !setup && g_eng.pfl[k];
+    int phx = X + W - kw, setup = g_eng.out_mode == OUT_STEREO && !room_phones(), on = !setup && g_eng.pfl[k];
     tr_box(phx, ky, kw, kh, on, WHITE_);
     { Col ic = on ? BLACK_ : WHITE_; int cx = phx + UX(36), cy = ky + UY(44), r = UY(17);
       col(ic); for (int a = 0; a <= 40; a++) { double t = M_PI + M_PI * a / 40.0; fill(cx + (int)(r * cos(t)) - 1, cy + (int)(r * sin(t)) - 1, UY(4), UY(4)); }
@@ -203,7 +203,7 @@ static int transport_touch_down(DjHit *h, int x, int y) {
         g_tr.arm_ms[k] = 0; ss_load_row(r, k); return 1; }
     case HT_DKEY: deck_keylock_toggle(d); return 1;
     case HT_DPH:
-        if (g_eng.out_mode == OUT_STEREO) { audio_open(); return 1; }
+        if (g_eng.out_mode == OUT_STEREO && !room_phones()) { audio_open(); return 1; }
         g_eng.pfl[k] = !g_eng.pfl[k]; return 1;
     case HT_DBLK: return 1;
     }
