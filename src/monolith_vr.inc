@@ -13,12 +13,12 @@
 #define VR_UIH 720
 #define VR_BAR 84                     /* strip with the look-at tiles */
 #define VR_R0  2.2f                   /* metres at which SCREEN SIZE is true: farther away it looks smaller */
-enum { VO_SEP, VO_SIZE, VO_CURVE, VO_ZOOM, VO_SHIFT, VO_PITCH, VO_LED, VO_GAZE, VO_DIST, VO_PIC, VO_MIRROR, VO_N };
+enum { VO_SEP, VO_SIZE, VO_CURVE, VO_ZOOM, VO_SHIFT, VO_PITCH, VO_LED, VO_GAZE, VO_DIST, VO_PIC, VO_MIRROR, VO_LOW, VO_N };
 static const struct { const char *name, *unit; float lo, hi, step, def; } VOPT[VO_N] = {
     { "EYE DISTANCE", "mm", 40, 72, 1, 62 }, { "VIEW SIZE", "mm", 36, 70, 1, 60 }, { "LENS CURVE", "%", 0, 200, 10, 100 },
     { "SCREEN SIZE", "deg", 50, 110, 5, 90 }, { "CENTER", "mm", -12, 12, .5f, 0 },
-    { "PIXEL SIZE", "deg", .5f, 6, .25f, 1 }, { "PIXEL LIGHT", "%", 30, 100, 5, 100 },
-    { "LOOK TO PRESS", "s", 0, 3, .2f, 1.2f }, { "SCREEN DISTANCE", "m", 1.6f, 6, .2f, 3 }, { "PICTURE SIZE", "deg", 40, 180, 10, 90 }, { "KALEIDOSCOPE", "", 0, 1, 1, 1 } };   /* the 360 picture; light = how much of each pixel is lit */
+    { "PIXEL SIZE", "deg", .25f, 6, .25f, .5f }, { "PIXEL LIGHT", "%", 30, 100, 5, 100 },
+    { "LOOK TO PRESS", "s", 0, 3, .2f, 1.2f }, { "SCREEN DISTANCE", "m", 1.6f, 6, .2f, 3 }, { "PICTURE SIZE", "deg", 40, 180, 10, 90 }, { "KALEIDOSCOPE", "", 0, 1, 1, 1 }, { "LOOK DOWN", "deg", 0, 40, 2, 18 } };   /* the 360 picture; light = how much of each pixel is lit */
 static struct {
     int on, panel, set, tap, tile;    /* panel: 0 = only the visual; tap: finger down on the glass; tile: looked at */
     float v[VO_N], ppm;               /* ppm: screen pixels per mm */
@@ -52,13 +52,14 @@ static void vr_pitch(float *v, float a) { float c = cosf(a), s = sinf(a), y = v[
 #define VR_HOLD 1.3
 /* Monton 12-26: "arrastrar la ventana y si te quedas quieto, se recentra". Pressing RECENTER takes the window,
  * it comes to the dot and goes where you look, up and down too; head still for VR_HOLD seconds = it stays there. */
+static float vr_low(void);
 static void vr_carry(double now) {
     static double last; float dt = (float)(now - last); last = now; if (dt > .1f) dt = .1f;
     if (vr_dot(g_vr.fwd, g_vr.still) < .99905f) { memcpy(g_vr.still, g_vr.fwd, 12); g_vr.still_t = now; }     /* 2.5 degrees */
     float k = 1 - expf(-dt * 9), y = atan2f(g_vr.fwd[0], -g_vr.fwd[2]) - g_vr.yaw0, p = asinf(fmaxf(-1, fminf(1, g_vr.fwd[1])));
     y -= 2 * (float)M_PI * roundf(y / (2 * (float)M_PI)); p = fmaxf(-1.05f, fminf(1.05f, p));                 /* 60 degrees up or down */
     if (hypotf(g_vr.fwd[0], g_vr.fwd[2]) > .2f) g_vr.yaw0 += y * k;
-    g_vr.pit0 += (p - g_vr.pit0) * k;
+    g_vr.pit0 += (p + vr_low() - g_vr.pit0) * k;
     if (now - g_vr.still_t >= VR_HOLD) { g_vr.grab = 0; g_vr.tile = -1; g_vr.tile_t = now; }
 }
 static void vr_head(void) {
@@ -76,12 +77,14 @@ static void vr_head(void) {
     vr_pitch(g_vr.fwd, g_vr.pit0); vr_pitch(g_vr.up, g_vr.pit0); vr_pitch(g_vr.right, g_vr.pit0);
 }
 
-static void vr_path(char *p, size_t n) { snprintf(p, n, "%s/cardboard2.txt", od2_data_dir()); }
+static void vr_path(char *p, size_t n) { snprintf(p, n, "%s/cardboard3.txt", od2_data_dir()); }
 static void vr_load(void) {
     for (int i = 0; i < VO_N; i++) g_vr.v[i] = VOPT[i].def;
-    char p[1100]; vr_path(p, sizeof p); FILE *f = fopen(p, "r"); if (!f) return;
+    char p[1100]; vr_path(p, sizeof p); FILE *f = fopen(p, "r"); int old = !f;
+    if (old) { snprintf(p, sizeof p, "%s/cardboard2.txt", od2_data_dir()); f = fopen(p, "r"); }     /* 0.5.2: all but the LEDs, which are finer now */
+    if (!f) return;
     for (int i = 0; i < VO_N; i++) { float x; if (fscanf(f, "%f", &x) == 1 && x >= VOPT[i].lo && x <= VOPT[i].hi) g_vr.v[i] = x; }
-    fclose(f);
+    fclose(f); if (old) g_vr.v[VO_PITCH] = VOPT[VO_PITCH].def;
 }
 static void vr_save(void) {
     char p[1100]; vr_path(p, sizeof p); FILE *f = fopen(p, "w"); if (!f) return;
@@ -140,14 +143,18 @@ static void vr_mesh(SDL_Texture *t, int nx, int ny) {
 }
 #define VR_R (g_vr.panel ? g_vr.v[VO_DIST] : VR_R0)   /* metres to the screen; with the decks away its tiles stay under the picture */
 /* the curved screen: u, v 0..1 over the texture (UI + strip) */
+/* Monton 12-26: "es más fácil mirar hacia abajo... como si estuviera viendo el deck". The decks hang LOOK DOWN
+ * degrees under the middle of the picture, leaning so they still face the eyes. */
+static float vr_low(void) { return g_vr.panel ? g_vr.v[VO_LOW] * (float)M_PI / 180 : 0; }
 static float vr_width(void) { return fminf(g_vr.v[VO_ZOOM] * VR_R0 / VR_R, 120) * (float)M_PI / 180; }
 static void vr_panel_pt(float u, float v, float p[3]) {
     float w = vr_width(), a = (u - .5f) * w, full = (float)(VR_UIH + VR_BAR) / VR_UIW * w * VR_R, top = (float)VR_UIH / VR_UIW * w * VR_R * .5f;
-    p[0] = sinf(a) * VR_R; p[1] = top - v * full; p[2] = -cosf(a) * VR_R;
+    p[0] = sinf(a) * VR_R; p[1] = top - v * full; p[2] = -cosf(a) * VR_R; vr_pitch(p, vr_low());
 }
 static int vr_gaze(int *x, int *y) {
-    float l = hypotf(g_vr.fwd[0], g_vr.fwd[2]); if (l < .05f) return 0;
-    float u = atan2f(g_vr.fwd[0], -g_vr.fwd[2]) / vr_width() + .5f, h = g_vr.fwd[1] / l * VR_R;
+    float f[3]; memcpy(f, g_vr.fwd, 12); vr_pitch(f, -vr_low());
+    float l = hypotf(f[0], f[2]); if (l < .05f) return 0;
+    float u = atan2f(f[0], -f[2]) / vr_width() + .5f, h = f[1] / l * VR_R;
     float w = vr_width() * VR_R / VR_UIW, v = (VR_UIH * w * .5f - h) / w;
     *x = (int)(u * VR_UIW); *y = (int)v;
     return u >= 0 && u < 1 && v >= 0 && v < VR_UIH + VR_BAR;
@@ -199,18 +206,18 @@ static void vr_strip(double now) {
  * smaller sphere. KALEIDOSCOPE fills the rest with mirror images of it.
  * The LED screen is drawn once a frame into a texture of about the size it has on the glass
  * (one cell = one LED and its thin black line), and a mesh wraps that around. */
-enum { LED_MAX = 180, DOME_N = 72 };
+enum { LED_MAX = 384, DOME_N = 72 };
 static struct { SDL_Texture *px, *led; int nx, ny, cell; } g_led;
 static void vr_led_drop(void) { if (g_led.px) SDL_DestroyTexture(g_led.px); if (g_led.led) SDL_DestroyTexture(g_led.led); memset(&g_led, 0, sizeof g_led); }
 static void vr_led(void) {                                       /* before the eyes: the screen, flat */
-    /* a grid too fine for the glass turns into moire: no LED gets smaller than 6 points of it, and the
-     * texture is a little coarser than the glass, so that it is always enlarged and its lines stay soft */
+    /* a grid too fine for the glass turns into moire: no LED gets smaller than 3 points of it, the line between
+     * them fades as they get small (as on the flat screen), and the texture is a little coarser than the glass,
+     * so that it is enlarged and stays soft. An LED covers whole pixels of the visual, all the same number. */
     float glass = g_vr.v[VO_PIC] * 40 * g_ve.ppm * (float)M_PI / 180;
-    int nx = (int)lroundf(90 / g_vr.v[VO_PITCH]), ny, w, h; if ((float)nx > glass / 6) nx = (int)(glass / 6);
-    if (nx > LED_MAX) nx = LED_MAX;
-    if (nx < 16) nx = 16;
-    ny = (nx * 9 + 8) / 16;
-    int cell = (int)(glass / (float)nx * .8f); if (cell < 4) cell = 4; if (cell > 16) cell = 16;
+    int w, h; const uint32_t *px = mono_pixels(&w, &h);
+    int k = (int)lroundf((float)w * g_vr.v[VO_PITCH] / 90); while (k < 24 && (k < 1 || w % k || h % k || w / k > LED_MAX || (float)k * glass / (float)w < 3)) k++;
+    int nx = w / k, ny = h / k;
+    int cell = (int)(glass / (float)nx * .8f); if (cell < 3) cell = 3; if (cell > 16) cell = 16;
     if (!g_led.led || g_led.nx != nx || g_led.cell != cell) {
         vr_led_drop(); g_led.nx = nx; g_led.ny = ny; g_led.cell = cell;
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0"); g_led.px = SDL_CreateTexture(R, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, nx, ny);
@@ -218,7 +225,7 @@ static void vr_led(void) {                                       /* before the e
         if (!g_led.px || !g_led.led) { od2_log("cardboard picture: %s", SDL_GetError()); vr_led_drop(); return; }
         SDL_SetTextureBlendMode(g_led.px, SDL_BLENDMODE_NONE); SDL_SetTextureBlendMode(g_led.led, SDL_BLENDMODE_NONE);
     }
-    static uint32_t out[LED_MAX * LED_MAX]; const uint32_t *px = mono_pixels(&w, &h);
+    static uint32_t out[LED_MAX * LED_MAX];
     for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {  /* each LED: the mean of what it covers */
         int x0 = x * w / nx, x1 = (x + 1) * w / nx, y0 = y * h / ny, y1 = (y + 1) * h / ny; unsigned r = 0, g = 0, b = 0, c = 0;
         for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) { uint32_t q = px[yy * w + xx]; r += q >> 16 & 255; g += q >> 8 & 255; b += q & 255; c++; }
@@ -230,7 +237,8 @@ static void vr_led(void) {                                       /* before the e
     static SDL_Rect q[LED_MAX * 2];
     for (int x = 0; x < nx; x++) q[n++] = (SDL_Rect){ x * cell, 0, ln, ny * cell };
     for (int y = 0; y < ny; y++) q[n++] = (SDL_Rect){ 0, y * cell, nx * cell, ln };
-    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE); SDL_SetRenderDrawColor(R, 0, 0, 0, 255); SDL_RenderFillRects(R, q, n); SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+    float dark = (glass / (float)nx - 1) / 7; dark = dark < .25f ? .25f : dark > 1 ? 1 : dark;
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND); SDL_SetRenderDrawColor(R, 0, 0, 0, (Uint8)(255 * dark)); SDL_RenderFillRects(R, q, n);
     SDL_SetRenderTarget(R, NULL);
 }
 /* the mesh's lines along one side, in pictures (-1..1 is the one ahead): every picture edge is one of them, so each cell lies in one mirror image */
@@ -313,7 +321,7 @@ static void vr_glass_ui(void) {
     }
     col(BLACK_); fill(gx - u / 5, gy - u / 5, u * 2 / 5, u * 2 / 5);
     if (g_vr.set) {
-        int w = u * 24, x = (g_vr.w - w) / 2, y = u * 3, h = u * 5 / 3; char s[40];
+        int w = u * 24, x = (g_vr.w - w) / 2, y = u * 3, h = u * 3 / 2; char s[40];
         col(BLACK_); fill(x, y, w, h * (VO_N + 1)); col(WHITE_); frame(x, y, w, h * (VO_N + 1));
         for (int i = 0; i < VO_N; i++, y += h) {
             snprintf(s, sizeof s, "%g %s", g_vr.v[i], VOPT[i].unit); if (i == VO_MIRROR) snprintf(s, sizeof s, "%s", g_vr.v[i] > .5f ? "ON" : "OFF");
@@ -329,7 +337,7 @@ int mono_vr_touch(int *px, int *py, int what) {
     int u = vr_u(), x = *px, y = *py;
     if (what == 0) {
         if (g_vr.set) {
-            int h = u * 5 / 3, x0 = (g_vr.w - u * 24) / 2, i = y < u * 3 ? -1 : (y - u * 3) / h, rx = x - x0;
+            int h = u * 3 / 2, x0 = (g_vr.w - u * 24) / 2, i = y < u * 3 ? -1 : (y - u * 3) / h, rx = x - x0;
             if (rx < 0 || rx >= u * 24 || i < 0 || i > VO_N) { g_vr.set = 0; return 1; }
             if (i == VO_N) { if (rx < u * 12) { for (int k = 0; k < VO_N; k++) g_vr.v[k] = VOPT[k].def; vr_save(); } else g_vr.set = 0; return 1; }
             if (rx < u * 10) return 1;
