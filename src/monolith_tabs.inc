@@ -139,6 +139,8 @@ static int sx_thread(void *u) {
     if (!root || !root[0]) root = g_lib.root;
     char r[1024]; snprintf(r, sizeof r, "%s", root);
     sx_walk(r, 0);
+    const char *two = getenv("OD2_MUSIC2");                /* TWOROOTS_V1: a phone has two music folders, its own and the app's */
+    if (two && two[0] && strncmp(two, r, strlen(r))) sx_walk(two, 0);
     SDL_LockMutex(g_sx.mu); qsort(g_sx.e, g_sx.n, sizeof *g_sx.e, sx_cmp); SDL_UnlockMutex(g_sx.mu);
     atomic_store(&g_sx.done, 1);
     return 0;

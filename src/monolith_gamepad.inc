@@ -4,7 +4,7 @@
  * The focus moves over the touch targets of the screen: d-pad = nearest target that way,
  * A = choose (a fader: A enters, d-pad moves it, A leaves, B puts it back), B = up a level,
  * LB / RB = tabs. X, Y, LT, RT and the sticks keep their map. */
-static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp = { .on = 1 };   /* SELMODE_V1: selection mode from the start */
+static struct { int on, has, kind, a, b, edit; float fx, fy, orig; Uint32 card_ms, ms; float tfx[NTABS], tfy[NTABS]; int thas[NTABS]; } g_gp = { .on = 1 };   /* SELMODE_V1: selection mode from the start */
 int  mono_gamepad_on(void) { return g_gp.on; }
 void mono_gamepad_toggle(void) {
     g_gp.on = !g_gp.on; g_gp.edit = 0;
@@ -59,6 +59,7 @@ static int gp_find(void) {                     /* the focused target in this fra
     }
     return best;
 }
+void mono_gamepad_finger(void) { g_gp.ms = 0; }
 static void gp_take(int i) { DjHit *h = &g_djhit[i]; g_gp.has = 1; g_gp.kind = h->kind; g_gp.a = h->a; g_gp.b = h->b; g_gp.fx = h->x + h->w / 2.f; g_gp.fy = h->y + h->h / 2.f; }
 /* GPLIST_V1 (Monton 12-25 "hay que resolver el scroll", "con botón"): up / down on a list row walks the
  * list itself and scrolls it, so rows below the visible ones are reached; past the ends it moves on as usual.
@@ -119,7 +120,7 @@ static int g_gp_jump = -1;
 void mono_gamepad_release(int b) { if (b == B_Y) g_gp_jump = -1; }
 int mono_gamepad_press(int b) {
     if (!g_gp.on) return 0;
-    g_gp.card_ms = 0;
+    g_gp.card_ms = 0; g_gp.ms = SDL_GetTicks() | 1;
     if (((b >= B_UP && b <= B_RIGHT) || b == B_B || b == B_L1 || b == B_R1) && mono_vr_pad(1)) return 1;   /* VRPAD_V1: never move a focus nobody can see */
     if (b == B_X) { automix_toggle(); return 1; }   /* GPAUTOMIX_V1: the Ally's Y = AUTOMIX on / off (Monton 12-25) */
     if (b == B_Y) {                                 /* the Ally's X: skip 4 bars ahead on the deck that is playing, on the bar, faded */
@@ -159,7 +160,7 @@ int mono_gamepad_press(int b) {
         DjHit h = g_djhit[i]; gp_take(i);
         if (gp_drag_kind(h.kind)) { g_gp.orig = gp_get(&h); g_gp.edit = 1; return 1; }
         int cx = h.x + h.w / 2, cy = h.y + h.h / 2;
-        mono_dj_touch(cx, cy, 0); mono_dj_touch(cx, cy, 2);
+        mono_dj_touch(cx, cy, 0); mono_dj_touch(cx, cy, 2); g_gp.ms = SDL_GetTicks() | 1;
         return 1; }
     case B_A: return gp_back();                       /* the Ally's B: back */
     }
@@ -179,8 +180,20 @@ int mono_gamepad_stick(const float *st) {
     return 1;
 }
 static void gp_frame(int x, int y, int w, int h, int t, Col c) { col(c); fill(x, y, w, t); fill(x, y + h - t, w, t); fill(x, y, t, h); fill(x + w - t, y, t, h); }
+/* the chip between the header and the tabs: what the pad does. On a phone it is there only with a pad connected, and a tap changes it. */
+static void gp_chip(void) {
+    const Col FOC = { 0xd8, 0xff, 0x3e, 255 }, off = { 200, 200, 200, 255 }, c = g_gp.on ? FOC : off;
+    int phone = mono_vr_button(), cx = dj_vr_button() ? 231 : 480;   /* the CARDBOARD button keeps its place on a phone */
+    if (phone && !mono_pad_here() && !getenv("OD2_TEST")) return;
+    text_flush();
+    col(BLACK_); fill(UX(cx), UY(4), UX(82), UY(72)); gp_frame(UX(cx), UY(4), UX(82), UY(72), UX(3), c);
+    text_c(F_BOLD, UF(15), UX(cx + 41), UY(18), c, g_gp.on ? "SELECT" : "HOTKEYS"); text_c(F_BOLD, UF(15), UX(cx + 41), UY(42), c, "MODE");
+    if (phone && !mono_vr_on()) dj_hit(UX(cx), UY(4), UX(82), UY(72), HT_GPMODE, 0, 0, 0);
+}
 static void draw_gamepad(void) {
-    if (!g_gp.on) return;
+    int phone = mono_vr_button();
+    if (phone) gp_chip();
+    if (!g_gp.on || (phone && !g_gp.ms)) return;    /* on a phone the frame comes with the first press of a pad, a finger puts it away */
     text_flush();                                   /* the frame and cards lie over the labels under them */
     if (!g_gp.has && g_ndjhit) { g_gp.fx = SCREEN_W / 2.f; g_gp.fy = SCREEN_H / 3.f; int i = gp_find(); if (i >= 0) gp_take(i); }
     int i = gp_find();
@@ -202,10 +215,7 @@ static void draw_gamepad(void) {
             text_c(F_SEMI, UF(13), bx + bw / 2.f, by + bh - UY(24), WHITE_, "D-PAD OR STICKS MOVE  A KEEPS  B UNDO");
         }
     }
-    /* a chip between the header and the tabs */
-    int cx = dj_vr_button() ? 231 : 480;            /* the CARDBOARD button keeps its place on a phone */
-    col(BLACK_); fill(UX(cx), UY(4), UX(82), UY(72)); gp_frame(UX(cx), UY(4), UX(82), UY(72), UX(3), FOC);
-    text_c(F_BOLD, UF(15), UX(cx + 41), UY(18), FOC, "SELECT"); text_c(F_BOLD, UF(15), UX(cx + 41), UY(42), FOC, "MODE");
+    if (!phone) gp_chip();
     if (g_gp.card_ms && SDL_GetTicks() - g_gp.card_ms < 4000) {
         cola(BLACK_, 184); fill(0, 0, SCREEN_W, SCREEN_H);
         int x = UX(380), y = UY(110), w = UX(520), h = UY(480);

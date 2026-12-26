@@ -127,11 +127,19 @@ static void pad_config(void) {
     g_inv[2] = envi("OD2_INVERT_RX", 0) ? -1 : 1; g_inv[3] = envi("OD2_INVERT_RY", 0) ? -1 : 1;
 }
 
+/* APAD_V1: on Android the pad comes straight from the activity (Player.java), not through SDL: on
+ * Monton's phone SDL never opened his Xbox pad and passed its buttons on as keys (SELECT = Escape = quit). */
+static _Atomic int g_ap_here, g_ap_ax[4]; static Uint32 g_ap_ev;
+void plat_pad_button(int b, int down) { if (!g_ap_ev || b < 0 || b >= B_COUNT) return; SDL_Event e; SDL_zero(e); e.type = g_ap_ev; e.user.code = b; e.user.data1 = down ? (void *)1 : NULL; SDL_PushEvent(&e); }
+void plat_pad_axis(int a, float v) { if (a >= 0 && a < 4) atomic_store(&g_ap_ax[a], (int)(v * 32767)); }
+void plat_pad_here(int on) { atomic_store(&g_ap_here, on); if (!on) { for (int a = 0; a < 4; a++) atomic_store(&g_ap_ax[a], 0); plat_pad_button(0, -1); } }
+
 static float g_fake_axis[4]; static int g_fake_on;   /* test mode: stickAx= etc. */
 static float axis(int a) {
     float v;
     if (g_fake_on) return g_fake_axis[a];
-    if (g_gc) {
+    if (atomic_load(&g_ap_here)) v = atomic_load(&g_ap_ax[a]) / 32767.f;
+    else if (g_gc) {
         static const SDL_GameControllerAxis ax[4] = { SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY,
                                                       SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY };
         v = SDL_GameControllerGetAxis(g_gc, ax[a]) / 32767.f;
@@ -468,7 +476,7 @@ const char *const SK_KEYS[SK_KROWS - 1][SK_KCOLS] = {
     { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" },
     { "a", "s", "d", "f", "g", "h", "j", "k", "l", "\xC3\xB1" },
     { "z", "x", "c", "v", "b", "n", "m", "-", "'", "." } };
-int sk_xbox(void) { return g_gc != NULL; }
+int sk_xbox(void) { return g_ap_here || g_gc != NULL; }
 /* SK_LOGIN_V1 shifted keys for the account screen (names and passwords need capitals and symbols) */
 const char *const SK_KEYS_UP[SK_KROWS - 1][SK_KCOLS] = {
     { "!", "@", "#", "$", "%", "&", "*", "(", ")", "_" },
@@ -2252,6 +2260,15 @@ static int run_test(void) {
 }
 
 /* CARDBOARD_V1: the button is there on Android; OD2_VR=1 / 0 forces it */
+/* PADS_V1: a phone can list other "controllers" (a fingerprint reader) before the real one */
+static void pad_let_go(void) { for (int b = 0; b < (int)(sizeof g_held / sizeof *g_held); b++) if (g_held[b]) release(b); }
+static void pad_use(SDL_JoystickID id) {
+    if (g_gc && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_gc)) == id) return;
+    SDL_GameController *c = SDL_GameControllerFromInstanceID(id); if (!c) return;
+    if (g_gc) pad_let_go();
+    g_gc = c; od2_log("pad: now %s", SDL_GameControllerName(c));
+}
+int mono_pad_here(void) { return atomic_load(&g_ap_here) || g_gc != NULL || g_joy != NULL; }
 int mono_vr_button(void) {
     static int on = -1;
     if (on < 0) {
@@ -2397,6 +2414,7 @@ int main(int argc, char **argv) {
     g_start = now_seconds();
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");   /* PADS_V1: on a phone the tilt was read as the sticks of a pad */
     SDL_SetHint(SDL_HINT_VIDEO_DOUBLE_BUFFER, "1");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");   /* CARDBOARD_V1: Back is a key for us */
     /* Pad: on ROCKNIX the launcher passes the firmware's own button map
@@ -2455,9 +2473,10 @@ int main(int argc, char **argv) {
     if (g_desktop) SDL_SetWindowMinimumSize(win, 360, 300);
     if (ui_init(r) != 0) { od2_log("ui init failed"); return 1; }
 
+    g_ap_ev = SDL_RegisterEvents(1); if (g_ap_ev == (Uint32)-1) g_ap_ev = 0;
     if (!g_pad_native) {
-        for (int i = 0; i < SDL_NumJoysticks() && !g_gc; i++)
-            if (SDL_IsGameController(i)) g_gc = SDL_GameControllerOpen(i);
+        for (int i = 0; i < SDL_NumJoysticks(); i++)
+            if (SDL_IsGameController(i)) { SDL_GameController *c = SDL_GameControllerOpen(i); if (!g_gc) g_gc = c; }   /* PADS_V1: all of them; the one being pressed is the pad */
         if (g_gc) {
             char *m = SDL_GameControllerMapping(g_gc);
             od2_log("pad: %s (game controller, by position)  mapping: %s", SDL_GameControllerName(g_gc), m ? m : "?");
@@ -2506,6 +2525,12 @@ int main(int argc, char **argv) {
                     } else if (e.window.windowID==SDL_GetWindowID(win)) QUIT("window closed");
                 }
                 break;
+            default:
+                if (g_ap_ev && e.type == g_ap_ev) {        /* APAD_V1 */
+                    if (!atomic_load(&g_ap_here)) { pad_let_go(); break; }
+                    g_ui.kb_hints = 0; if (e.user.data1) press(e.user.code); else if (g_held[e.user.code]) release(e.user.code);
+                }
+                break;
             case SDL_RENDER_TARGETS_RESET: case SDL_RENDER_DEVICE_RESET: ui_backdrop_lost(); mono_vr_lost(); break;
             case SDL_JOYBUTTONDOWN:
             case SDL_JOYBUTTONUP: {
@@ -2547,6 +2572,7 @@ int main(int argc, char **argv) {
                     [SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = B_L1 + 1, [SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = B_R1 + 1,
                     [SDL_CONTROLLER_BUTTON_DPAD_UP] = B_UP + 1, [SDL_CONTROLLER_BUTTON_DPAD_DOWN] = B_DOWN + 1,
                     [SDL_CONTROLLER_BUTTON_DPAD_LEFT] = B_LEFT + 1, [SDL_CONTROLLER_BUTTON_DPAD_RIGHT] = B_RIGHT + 1 };
+                if (e.type == SDL_CONTROLLERBUTTONDOWN) pad_use(e.cbutton.which);
                 if (!g_gc || e.cbutton.which != SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_gc))) break;
                 g_ui.kb_hints = 0;
                 int b = e.cbutton.button < SDL_CONTROLLER_BUTTON_MAX ? cb[e.cbutton.button] - 1 : -1;
@@ -2556,7 +2582,8 @@ int main(int argc, char **argv) {
             }
             case SDL_CONTROLLERAXISMOTION: {           /* analog triggers act as L2 / R2 */
                 static int tr[2];
-                if (!g_gc) break;
+                if (abs(e.caxis.value) > 20000) pad_use(e.caxis.which);
+                if (!g_gc || e.caxis.which != SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_gc))) break;
                 int k = e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? 0 : e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT ? 1 : -1;
                 if (k < 0) break;
                 int on = tr[k] ? e.caxis.value > 8000 : e.caxis.value > 16000;
@@ -2564,15 +2591,17 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_CONTROLLERDEVICEADDED:
-                if (!g_pad_native && !g_gc) {
-                    g_gc = SDL_GameControllerOpen(e.cdevice.which);
-                    if (g_gc) { if (g_joy) { SDL_JoystickClose(g_joy); g_joy = NULL; } ui_toast("Gamepad: %s", SDL_GameControllerName(g_gc)); }
+                if (!g_pad_native) {
+                    SDL_GameController *c = SDL_GameControllerOpen(e.cdevice.which);
+                    if (c && !g_gc) { g_gc = c; if (g_joy) { SDL_JoystickClose(g_joy); g_joy = NULL; } ui_toast("Gamepad: %s", SDL_GameControllerName(g_gc)); }
                 }
                 break;
             case SDL_CONTROLLERDEVICEREMOVED:
                 if (g_gc && e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_gc))) {
+                    pad_let_go();                          /* a button down when it went away must not stay down */
                     SDL_GameControllerClose(g_gc); g_gc = NULL; ui_toast("Gamepad disconnected");
-                }
+                    for (int i = 0; i < SDL_NumJoysticks() && !g_gc; i++) g_gc = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
+                } else { SDL_GameController *c = SDL_GameControllerFromInstanceID(e.cdevice.which); if (c) SDL_GameControllerClose(c); }
                 break;
             case SDL_DROPFILE:
                 if (e.drop.file) { drop_path(e.drop.file); SDL_free(e.drop.file); }
@@ -2611,6 +2640,7 @@ int main(int argc, char **argv) {
                 }
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     int second=e.button.windowID==0xf0de || (secondary && e.button.windowID==SDL_GetWindowID(secondary));
+                    if (e.type==SDL_MOUSEBUTTONDOWN) mono_gamepad_finger();
                     ui_screen(second);
                     int x=e.button.x,y=e.button.y,down=e.type==SDL_MOUSEBUTTONDOWN;
                     if (!second && g_ui.settings && down) {
@@ -2726,6 +2756,7 @@ int main(int argc, char **argv) {
                     b = e.key.keysym.sym == SDLK_z ? B_L3 : B_R3; break;
                 case SDLK_ESCAPE:                      /* key-down only; twice within 2 s */
                     if (e.type != SDL_KEYDOWN) break;
+                    if (mono_vr_button()) break;           /* a phone app is left with Home, never by a key */
                     if (now_seconds() - g_esc_t < 2.0) QUIT("ESC twice");
                     else { g_esc_t = now_seconds(); ui_toast("Press ESC again to quit"); }
                     break;

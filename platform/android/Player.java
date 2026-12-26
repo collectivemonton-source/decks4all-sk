@@ -66,8 +66,82 @@ public final class Player extends SDLActivity {
         }
         @Override public void onAccuracyChanged(Sensor s,int a) {}
     };
+    /* APAD_V1: a Bluetooth pad, read here and not by SDL (see main.c). No button of it leaves the app, except Home. */
+    private static native void padButton(int button,boolean down);
+    private static native void padAxes(float x,float y,float rx,float ry);
+    private static native void padHere(boolean here);
+    private int pad=-1; private final boolean[] held=new boolean[16];
+    private static boolean isPad(InputDevice d) {
+        if (d==null || d.getId()<0 || d.getName().startsWith("uinput")) return false;       /* the fingerprint reader says it is a joystick */
+        int s=d.getSources();
+        return (s & InputDevice.SOURCE_GAMEPAD)==InputDevice.SOURCE_GAMEPAD || (s & InputDevice.SOURCE_JOYSTICK)==InputDevice.SOURCE_JOYSTICK && d.getMotionRange(MotionEvent.AXIS_X)!=null;
+    }
+    private void padUse(int id) {
+        if (id==pad) return;
+        if (pad!=-1) { padHere(false); java.util.Arrays.fill(held,false); }
+        pad=id; padHere(id!=-1);
+        InputDevice d=id==-1 ? null : InputDevice.getDevice(id);
+        android.util.Log.i("MONOLITH","pad: "+(d==null ? "none" : d.getName()));
+        if (d!=null) say(d.getName().toUpperCase(java.util.Locale.ROOT)+" CONNECTED");
+    }
+    private void padFind() {
+        if (pad!=-1 && isPad(InputDevice.getDevice(pad))) return;
+        for (int id:InputDevice.getDeviceIds()) if (isPad(InputDevice.getDevice(id))) { padUse(id); return; }
+        padUse(-1);
+    }
+    private final android.hardware.input.InputManager.InputDeviceListener pads=new android.hardware.input.InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { padFind(); }
+        @Override public void onInputDeviceRemoved(int id) { padFind(); }
+        @Override public void onInputDeviceChanged(int id) { padFind(); }
+    };
+    private void padSet(int b,boolean down) { if (held[b]!=down) { held[b]=down; padButton(b,down); } }
+    private static int padCode(int key) {                  /* by position, like the handheld: B_A.. of od2.h */
+        switch (key) {
+        case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_DPAD_CENTER: return 1;
+        case KeyEvent.KEYCODE_BUTTON_B: return 0;
+        case KeyEvent.KEYCODE_BUTTON_X: return 3;
+        case KeyEvent.KEYCODE_BUTTON_Y: return 2;
+        case KeyEvent.KEYCODE_BUTTON_L1: return 4;
+        case KeyEvent.KEYCODE_BUTTON_R1: return 5;
+        case KeyEvent.KEYCODE_BUTTON_L2: return 6;
+        case KeyEvent.KEYCODE_BUTTON_R2: return 7;
+        case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_BACK: return 8;       /* some systems call the pad's View button Back */
+        case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_MENU: return 9;
+        case KeyEvent.KEYCODE_BUTTON_THUMBL: return 10;
+        case KeyEvent.KEYCODE_BUTTON_THUMBR: return 11;
+        case KeyEvent.KEYCODE_DPAD_UP: return 12;
+        case KeyEvent.KEYCODE_DPAD_DOWN: return 13;
+        case KeyEvent.KEYCODE_DPAD_LEFT: return 14;
+        case KeyEvent.KEYCODE_DPAD_RIGHT: return 15;
+        }
+        return -1;
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (!isPad(e.getDevice())) return super.dispatchKeyEvent(e);
+        int b=padCode(e.getKeyCode()); boolean down=e.getAction()==KeyEvent.ACTION_DOWN;
+        if (down && e.getRepeatCount()==0) { padUse(e.getDeviceId()); android.util.Log.i("MONOLITH","pad key "+e.getKeyCode()+" -> "+b); }
+        if (b>=0 && e.getRepeatCount()==0) padSet(b,down);
+        return true;
+    }
+    private static float first(MotionEvent e,int a,int b) { float v=e.getAxisValue(a); return v!=0 ? v : e.getAxisValue(b); }
+    private boolean trigger(int b,float v) { return held[b] ? v>.25f : v>.5f; }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        if ((e.getSource() & InputDevice.SOURCE_JOYSTICK)!=InputDevice.SOURCE_JOYSTICK || !isPad(e.getDevice())) return super.dispatchGenericMotionEvent(e);
+        if (e.getAction()!=MotionEvent.ACTION_MOVE) return true;
+        float hx=e.getAxisValue(MotionEvent.AXIS_HAT_X), hy=e.getAxisValue(MotionEvent.AXIS_HAT_Y), x=e.getAxisValue(MotionEvent.AXIS_X), y=e.getAxisValue(MotionEvent.AXIS_Y);
+        if (e.getDeviceId()!=pad) { if (Math.abs(hx)+Math.abs(hy)+Math.abs(x)+Math.abs(y)<.6f) return true; padUse(e.getDeviceId()); }
+        padAxes(x,y,e.getAxisValue(MotionEvent.AXIS_Z),e.getAxisValue(MotionEvent.AXIS_RZ));
+        boolean l=trigger(6,first(e,MotionEvent.AXIS_LTRIGGER,MotionEvent.AXIS_BRAKE)), r=trigger(7,first(e,MotionEvent.AXIS_RTRIGGER,MotionEvent.AXIS_GAS));
+        if (l!=lt) { lt=l; padSet(6,l); } if (r!=rt) { rt=r; padSet(7,r); }          /* only on a change: a pad may send its triggers as buttons too */
+        int h=(hy<-.5f?1:0)|(hy>.5f?2:0)|(hx<-.5f?4:0)|(hx>.5f?8:0);
+        for (int i=0;i<4;i++) if (((h^hat)>>i&1)!=0) padSet(12+i,(h>>i&1)!=0);
+        hat=h;
+        return true;
+    }
+    private boolean lt,rt; private int hat;
     @Override protected void onResume() {
         super.onResume();
+        ((android.hardware.input.InputManager)getSystemService(INPUT_SERVICE)).registerInputDeviceListener(pads,null); padFind();
         if (sensors==null) sensors=(SensorManager)getSystemService(SENSOR_SERVICE);
         Sensor s=sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
         if (s==null) s=sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
@@ -77,6 +151,8 @@ public final class Player extends SDLActivity {
         screenPpm((d.xdpi+d.ydpi)/2/25.4f);
     }
     @Override protected void onPause() {
+        ((android.hardware.input.InputManager)getSystemService(INPUT_SERVICE)).unregisterInputDeviceListener(pads);
+        if (pad!=-1) { padHere(false); java.util.Arrays.fill(held,false); pad=-1; lt=rt=false; hat=0; }     /* nothing stays pressed while we are away */
         if (sensors!=null) sensors.unregisterListener(head);
         super.onPause();
     }
@@ -116,14 +192,23 @@ public final class Player extends SDLActivity {
         if (checkSelfPermission(audioPermission())!=PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{audioPermission()},301);
     }
+    private static boolean hasSongs(File dir,int depth) {
+        File[] in=dir==null || depth>4 ? null : dir.listFiles();
+        if (in==null) return false;
+        for (File f:in) if (f.isFile() && f.getName().toLowerCase(java.util.Locale.ROOT).matches(".*\\.(mp3|flac|wav|ogg|m4a|aiff?|opus|aac)")) return true;
+        for (File f:in) if (f.isDirectory() && !f.getName().startsWith(".") && hasSongs(f,depth+1)) return true;
+        return false;
+    }
     @Override protected String[] getArguments() {
         File music=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
         File privateMusic=getExternalFilesDir(Environment.DIRECTORY_MUSIC);
         if (checkSelfPermission(audioPermission())!=PackageManager.PERMISSION_GRANTED && privateMusic!=null)
             music=privateMusic;
         unpackAll(privateMusic);
-        String[] own=music.list();
-        if ((own==null || own.length==0) && privateMusic!=null) music=privateMusic;
+        if (privateMusic!=null) {
+            nativeSetenv("OD2_MUSIC2",privateMusic.getAbsolutePath());
+            if (!hasSongs(music,0)) music=privateMusic;      /* a Music folder with other things in it hid the app's songs */
+        }
         nativeSetenv("OD2_KITS",getFilesDir().getAbsolutePath());
         nativeSetenv("OD2_MUSIC",music.getAbsolutePath());
         nativeSetenv("OD2_DATA",getFilesDir().getAbsolutePath());
@@ -132,8 +217,7 @@ public final class Player extends SDLActivity {
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
         if (code==301) {
             File shared=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC);
-            String[] in=results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED ? shared.list() : null;
-            if (in!=null && in.length>0) onNativeDropFile(shared.getAbsolutePath());
+            if (results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && hasSongs(shared,0)) onNativeDropFile(shared.getAbsolutePath());
         } else super.onRequestPermissionsResult(code,permissions,results);
     }
     /* ADDSONGS_V1: called from C. The picker opens on the phone's audio; the songs are copied into the app's own Music folder */

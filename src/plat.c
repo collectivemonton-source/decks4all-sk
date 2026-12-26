@@ -535,3 +535,11 @@ int plat_spawn(const char *const *argv) {
 #ifndef __ANDROID__
 int plat_add_songs(void) { return 0; }
 #endif
+
+#ifdef __ANDROID__
+/* APAD_V1: see main.c. b = our button codes (Player.java holds the map) */
+void plat_pad_button(int b, int down); void plat_pad_axis(int a, float v); void plat_pad_here(int on);
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_padButton(JNIEnv *env,jclass c,jint b,jboolean down) { (void)env; (void)c; plat_pad_button(b,down); }
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_padAxes(JNIEnv *env,jclass c,jfloat x,jfloat y,jfloat rx,jfloat ry) { (void)env; (void)c; plat_pad_axis(0,x); plat_pad_axis(1,y); plat_pad_axis(2,rx); plat_pad_axis(3,ry); }
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_padHere(JNIEnv *env,jclass c,jboolean on) { (void)env; (void)c; plat_pad_here(on); }
+#endif

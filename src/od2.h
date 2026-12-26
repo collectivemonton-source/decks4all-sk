@@ -834,7 +834,7 @@ int   monopad_hyper_held(int k);                           /* the edit held on d
 /* MONOPAD_V1 screens (monolith_macros.inc / monolith_controls.inc) */
 int   mono_macros_open(void); void mono_macros_toggle(void); int mono_macros_page(void);
 int   mono_controls_open(void); void mono_controls_button(int b); void mono_quit(void);
-void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); void mono_gamepad_release(int b); int mono_gamepad_editing(void); int mono_gamepad_stick(const float *st);
+void  mono_gamepad_finger(void); int mono_pad_here(void); void  mono_gamepad_toggle(void); int mono_gamepad_on(void); int mono_gamepad_press(int b); void mono_gamepad_release(int b); int mono_gamepad_editing(void); int mono_gamepad_stick(const float *st);
 void  monopad_hyper_info(int k, char *size, int sn, char *to, int tn, float *s01, float *t01);
 int         action_deck(int act);                         /* 0 A, 1 B, -1 neither */
 int         action_continuous(int act);
