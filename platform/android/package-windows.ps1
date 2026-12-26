@@ -35,7 +35,7 @@ foreach($abi in $Abis.Split(',')){
 Remove-Item "$w\res\drawable\*"; Copy-Item "$PSScriptRoot\res\drawable\*" "$w\res\drawable"
 Copy-Item -Recurse "$root\kits" "$apk\assets\files\kits"; Copy-Item -Recurse "$PSScriptRoot\files\*" "$apk\assets\files"
 Copy-Item "$PSScriptRoot\worlds\web\*" "$apk\assets\web"
-Copy-Item "$root\THIRD_PARTY.md","$root\LICENSE","$root\assets\OFL.txt","$root\cross\LICENSE-SDL2.txt","$root\assets\decks4all-splash.png" "$apk\assets"
+Copy-Item "$root\THIRD_PARTY.md","$root\LICENSE","$root\assets\OFL.txt","$root\cross\LICENSE-SDL2.txt","$PSScriptRoot\monolith-splash.png" "$apk\assets"
 if($Demo){ New-Item -ItemType Directory -Force "$apk\assets\music" | Out-Null; Copy-Item $Demo "$apk\assets\web\beat.mp3"; Copy-Item $Demo "$apk\assets\music\MNLTH_MAQUINA_ROTA_001_130_Am.mp3" }
 Run 'resources' { & "$bt\aapt2.exe" compile --dir "$w\res" -o "$w\res.zip" }
 Run 'manifest' { & "$bt\aapt2.exe" link -I $jar --manifest "$PSScriptRoot\AndroidManifest.xml" -o "$w\base.apk" "$w\res.zip" }

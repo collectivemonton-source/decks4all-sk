@@ -26,7 +26,6 @@ static const int EN_NM[EN_N] = { 0, 3, 4 };
 #define TF_N 8
 typedef struct {
     char name[24]; int eng, on, mode, freeze; float wet, p[6];
-    int ball;                        /* BALLS_V1: which sphere of the headset it paints: 0 far, 1 middle, 2 near */
     /* run state */
     uint32_t *hist, *prev, *tf;      /* datamosh history / previous input; time field ring */
     int tf_head, tf_count; double phase, trig_until, cyc;
@@ -45,7 +44,7 @@ static void layer_defaults(SLayer *L) { for (int i = 0; i < 6; i++) L->p[i] = i 
 static SLayer *stack_add(int eng, const char *name, float wet, int on) {
     if (g_nst >= ST_MAX) return NULL;
     SLayer *L = &g_st[g_nst++]; memset(L, 0, sizeof *L);
-    L->eng = eng; L->on = on; L->wet = wet; L->ball = (g_nst - 1) % 3; layer_defaults(L);
+    L->eng = eng; L->on = on; L->wet = wet; layer_defaults(L);
     snprintf(L->name, sizeof L->name, "%s", name ? name : EN_NAME[eng]);
     return L;
 }
@@ -84,7 +83,7 @@ static void stack_save(void) {
     for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i];
         fprintf(f, "layer\t%s\t%d\t%d\t%.3f\t%d\t%d", L->name, L->eng, L->on, L->wet, L->mode, L->freeze);
         for (int k = 0; k < 6; k++) fprintf(f, "\t%.4f", L->p[k]);
-        fprintf(f, "\nball\t%d\t%d\n", i, L->ball); }
+        fputc('\n', f); }
     for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) fprintf(f, "djlock\t%d\t%.4f\n", i, g_mono.ovr[i]);   /* AUTOSAVE_V1: locked DJ FX faders */
     fclose(f);
 }
@@ -94,7 +93,7 @@ static unsigned stack_sig(void) {
     unsigned h = 2166136261u; const unsigned char *b;
 #define SIG(x) do { b = (const unsigned char *)&(x); for (size_t z = 0; z < sizeof(x); z++) h = (h ^ b[z]) * 16777619u; } while (0)
     SIG(g_nst); SIG(g_djfx_on); SIG(g_djfx_wet); SIG(g_livel);
-    for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; SIG(L->name); SIG(L->eng); SIG(L->on); SIG(L->mode); SIG(L->freeze); SIG(L->wet); SIG(L->p); SIG(L->ball); }
+    for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; SIG(L->name); SIG(L->eng); SIG(L->on); SIG(L->mode); SIG(L->freeze); SIG(L->wet); SIG(L->p); }
     for (int i = 0; i < MO_N; i++) { int l = g_mono.lock[i]; SIG(l); if (l) SIG(g_mono.ovr[i]); }
 #undef SIG
     return h;
@@ -145,7 +144,6 @@ static int stack_read(const char *path) {
         if (sscanf(ln, "djfx\t%d\t%f", &g_djfx_on, &g_djfx_wet) == 2) continue;
         { int k, o; float v; if (sscanf(ln, "live\t%d\t%d\t%f", &k, &o, &v) == 3) { if (k >= 0 && k < 6) { g_livel[k].on = o; g_livel[k].wet = v; } continue; } }
         { int k; float v; if (sscanf(ln, "djlock\t%d\t%f", &k, &v) == 2) { if (k >= 0 && k < MO_N) { g_mono.lock[k] = 1; g_mono.ovr[k] = v; } continue; } }
-        { int k, b; if (sscanf(ln, "ball\t%d\t%d", &k, &b) == 2) { if (k >= 0 && k < g_nst && b >= 0 && b < 3) g_st[k].ball = b; continue; } }
         if (sscanf(ln, "layer\t%63[^\t]\t%d\t%d\t%f\t%d\t%d\t%f\t%f\t%f\t%f\t%f\t%f", nm, &e, &on, &w, &mo, &fr, &p[0], &p[1], &p[2], &p[3], &p[4], &p[5]) >= 6 && e >= 0 && e < EN_N) {
             SLayer *L = stack_add(e, nm, w, on); if (!L) break;
             L->mode = mo; L->freeze = fr; memcpy(L->p, p, sizeof p);
@@ -268,14 +266,6 @@ static void en_time(SLayer *L, uint32_t *t) {
 }
 static void en_classic(int which, uint32_t *t, double now, float kick);   /* the six MONOLITH FX, below */
 
-/* BALLS_V1: in the headset the visual is three spheres, one inside the other. Far = the mix,
- * middle and near = other images of the set; each VISUAL layer paints only its own sphere. */
-static uint32_t g_ball[3][MW * MH]; static int g_balls;
-void mono_balls(int on) { g_balls = on; }
-const uint32_t *mono_ball_pixels(int s) { return g_ball[s]; }
-int  mono_st_ball(int i) { return i >= 0 && i < g_nst ? g_st[i].ball : 0; }
-void mono_st_ball_set(int i, int s) { if (i >= 0 && i < g_nst) g_st[i].ball = (s % 3 + 3) % 3; }
-static void ball_swap(int from, int to) { memcpy(g_ball[from], g_out, sizeof g_out); memcpy(g_out, g_ball[to], sizeof g_out); }
 static void stack_run_(double now, float kick);
 static void stack_run(double now, float kick) {   /* OD2_STACK_MS=1 prints the stack's cost */
     static int dbg = -1; if (dbg < 0) dbg = getenv("OD2_STACK_MS") != NULL;
@@ -293,12 +283,9 @@ static void stack_run_(double now, float kick) {
         for (int i = 0; i < MW * MH; i++) { uint32_t c = g_out[i], f = g_base[i];
             g_out[i] = RGB_((R_(c) * a + R_(f) * b) >> 8, (G_(c) * a + G_(f) * b) >> 8, (B_(c) * a + B_(f) * b) >> 8); } }
     for (int i = 0; i < 6; i++) if (g_livel[i].on && g_livel[i].wet >= .01f) { en_classic(i, g_ltmp, now, kick); blend_into(g_ltmp, g_livel[i].wet); }   /* LIVESEP_V1 */
-    int ball = 0;
-    if (g_balls) for (int s = 1; s < 3; s++) memcpy(g_ball[s], g_nimg ? g_img[(g_idx[g_mono.mods.lead & 1] + s * (g_nimg * 7 / 16 > 0 ? g_nimg * 7 / 16 : 1)) % g_nimg]->px : g_out, sizeof g_out);
     for (int i = 0; i < g_nst; i++) {
         SLayer *L = &g_st[i];
         if (!L->on || L->wet < .01f) { if (L->eng == EN_TIME && L->tf) { layer_free(L); } continue; }
-        if (g_balls && L->ball != ball) { ball_swap(ball, L->ball); ball = L->ball; }
         uint32_t *t = g_ltmp;
         switch (L->eng) {
         case EN_ORGANIC: en_organic(L, t, dt, kick); break;
@@ -308,7 +295,6 @@ static void stack_run_(double now, float kick) {
         }
         blend_into(t, L->wet);
     }
-    if (g_balls) { memcpy(g_ball[ball], g_out, sizeof g_out); if (ball) memcpy(g_out, g_ball[0], sizeof g_out); }
 }
 
 /* ---- API for the screen (ui) ------------------------------------------------ */
