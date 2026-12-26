@@ -172,6 +172,17 @@ void plat_midi_out_close(void) {}
 #elif defined(__ANDROID__)
 #include <jni.h>
 static atomic_int usb_ready;
+/* ADDSONGS_V1: Android's own file picker; Player.java copies the songs and hands the folder back as a drop */
+int plat_add_songs(void) {
+    JNIEnv *env = SDL_AndroidGetJNIEnv(); jobject a = env ? (jobject)SDL_AndroidGetActivity() : NULL;
+    if (!a) return 0;
+    jclass c = (*env)->GetObjectClass(env, a);
+    jmethodID m = (*env)->GetMethodID(env, c, "addSongs", "()V");
+    if (m) (*env)->CallVoidMethod(env, a, m);
+    int ok = m && !(*env)->ExceptionCheck(env); (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c); (*env)->DeleteLocalRef(env, a);
+    return ok;
+}
 JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_midiReady(JNIEnv *env,jclass c,jboolean ready) {
     (void)env; (void)c;
     atomic_store(&usb_ready,ready);
@@ -520,4 +531,7 @@ int plat_spawn(const char *const *argv) {
     char bad = 0; ssize_t r = read(fd[0], &bad, 1); close(fd[0]);
     return WIFEXITED(st) && WEXITSTATUS(st) == 0 && r <= 0;
 }
+#endif
+#ifndef __ANDROID__
+int plat_add_songs(void) { return 0; }
 #endif

@@ -441,6 +441,7 @@ static void dj_808(void) {
 
 /* top bar: MONOLITH, 4X4 / 8X8, tabs */
 static void macros_topbar(void); static void controls_topbar(void); static int mono_macros_up(void);
+static int dj_vr_button(void) { return mono_vr_button() && !g_ctl_open && !mono_macros_up() && !g_inst.open && (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL); }
 static void dj_topbar(void) {
     tr_tick();                                          /* TRANSPORT_V1 */
     int over = g_ctl_open || mono_macros_up();          /* MONOPAD_V1: MACROS / CONTROLS over the tab */
@@ -463,7 +464,7 @@ static void dj_topbar(void) {
         text_c(F_BOLD, UF(24), x + UX(36), UY(26), on ? BLACK_ : WHITE_, b ? "8X8" : "4X4");
         dj_hit(x, UY(4), UX(72), UY(72), HT_GRIDMODE, b, 0, 0);
     }
-    if (!over && mono_vr_button() && !g_inst.open && (g_mono_tab == TAB_DJ || g_mono_tab == TAB_VISUAL)) {                    /* CARDBOARD_V1: the whole app in a phone headset */
+    if (dj_vr_button()) {                    /* CARDBOARD_V1: the whole app in a phone headset */
         col(MONO_OR); fill(UX(478), UY(4), UX(84), UY(72));
         text_c(F_BOLD, UF(19), UX(520), UY(29), BLACK_, mono_vr_on() ? "EXIT VR" : "CARDBOARD");
         dj_hit(UX(478), UY(4), UX(84), UY(72), HT_CARDBOARD, 0, 0, 0);

@@ -1999,8 +1999,10 @@ static void run_cmd(const char *c) {
     else if (IS("range")) { g_set.range_pct = (int)v; for (int k = 0; k < 2; k++) g_eng.deck[k].range = v / 100.0; }
     else if (IS("skin")) { ui_legacy_skin((int)v, &g_set.skin, &g_set.palette); ui_apply_look(); }   /* 1.1 numbers */
     else if (IS("monolith")) g_mono.on = (int)v;   /* MONOLITH_V1 */
-    else if (IS("vr")) { if (!g_shot_s) screenshot("/dev/null"); if (mono_vr_on() != (int)v) mono_vr_toggle(g_shot_r); }   /* CARDBOARD_V1 tests */
+    else if (IS("vr")) { if (!g_shot_s) screenshot("/dev/null"); if (!mono_vr_on() == !!(int)v) mono_vr_toggle(g_shot_r); }   /* CARDBOARD_V1 tests */
     else if (IS("vrlook") && eq) { float a = 0, b = 0; sscanf(eq + 1, "%f/%f", &a, &b); mono_vr_look(a, b); }
+    else if (IS("gaze") && eq) { int x = 0, y = 0; float s = 0; sscanf(eq + 1, "%d/%d/%f", &x, &y, &s); mono_vr_gaze_at(x, y, s); }   /* GAZE_V1 tests */
+    else if (IS("feedtap")) mono_feed_touch((int)v);
     else if (IS("feed")) { if (mono_feed_on() != (int)v) mono_feed_toggle(); }   /* FEED_V1 tests */
     else if (IS("vrtap") && eq) { int x = 0, y = 0; sscanf(eq + 1, "%d/%d", &x, &y); int u = mono_vr_touch(&x, &y, 0); od2_log("vrtap: used %d, app %d,%d", u, x, y); if (!u) { mono_touch(x, y, 0); mono_vr_touch(&x, &y, 2); mono_touch(x, y, 2); } }
     else if (IS("mpick")) mono_pick((int)v);
@@ -2488,6 +2490,7 @@ int main(int argc, char **argv) {
     double next_mem = last + 15;
     while (!g_quit) {
         SDL_Event e;
+        mono_busy(SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT));   /* ASYNC_V1 */
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_QUIT: QUIT("window closed"); break;
@@ -2600,7 +2603,7 @@ int main(int argc, char **argv) {
                 break;
                         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
                 if (g_clean_win && e.button.windowID == SDL_GetWindowID(g_clean_win)) break;   /* CLEAN_V1: no input there */
-                if (mono_feed_on()) { if (e.type == SDL_MOUSEBUTTONUP) mono_feed_toggle(); g_last_input = now_seconds(); break; }
+                if (mono_feed_on()) { mono_feed_touch(e.type == SDL_MOUSEBUTTONDOWN); g_last_input = now_seconds(); break; }
                 if (mono_vr_on() && mono_vr_touch(&e.button.x, &e.button.y, e.type == SDL_MOUSEBUTTONDOWN ? 0 : 2)) { g_last_input = now_seconds(); break; }   /* CARDBOARD_V1 */
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open && e.button.button == SDL_BUTTON_LEFT) {   /* Soulseek panel */
                     if (e.type == SDL_MOUSEBUTTONDOWN) sk_click(e.button.x, e.button.y);
@@ -2762,6 +2765,7 @@ int main(int argc, char **argv) {
             }
             }
         }
+        mono_busy(0);
         double now = now_seconds();
         float dt = (float)(now - last); last = now;
         if (dt > 0.1f) dt = 0.1f;
@@ -2790,6 +2794,7 @@ int main(int argc, char **argv) {
 #endif
             ui_screen(0);
         }
+        mono_async(mono_vr_on() == 2);                 /* ASYNC_V1 */
         { int vx, vy; if (mono_vr_dragging(&vx, &vy) && (g_mono.drag >= 0 || mono_dj_dragging())) mono_touch(vx, vy, 1); }   /* CARDBOARD_V1 */
         mono_vr_frame(r);
         double drawn = now_seconds();

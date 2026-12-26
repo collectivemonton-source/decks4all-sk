@@ -111,6 +111,7 @@ static int gp_back(void) {                    /* B outside a fader: up one level
     if (g_mono_tab == TAB_VISUAL && g_vis.add) { g_vis.add = 0; return 1; }
     if (g_mono_tab == TAB_808 && g_kitui.open) { if (g_kitui.open == 1) kit_close(); else if (g_kitui.open == 3) imp_up(); else lib_close(); return 1; }
     if (g_mono_tab == TAB_DJ && g_inst.open) { g_inst.open = 0; return 1; }
+    mono_vr_pad(0);                             /* VRPAD_V1: nothing left to close: in the headset B puts the decks away */
     return 1;
 }
 /* a pad button in gamepad mode; 1 = used here (the map does not run) */
@@ -119,6 +120,7 @@ void mono_gamepad_release(int b) { if (b == B_Y) g_gp_jump = -1; }
 int mono_gamepad_press(int b) {
     if (!g_gp.on) return 0;
     g_gp.card_ms = 0;
+    if (((b >= B_UP && b <= B_RIGHT) || b == B_B || b == B_L1 || b == B_R1) && mono_vr_pad(1)) return 1;   /* VRPAD_V1: never move a focus nobody can see */
     if (b == B_X) { automix_toggle(); return 1; }   /* GPAUTOMIX_V1: the Ally's Y = AUTOMIX on / off (Monton 12-25) */
     if (b == B_Y) {                                 /* the Ally's X: skip 4 bars ahead on the deck that is playing, on the bar, faded */
         if (g_gp_jump >= 0) return 1;               /* held: auto-repeat does not skip again */
@@ -201,8 +203,9 @@ static void draw_gamepad(void) {
         }
     }
     /* a chip between the header and the tabs */
-    col(BLACK_); fill(UX(480), UY(4), UX(82), UY(72)); gp_frame(UX(480), UY(4), UX(82), UY(72), UX(3), FOC);
-    text_c(F_BOLD, UF(15), UX(521), UY(18), FOC, "SELECT"); text_c(F_BOLD, UF(15), UX(521), UY(42), FOC, "MODE");
+    int cx = dj_vr_button() ? 231 : 480;            /* the CARDBOARD button keeps its place on a phone */
+    col(BLACK_); fill(UX(cx), UY(4), UX(82), UY(72)); gp_frame(UX(cx), UY(4), UX(82), UY(72), UX(3), FOC);
+    text_c(F_BOLD, UF(15), UX(cx + 41), UY(18), FOC, "SELECT"); text_c(F_BOLD, UF(15), UX(cx + 41), UY(42), FOC, "MODE");
     if (g_gp.card_ms && SDL_GetTicks() - g_gp.card_ms < 4000) {
         cola(BLACK_, 184); fill(0, 0, SCREEN_W, SCREEN_H);
         int x = UX(380), y = UY(110), w = UX(520), h = UY(480);

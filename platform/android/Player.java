@@ -136,6 +136,51 @@ public final class Player extends SDLActivity {
             if (in!=null && in.length>0) onNativeDropFile(shared.getAbsolutePath());
         } else super.onRequestPermissionsResult(code,permissions,results);
     }
+    /* ADDSONGS_V1: called from C. The picker opens on the phone's audio; the songs are copied into the app's own Music folder */
+    public void addSongs() {
+        runOnUiThread(()->{
+            android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            i.setType("audio/*"); i.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,true);
+            try { startActivityForResult(i,302); }
+            catch (android.content.ActivityNotFoundException e) { say("NO FILE PICKER ON THIS PHONE"); }
+        });
+    }
+    private void say(String s) { runOnUiThread(()->android.widget.Toast.makeText(this,s,android.widget.Toast.LENGTH_LONG).show()); }
+    private String songName(android.net.Uri u) {
+        String n=null;
+        try (android.database.Cursor c=getContentResolver().query(u,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)) {
+            if (c!=null && c.moveToFirst()) n=c.getString(0);
+        } catch (RuntimeException ignored) {}
+        if (n==null || n.isEmpty()) n="song-"+Integer.toHexString(u.hashCode())+".mp3";
+        n=n.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");
+        return n.startsWith(".") ? "_"+n : n;
+    }
+    @Override protected void onActivityResult(int code,int result,android.content.Intent data) {
+        if (code!=302) { super.onActivityResult(code,result,data); return; }
+        File dir=getExternalFilesDir(Environment.DIRECTORY_MUSIC);
+        if (result!=RESULT_OK || data==null || dir==null) return;
+        java.util.ArrayList<android.net.Uri> in=new java.util.ArrayList<>();
+        android.content.ClipData many=data.getClipData();
+        if (many!=null) for (int k=0;k<many.getItemCount();k++) in.add(many.getItemAt(k).getUri());
+        else if (data.getData()!=null) in.add(data.getData());
+        if (in.isEmpty()) return;
+        say("ADDING "+in.size()+(in.size()==1?" SONG...":" SONGS..."));
+        new Thread(()->{
+            int bad=0; dir.mkdirs();
+            for (android.net.Uri u:in) {
+                File to=new File(dir,songName(u)), part=new File(to.getPath()+".part");
+                if (to.exists()) continue;
+                try (InputStream i=getContentResolver().openInputStream(u); OutputStream o=new FileOutputStream(part)) {
+                    byte[] b=new byte[65536]; int n;
+                    while ((n=i.read(b))>0) o.write(b,0,n);
+                } catch (Exception e) { android.util.Log.e("MONOLITH","add song",e); part.delete(); bad++; continue; }
+                if (!part.renameTo(to)) { part.delete(); bad++; }
+            }
+            if (bad>0) say(bad+" COULD NOT BE ADDED");
+            if (bad<in.size()) onNativeDropFile(dir.getAbsolutePath());
+        },"add songs").start();
+    }
     static native void deckSurface(Surface surface);
     static native void deckTap(float x,float y,boolean down);
     public boolean secondScreen(boolean show) {

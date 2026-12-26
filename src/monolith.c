@@ -379,6 +379,27 @@ static void read_deck(int k, double now, DeckIn *o) {
 /* ---- LAYERS_V1 -> STACK_V1: the six MONOLITH FX are now engines of the layer stack ---- */
 static const char *LNAME[MONO_NLAYER] = { "KALEIDO", "MIRROR", "THERMAL", "FEEDBACK", "INVERT", "HUE" };
 static uint32_t g_fb[MW * MH], g_ltmp[MW * MH];
+/* PAR_V1: rows of a frame shared between a few threads (phones have many slow cores). fn(from, to, ctx); step: rows that go together */
+#define PAR_MAX 4
+typedef void (*ParFn)(int, int, void *);
+static struct { SDL_sem *go[PAR_MAX], *done; ParFn fn; void *ctx; int rows, step, n; _Atomic int next; } g_par;
+static void par_work(void) {
+    int chunk = g_par.rows / (g_par.n * 4); chunk = (chunk / g_par.step + 1) * g_par.step;
+    for (;;) { int a = atomic_fetch_add(&g_par.next, chunk); if (a >= g_par.rows) return; g_par.fn(a, a + chunk < g_par.rows ? a + chunk : g_par.rows, g_par.ctx); }
+}
+static int SDLCALL par_thread(void *v) { int i = (int)(intptr_t)v; for (;;) { SDL_SemWait(g_par.go[i]); par_work(); SDL_SemPost(g_par.done); } return 0; }
+static void par_rows(ParFn fn, int rows, int step, void *ctx) {   /* only ever called by the one thread that is updating the visual */
+    if (!g_par.n) {
+        int c = SDL_GetCPUCount(), n = c >= 6 ? 4 : c >= 4 ? 3 : c >= 2 ? 2 : 1; const char *e = getenv("OD2_MONO_THREADS"); if (e) n = atoi(e);
+        g_par.n = 1; if (n > PAR_MAX) n = PAR_MAX;
+        if (n > 1 && (g_par.done = SDL_CreateSemaphore(0)))
+            for (int i = 1; i < n; i++) { if (!(g_par.go[i] = SDL_CreateSemaphore(0))) break; SDL_Thread *t = SDL_CreateThread(par_thread, "visual rows", (void *)(intptr_t)i); if (!t) break; SDL_DetachThread(t); g_par.n = i + 1; }
+    }
+    g_par.fn = fn; g_par.ctx = ctx; g_par.rows = rows; g_par.step = step < 1 ? 1 : step; atomic_store(&g_par.next, 0);
+    for (int i = 1; i < g_par.n; i++) SDL_SemPost(g_par.go[i]);
+    par_work();
+    for (int i = 1; i < g_par.n; i++) SDL_SemWait(g_par.done);
+}
 static void blend_into(const uint32_t *fx, float w) {
     if (w >= 0.999f) { memcpy(g_out, fx, sizeof g_out); return; }
     int a = (int)(w * 256), b = 256 - a;
@@ -507,7 +528,38 @@ static void blur(uint32_t *p, int rad) {
 }
 
 static double g_upd_at;
+/* ASYNC_V1: in the headset the visual runs on its own thread at up to 30 frames a second;
+ * the head view shows the newest finished one and never waits. mono_busy(1) .. (0) goes
+ * around whatever can change the settings (buttons, MIDI): it waits for the frame being made. */
+static struct { SDL_Thread *th; SDL_mutex *m; _Atomic int run, want, shown, fresh; uint32_t pub[3][MW * MH]; int locked; } g_as;
+static int SDLCALL as_thread(void *u) {
+    (void)u; int w = 0;
+    while (atomic_load(&g_as.run)) {
+        double a = now_seconds();
+        if (atomic_load(&g_as.want)) { SDL_Delay(1); continue; }
+        SDL_LockMutex(g_as.m);
+        float dt = g_upd_at > 0 ? (float)(a - g_upd_at) : 1 / 30.f; mono_update(dt > .1f ? .1f : dt, a);
+        w = (w + 1) % 3; if (w == atomic_load(&g_as.shown)) w = (w + 1) % 3;
+        memcpy(g_as.pub[w], g_out, sizeof g_out);
+        SDL_UnlockMutex(g_as.m);
+        atomic_store(&g_as.fresh, w);
+        double left = 1 / 30. - (now_seconds() - a); SDL_Delay(left > .001 ? (Uint32)(left * 1000) : 1);
+    }
+    return 0;
+}
+void mono_busy(int on) {
+    if (on) { if (!g_as.th || g_as.locked) return; atomic_store(&g_as.want, 1); SDL_LockMutex(g_as.m); g_as.locked = 1; }
+    else if (g_as.locked) { g_as.locked = 0; atomic_store(&g_as.want, 0); SDL_UnlockMutex(g_as.m); }
+}
+void mono_async(int on) {
+    if (on && !g_as.th) {
+        if (!g_as.m) g_as.m = SDL_CreateMutex();
+        memcpy(g_as.pub[0], g_out, sizeof g_out); g_as.shown = g_as.fresh = 0; g_as.want = 0; g_as.run = 1;
+        if (g_as.m) g_as.th = SDL_CreateThread(as_thread, "visual", NULL);
+    } else if (!on && g_as.th) { mono_busy(0); atomic_store(&g_as.run, 0); SDL_WaitThread(g_as.th, NULL); g_as.th = NULL; }
+}
 void mono_tick(double now) {          /* update unless the main screen already did this frame */
+    if (g_as.th) return;
     if (now - g_upd_at < 0.008) return;
     float dt = g_upd_at > 0 ? (float)(now - g_upd_at) : 1 / 60.f; if (dt > 0.1f) dt = 0.1f;
     mono_update(dt, now);
@@ -767,7 +819,7 @@ void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
     if (t->scan && s >= 2.5f) SDL_RenderCopy(r, t->scan, NULL, &dst);
     SDL_RenderSetClipRect(r, NULL);
 }
-const uint32_t *mono_pixels(int *w, int *h) { *w = MW; *h = MH; return g_out; }   /* CARDBOARD_V1 */
+const uint32_t *mono_pixels(int *w, int *h) { *w = MW; *h = MH; if (!g_as.th) return g_out; g_as.shown = atomic_load(&g_as.fresh); return g_as.pub[g_as.shown]; }   /* CARDBOARD_V1 */
 /* DJTAB_V1: mean brightness of the visual, 0..255 (sampled) */
 float mono_luma(void) {
     unsigned long sum = 0; int n = 0;

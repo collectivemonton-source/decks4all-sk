@@ -6,29 +6,30 @@
  * (mono_vr_pose). Everything is SDL_RenderGeometry: no extra library.
  *
  * Input: the gamepad works as always. A tap on the glass is a tap on whatever
- * the dot looks at. Tiles under the screen (RECENTER, SCREEN, EXIT) also fire
- * by looking at them for a second. */
+ * the dot looks at. Without either, looking is enough: see monolith_gaze.inc.
+ * The tiles under the screen (RECENTER, SHOW DECKS, EXIT) fire the same way. */
 
 #define VR_UIW 1280
 #define VR_UIH 720
 #define VR_BAR 84                     /* strip with the look-at tiles */
 #define VR_R   2.2f                   /* metres to the screen */
-enum { VO_SEP, VO_SIZE, VO_CURVE, VO_ZOOM, VO_SHIFT, VO_PITCH, VO_LED, VO_N };
+enum { VO_SEP, VO_SIZE, VO_CURVE, VO_ZOOM, VO_SHIFT, VO_PITCH, VO_LED, VO_GAZE, VO_N };
 static const struct { const char *name, *unit; float lo, hi, step, def; } VOPT[VO_N] = {
     { "EYE DISTANCE", "mm", 40, 72, 1, 62 }, { "VIEW SIZE", "mm", 36, 70, 1, 60 }, { "LENS CURVE", "%", 0, 200, 10, 100 },
     { "SCREEN SIZE", "deg", 50, 110, 5, 90 }, { "CENTER", "mm", -12, 12, .5f, 0 },
-    { "PIXEL SIZE", "deg", .75f, 6, .25f, 1 }, { "PIXEL LIGHT", "%", 30, 100, 5, 100 } };   /* the 360 picture; light = how much of each pixel is lit */
+    { "PIXEL SIZE", "deg", .75f, 6, .25f, 1 }, { "PIXEL LIGHT", "%", 30, 100, 5, 100 },
+    { "LOOK TO PRESS", "s", 0, 3, .2f, 1.2f } };   /* the 360 picture; light = how much of each pixel is lit */
 static struct {
     int on, panel, set, tap, tile;    /* panel: 0 = only the visual; tap: finger down on the glass; tile: looked at */
     float v[VO_N], ppm;               /* ppm: screen pixels per mm */
     float fwd[3], right[3], up[3], yaw0, look_y, look_p;   /* look_*: no sensor (tests, computers) */
     int have_pose, w, h, gx, gy, center;
-    double t0, tile_t, last;
+    double t0, tile_t, last, pad_t;   /* pad_t: last pad press on the app */
     SDL_Texture *ui; SDL_Renderer *r;
 } g_vr = { .panel = 1, .ppm = 0 };
 static _Atomic int g_vr_new; static SDL_SpinLock g_vr_lock; static float g_vr_q[4];
 
-int  mono_vr_on(void) { return g_vr.on; }
+int  mono_vr_on(void) { return !g_vr.on ? 0 : g_vr.panel || g_vr.set ? 1 : 2; }   /* 2: only the visual, no decks */
 void mono_vr_ppm(float ppm) { if (ppm > 6 && ppm < 40) g_vr.ppm = ppm; }
 /* Android game rotation vector: phone -> world, z up; Player.java
  * hands it over with the phone's +x as the top edge on screen. Any thread. */
@@ -162,6 +163,8 @@ static void vr_strip(double now) {
     if (p >= 1) { g_vr.tile_t = -1; vr_fire(hit); }
 }
 
+#include "monolith_gaze.inc"
+
 /* DOME_V1: the 360 picture. The live 16:9 visual is wrapped around the front half of a
  * sphere, you inside, and its mirror covers the half behind: the four edges of the
  * screen meet their own reflection on a ring at 90 degrees from ahead. It is an LED
@@ -218,6 +221,15 @@ static void vr_eye(int e, SDL_Rect clip) {
         for (int k = 0; k <= 24; k++) { float a = k * (float)M_PI / 12; q[k + 1] = q[0]; q[k + 1].position = (SDL_FPoint){ c.x + cosf(a) * rr, c.y + sinf(a) * rr }; }
         for (int k = 0; k < 24; k++) { ix[k * 3] = 0; ix[k * 3 + 1] = k + 1; ix[k * 3 + 2] = k + 2; }
         SDL_RenderGeometry(R, NULL, q, 26, ix, 72);
+        float p = g_gz.grab ? 1 : gz_progress(); int m = (int)(24 * (p > 1 ? 1 : p));   /* GAZE_V1: the ring closes, then it is pressed or held */
+        if (m > 0) {
+            SDL_Vertex o[50]; int oi[144]; float r0 = rr * 1.5f, r1 = rr * 2.1f;
+            for (int k = 0; k <= m; k++) { float a = k * (float)M_PI / 12 - (float)M_PI / 2, cc = cosf(a), ss = sinf(a);
+                o[k * 2].position = (SDL_FPoint){ c.x + cc * r0, c.y + ss * r0 }; o[k * 2 + 1].position = (SDL_FPoint){ c.x + cc * r1, c.y + ss * r1 };
+                o[k * 2].color = o[k * 2 + 1].color = g_gz.grab ? (SDL_Color){ MONO_OR.r, MONO_OR.g, MONO_OR.b, 255 } : (SDL_Color){ 255, 255, 255, 255 };
+                if (k < m) { int b = k * 2, z[6] = { b, b + 1, b + 2, b + 1, b + 3, b + 2 }; memcpy(oi + k * 6, z, sizeof z); } }
+            SDL_RenderGeometry(R, NULL, o, (m + 1) * 2, oi, m * 6);
+        }
     }
     /* black out everything past the curved edge of the view */
     enum { N = 96 }; SDL_Vertex q[(N + 1) * 2]; int ix[N * 6];
@@ -246,7 +258,7 @@ static void vr_glass_ui(void) {
     }
     col(BLACK_); fill(gx - u / 5, gy - u / 5, u * 2 / 5, u * 2 / 5);
     if (g_vr.set) {
-        int w = u * 24, x = (g_vr.w - w) / 2, y = u * 3, h = u * 5 / 2; char s[40];
+        int w = u * 24, x = (g_vr.w - w) / 2, y = u * 3, h = u * 9 / 4; char s[40];
         col(BLACK_); fill(x, y, w, h * (VO_N + 1)); col(WHITE_); frame(x, y, w, h * (VO_N + 1));
         for (int i = 0; i < VO_N; i++, y += h) {
             snprintf(s, sizeof s, "%g %s", g_vr.v[i], VOPT[i].unit);
@@ -262,7 +274,7 @@ int mono_vr_touch(int *px, int *py, int what) {
     int u = vr_u(), x = *px, y = *py;
     if (what == 0) {
         if (g_vr.set) {
-            int h = u * 5 / 2, x0 = (g_vr.w - u * 24) / 2, i = y < u * 3 ? -1 : (y - u * 3) / h, rx = x - x0;
+            int h = u * 9 / 4, x0 = (g_vr.w - u * 24) / 2, i = y < u * 3 ? -1 : (y - u * 3) / h, rx = x - x0;
             if (rx < 0 || rx >= u * 24 || i < 0 || i > VO_N) { g_vr.set = 0; return 1; }
             if (i == VO_N) { if (rx < u * 12) { for (int k = 0; k < VO_N; k++) g_vr.v[k] = VOPT[k].def; vr_save(); } else g_vr.set = 0; return 1; }
             if (rx < u * 10) return 1;
@@ -294,7 +306,9 @@ static void vr_draw(SDL_Renderer *r) {
     if (g_vr.t0 > 0 && now - g_vr.t0 > 4.8 && g_vr.last - g_vr.t0 <= 4.8) g_vr.center = 1;   /* the phone is in the headset now */
     g_vr.last = now;
     vr_head(); vr_gaze(&g_vr.gx, &g_vr.gy);
-    SDL_SetRenderTarget(r, g_vr.ui); ui_draw(r); vr_strip(now); SDL_SetRenderTarget(r, NULL);
+    gz_tick(g_vr.gx, g_vr.gy, g_vr.panel && !g_vr.set && !g_vr.tap && g_mono.on && !g_ui.settings && !g_ui.browser && now - g_vr.t0 >= 5 && now - g_vr.pad_t > 8, now);
+    if (!g_vr.on) return;                                        /* the button looked at was EXIT VR */
+    SDL_SetRenderTarget(r, g_vr.ui); if (g_vr.panel) { ui_draw(r); gz_draw(); } vr_strip(now); SDL_SetRenderTarget(r, NULL);
     if (!g_vr.on) return;                                        /* EXIT was looked at */
     if (!g_mono.on || !g_vr.panel || g_ui.settings || g_ui.browser) mono_tick(now);
     float size = g_vr.v[VO_SIZE], sep = g_vr.v[VO_SEP];
@@ -309,12 +323,23 @@ static void vr_draw(SDL_Renderer *r) {
 /* FEED_V1: the clean feed on a phone, which has no second screen: only the visual, all of it. A tap or Back returns. */
 static double g_feed_t; static int g_feed;
 int  mono_feed_on(void) { return g_feed; }
-void mono_feed_toggle(void) { g_feed = !g_feed; g_feed_t = now_seconds(); }
+static int g_feed_dn;
+void mono_feed_toggle(void) { g_feed = !g_feed; g_feed_t = now_seconds(); g_feed_dn = 0; }
+void mono_feed_touch(int down) { if (down) g_feed_dn = 1; else if (g_feed_dn) mono_feed_toggle(); }   /* the finger that opened it lets go: that is not a tap */
 static void feed_draw(SDL_Renderer *r) {
     double now = now_seconds(); R = r; mono_tick(now);
     SDL_RenderSetClipRect(r, NULL); SDL_SetRenderDrawColor(r, 0, 0, 0, 255); SDL_RenderClear(r);
     mono_draw(r, 0, 0, SCREEN_W, SCREEN_H);
     if (now - g_feed_t < 2) { SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND); int w = UX(300), h = UY(44);
         col(BLACK_); fill((SCREEN_W - w) / 2, SCREEN_H - h * 2, w, h); text_c(F_BOLD, UF(20), SCREEN_W / 2.f, SCREEN_H - h * 2 + h / 4.f, WHITE_, "TAP TO GO BACK"); text_flush(); }
+}
+/* VRPAD_V1: the pad while the decks are out of sight (headset or clean feed).
+ * show 1: bring them back, 1 = they were hidden and this press only did that. show 0: put them away. */
+int mono_vr_pad(int show) {
+    g_vr.pad_t = now_seconds();
+    if (g_feed && !g_vr.on) { if (show) mono_feed_toggle(); return show; }
+    if (!g_vr.on || g_vr.set) { int s = g_vr.on && g_vr.set; g_vr.set = 0; return s; }
+    if (show && g_vr.panel) return 0;
+    g_vr.panel = show; return 1;
 }
 void mono_vr_frame(SDL_Renderer *r) { if (g_vr.on) vr_draw(r); else if (g_feed) feed_draw(r); else ui_draw(r); }

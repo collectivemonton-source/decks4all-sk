@@ -292,7 +292,7 @@ static void draw_search(void) {
     } else text(F_SEMI, UF(24), bx + UX(20), by + UY(15), (Col){ 170, 170, 170, 255 }, "SEARCH SONG, ARTIST OR SET");
     dj_hit(bx, by, bw, bh, HT_SBAR, 0, 0, 0);
     if (g_ss.q[0]) dj_btn(bx + bw - UX(120), by + UY(6), UX(112), bh - UY(12), 0, DJ_PK, "CLEAR", UF(20), HT_SBTN, SB_CLEARQ, 0);
-    dj_btn(UX(908), by, UX(112), bh, 0, WHITE_, "SOULSEEK", UF(20), HT_SBTN, SB_SOULSEEK, 0);   /* PADMAP_V1 */
+    dj_btn(UX(908), by, UX(112), bh, 0, WHITE_, mono_vr_button() ? "ADD SONGS" : "SOULSEEK", UF(20), HT_SBTN, SB_SOULSEEK, 0);   /* PADMAP_V1 */
     dj_btn(UX(1026), by, UX(112), bh, 0, WHITE_, "SETTINGS", UF(20), HT_SBTN, SB_SETTINGS, 0);
     dj_btn(UX(1144), by, UX(112), bh, g_ss.kb, WHITE_, "KEYS", UF(22), HT_SBTN, SB_KEYS, 0);
     /* left column */
@@ -337,7 +337,7 @@ static void draw_search(void) {
         }
     }
     if (!g_ss.nf) text_c(F_SEMI, UF(24), lx + lw / 2.f, UY(S_LY + 200), DJ_DIM,
-                         g_ss.mode == SM_SONGS && !atomic_load(&g_sx.done) ? "LOOKING THROUGH YOUR MUSIC..." : g_ss.q[0] ? "NOTHING FOUND" : g_ss.mode == SM_SETS ? "NO SETS YET" : "EMPTY");
+                         g_ss.mode == SM_SONGS && !atomic_load(&g_sx.done) ? "LOOKING THROUGH YOUR MUSIC..." : g_ss.q[0] ? "NOTHING FOUND" : g_ss.mode == SM_SETS ? "NO SETS YET" : g_ss.mode == SM_SONGS && mono_vr_button() ? "NO SONGS YET: TAP ADD SONGS" : "EMPTY");
     /* scroll bar */
     if (g_ss.nf > S_NR) {
         int th = UY(S_NR * S_RH), bh3 = th * S_NR / g_ss.nf; if (bh3 < UY(30)) bh3 = UY(30);
@@ -376,7 +376,7 @@ static void ss_button(int act, int r) {
         if (r >= 0 && r < g_ss.nf) { sets_set_active(g_ss.f[r]); if (!automix_on()) automix_toggle(); ui_toast("PLAYING SET %s -- AUTOMIX ON", sets_name(g_ss.f[r])); }
         break;
     case SB_KEYS: g_ss.kb = !g_ss.kb; break;
-    case SB_SOULSEEK: mono_open_soulseek(); break;
+    case SB_SOULSEEK: if (!mono_vr_button()) mono_open_soulseek(); else if (!plat_add_songs()) ui_toast("CAN'T OPEN THE FILE PICKER HERE"); break;   /* ADDSONGS_V1: a phone has no Soulseek bridge */
     case SB_SETTINGS: mono_controls_show(); break;   /* MONOPAD_V1: CONTROLS (MORE there = the old settings) */
     case SB_CLEARQ: g_ss.q[0] = 0; g_ss.sel = 0; g_ss.scroll = 0; break;
     }
