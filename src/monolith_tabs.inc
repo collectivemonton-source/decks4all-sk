@@ -329,13 +329,13 @@ static void draw_search(void) {
     dj_btn(UX(1026), by, UX(112), bh, 0, WHITE_, "SETTINGS", UF(20), HT_SBTN, SB_SETTINGS, 0);
     dj_btn(UX(1144), by, UX(112), bh, g_ss.kb, WHITE_, "KEYS", UF(22), HT_SBTN, SB_KEYS, 0);
     /* left column */
-    static const char *LM[5] = { "SONGS", "FOLDERS", "SETS", "MEMORY", "IMAGES" };
+    static const char *LM[5] = { "SONGS", "FOLDERS", "SETS", "ROOM", "MEMORY" };
     for (int i = 0; i < 5; i++) {
-        int y = UY(S_LY + i * 96), on = i < 3 && (g_ss.mode == i || (i == 2 && g_ss.mode == SM_SETTRACKS));
+        int y = UY(S_LY + i * 96), on = i < 3 && (g_ss.mode == i || (i == 2 && g_ss.mode == SM_SETTRACKS)), in = i == 3 && (room_role() == ROOM_HOST || room_role() == ROOM_GUEST);
         if (on) { col(WHITE_); fill(UX(24), y, UX(220), UY(88)); } else { cola(BLACK_, 226); fill(UX(24), y, UX(220), UY(88)); }
-        text(F_BOLD, UF(30), UX(40), y + UY(i < 3 ? 26 : 16), on ? BLACK_ : i < 3 ? WHITE_ : DJ_DIM, LM[i]);
-        if (i >= 3) text(F_SEMI, UF(15), UX(40), y + UY(54), DJ_DIM, "NEXT VERSION");
-        if (i < 3) dj_hit(UX(24), y, UX(220), UY(88), HT_SMODE, i, 0, 0);
+        text(F_BOLD, UF(30), UX(40), y + UY(i < 3 ? 26 : 16), on ? BLACK_ : i < 4 ? WHITE_ : DJ_DIM, LM[i]);
+        if (i >= 3) text(F_SEMI, UF(15), UX(40), y + UY(54), in ? MONO_OR : DJ_DIM, i == 4 ? "NEXT VERSION" : in ? room_role() == ROOM_HOST ? "OPEN" : "CONNECTED" : "PLAY WITH ANOTHER DEVICE");
+        if (i < 3) dj_hit(UX(24), y, UX(220), UY(88), HT_SMODE, i, 0, 0); else if (i == 3) dj_hit(UX(24), y, UX(220), UY(88), HT_ROOMGO, 0, 0, 0);   /* ROOM_V1 */
     }
     /* list */
     if (g_ss.kb) { ss_keyboard(); dj_strips(); return; }

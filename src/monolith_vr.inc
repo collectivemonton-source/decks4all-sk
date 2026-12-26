@@ -13,12 +13,12 @@
 #define VR_UIH 720
 #define VR_BAR 84                     /* strip with the look-at tiles */
 #define VR_R0  2.2f                   /* metres at which SCREEN SIZE is true: farther away it looks smaller */
-enum { VO_SEP, VO_SIZE, VO_CURVE, VO_ZOOM, VO_SHIFT, VO_PITCH, VO_LED, VO_GAZE, VO_DIST, VO_PIC, VO_N };
+enum { VO_SEP, VO_SIZE, VO_CURVE, VO_ZOOM, VO_SHIFT, VO_PITCH, VO_LED, VO_GAZE, VO_DIST, VO_PIC, VO_MIRROR, VO_N };
 static const struct { const char *name, *unit; float lo, hi, step, def; } VOPT[VO_N] = {
     { "EYE DISTANCE", "mm", 40, 72, 1, 62 }, { "VIEW SIZE", "mm", 36, 70, 1, 60 }, { "LENS CURVE", "%", 0, 200, 10, 100 },
     { "SCREEN SIZE", "deg", 50, 110, 5, 90 }, { "CENTER", "mm", -12, 12, .5f, 0 },
-    { "PIXEL SIZE", "deg", .75f, 6, .25f, .75f }, { "PIXEL LIGHT", "%", 30, 100, 5, 100 },
-    { "LOOK TO PRESS", "s", 0, 3, .2f, 1.2f }, { "SCREEN DISTANCE", "m", 1.6f, 6, .2f, 3 }, { "PICTURE SIZE", "deg", 40, 180, 10, 90 } };   /* the 360 picture; light = how much of each pixel is lit */
+    { "PIXEL SIZE", "deg", .5f, 6, .25f, 1 }, { "PIXEL LIGHT", "%", 30, 100, 5, 100 },
+    { "LOOK TO PRESS", "s", 0, 3, .2f, 1.2f }, { "SCREEN DISTANCE", "m", 1.6f, 6, .2f, 3 }, { "PICTURE SIZE", "deg", 40, 180, 10, 90 }, { "KALEIDOSCOPE", "", 0, 1, 1, 1 } };   /* the 360 picture; light = how much of each pixel is lit */
 static struct {
     int on, panel, set, tap, tile;    /* panel: 0 = only the visual; tap: finger down on the glass; tile: looked at */
     float v[VO_N], ppm;               /* ppm: screen pixels per mm */
@@ -71,9 +71,10 @@ static void vr_save(void) {
     for (int i = 0; i < VO_N; i++) fprintf(f, "%g\n", g_vr.v[i]);
     fclose(f);
 }
+static void vr_led_drop(void);
 static void vr_drop(void) {   /* textures only */
     if (g_vr.ui) SDL_DestroyTexture(g_vr.ui);
-    g_vr.ui = NULL;
+    g_vr.ui = NULL; vr_led_drop();
 }
 void mono_vr_lost(void) { vr_drop(); }                          /* the GPU context went away */
 void mono_vr_toggle(SDL_Renderer *r) {
@@ -170,56 +171,70 @@ static void vr_strip(double now) {
 
 #include "monolith_gaze.inc"
 
-/* DOME_V1: the 360 picture. The live 16:9 visual is wrapped around the front half of a
- * sphere, you inside, and its mirror covers the half behind: the four edges of the
- * screen meet their own reflection on a ring at 90 degrees from ahead. It is an LED
- * screen: every tile is ONE pixel, with only a thin black line in between.
- * PICTURE SIZE: how wide the 16:9 picture is, small enough to see it whole; past its
- * edges come its mirror images, all the way round. */
-#define VR_DOT 240                     /* pixels across one half, at most */
-static SDL_Vertex g_bv[VR_DOT * VR_DOT * 4]; static int g_bi[VR_DOT * VR_DOT * 6];
-static SDL_Color g_bc[VR_DOT * VR_DOT];                         /* each pixel's light: worked out once a frame, both eyes and both halves use it */
-static int vr_fold(float t, int n) { t = fabsf(t + 1) * .5f; t -= 2 * floorf(t * .5f); if (t > 1) t = 2 - t; int i = (int)(t * (float)n); return i < 0 ? 0 : i >= n ? n - 1 : i; }   /* -1..1 is the picture, beyond it the mirror */
-static int vr_dots(void) { int nd = (int)lroundf(180 / g_vr.v[VO_PITCH]); return nd > VR_DOT ? VR_DOT : nd; }
-static void vr_colors(void) {
-    int nd = vr_dots(), w, h, light = g_vr.panel ? 115 : 256, e[2][VR_DOT][2]; const uint32_t *px = mono_pixels(&w, &h);
-    float k = 180 / g_vr.v[VO_PIC], ky = k * 16 / 9;
-    for (int i = 0; i < nd; i++) for (int q = 0; q < 2; q++) {   /* the two ends of the pixel, folded */
-        float m = q ? ky : k; int n = q ? h : w, a = vr_fold((2.f * (float)i / (float)nd - 1) * m, n), b = vr_fold((2.f * (float)(i + 1) / (float)nd - 1) * m, n), c = vr_fold((2.f * ((float)i + .5f) / (float)nd - 1) * m, n);
-        int lo = a < b ? a : b, hi = a < b ? b : a; if (c < lo) lo = c; if (c > hi) hi = c;
-        e[q][i][0] = lo; e[q][i][1] = hi > lo ? hi : lo + 1;
+/* DOME_V1: the 360 picture. The live 16:9 visual hangs around you on the inside of a sphere
+ * as an LED screen, its mirror image behind you. PICTURE SIZE is how wide it looks; its LEDs
+ * grow and shrink with it (PIXEL SIZE is theirs at 90 degrees), so moving it away is like a
+ * smaller sphere. KALEIDOSCOPE fills the rest with mirror images of it.
+ * The LED screen is drawn once a frame into a texture of about the size it has on the glass
+ * (one cell = one LED and its thin black line), and a mesh wraps that around. */
+enum { LED_MAX = 180, DOME_N = 72 };
+static struct { SDL_Texture *px, *led; int nx, ny, cell; } g_led;
+static void vr_led_drop(void) { if (g_led.px) SDL_DestroyTexture(g_led.px); if (g_led.led) SDL_DestroyTexture(g_led.led); memset(&g_led, 0, sizeof g_led); }
+static void vr_led(void) {                                       /* before the eyes: the screen, flat */
+    /* a grid too fine for the glass turns into moire: no LED gets smaller than 6 points of it, and the
+     * texture is a little coarser than the glass, so that it is always enlarged and its lines stay soft */
+    float glass = g_vr.v[VO_PIC] * 40 * g_ve.ppm * (float)M_PI / 180;
+    int nx = (int)lroundf(90 / g_vr.v[VO_PITCH]), ny, w, h; if ((float)nx > glass / 6) nx = (int)(glass / 6);
+    if (nx > LED_MAX) nx = LED_MAX;
+    if (nx < 16) nx = 16;
+    ny = (nx * 9 + 8) / 16;
+    int cell = (int)(glass / (float)nx * .8f); if (cell < 4) cell = 4; if (cell > 16) cell = 16;
+    if (!g_led.led || g_led.nx != nx || g_led.cell != cell) {
+        vr_led_drop(); g_led.nx = nx; g_led.ny = ny; g_led.cell = cell;
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0"); g_led.px = SDL_CreateTexture(R, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, nx, ny);
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1"); g_led.led = SDL_CreateTexture(R, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, nx * cell, ny * cell);
+        if (!g_led.px || !g_led.led) { od2_log("cardboard picture: %s", SDL_GetError()); vr_led_drop(); return; }
+        SDL_SetTextureBlendMode(g_led.px, SDL_BLENDMODE_NONE); SDL_SetTextureBlendMode(g_led.led, SDL_BLENDMODE_NONE);
     }
-    for (int y = 0; y < nd; y++) for (int x = 0; x < nd; x++) {
-        int r = 0, g = 0, b = 0, c = 0, sx = 1 + (e[0][x][1] - e[0][x][0]) / 4, sy = 1 + (e[1][y][1] - e[1][y][0]) / 4;
-        for (int yy = e[1][y][0]; yy < e[1][y][1]; yy += sy) for (int xx = e[0][x][0]; xx < e[0][x][1]; xx += sx) { uint32_t q = px[yy * w + xx]; r += q >> 16 & 255; g += q >> 8 & 255; b += q & 255; c++; }
-        g_bc[y * nd + x] = (SDL_Color){ (Uint8)(r * light / c >> 8 > 255 ? 255 : r * light / c >> 8), (Uint8)(g * light / c >> 8 > 255 ? 255 : g * light / c >> 8), (Uint8)(b * light / c >> 8 > 255 ? 255 : b * light / c >> 8), 255 };
+    static uint32_t out[LED_MAX * LED_MAX]; const uint32_t *px = mono_pixels(&w, &h);
+    for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {  /* each LED: the mean of what it covers */
+        int x0 = x * w / nx, x1 = (x + 1) * w / nx, y0 = y * h / ny, y1 = (y + 1) * h / ny; unsigned r = 0, g = 0, b = 0, c = 0;
+        for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) { uint32_t q = px[yy * w + xx]; r += q >> 16 & 255; g += q >> 8 & 255; b += q & 255; c++; }
+        out[y * nx + x] = c ? 0xff000000u | r / c << 16 | g / c << 8 | b / c : 0xff000000u;
     }
+    SDL_UpdateTexture(g_led.px, NULL, out, nx * 4);
+    SDL_SetRenderTarget(R, g_led.led); SDL_RenderSetClipRect(R, NULL); SDL_RenderCopy(R, g_led.px, NULL, NULL);
+    int ln = (int)lroundf((float)cell * (1 - g_vr.v[VO_LED] / 100)), n = 0; if (ln < 1) ln = 1;
+    static SDL_Rect q[LED_MAX * 2];
+    for (int x = 0; x < nx; x++) q[n++] = (SDL_Rect){ x * cell, 0, ln, ny * cell };
+    for (int y = 0; y < ny; y++) q[n++] = (SDL_Rect){ 0, y * cell, nx * cell, ln };
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_NONE); SDL_SetRenderDrawColor(R, 0, 0, 0, 255); SDL_RenderFillRects(R, q, n); SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderTarget(R, NULL);
 }
+/* the mesh's lines along one side, in pictures (-1..1 is the one ahead): every picture edge is one of them, so each cell lies in one mirror image */
+static int vr_lines(float k, float deg, float *o) {
+    if (g_vr.v[VO_MIRROR] < .5f && k > 1) k = 1;
+    int m = (int)ceilf(deg / 2 / 4), n = 0; o[n++] = -k;
+    for (int i = (int)floorf(-k * (float)m) + 1; (float)i < k * (float)m && n < DOME_N; i++) { float t = (float)i / (float)m; if (t > -k + 1e-4f && t < k - 1e-4f) o[n++] = t; }
+    o[n++] = k; return n;
+}
+static float vr_fold(float t) { t = (t + 1) * .5f; t -= 2 * floorf(t * .5f); return t > 1 ? 2 - t : t; }   /* 0..1 in the picture; every other one is mirrored */
 static void vr_dome(int back, float eye) {
-    static SDL_FPoint pt[(VR_DOT + 1) * (VR_DOT + 1)]; static uint8_t ok[(VR_DOT + 1) * (VR_DOT + 1)];
-    static float dir[(VR_DOT + 1) * (VR_DOT + 1)][3]; static int made;
-    const float rad = 14; int nd = vr_dots(), n = 0;
-    if (made != nd) { made = nd;                                 /* square -> disc -> half sphere */
-        for (int y = 0; y <= nd; y++) for (int x = 0; x <= nd; x++) {
-            float u = 2.f * x / nd - 1, v = 1 - 2.f * y / nd, a = u * sqrtf(1 - v * v / 2), b = v * sqrtf(1 - u * u / 2), l = hypotf(a, b), t = l * (float)M_PI / 2, k = l > 1e-5f ? sinf(t) / l : 0;
-            float *d = dir[y * (nd + 1) + x]; d[0] = a * k * rad; d[1] = b * k * rad; d[2] = -cosf(t) * rad; }
+    static SDL_Vertex v[(DOME_N + 1) * (DOME_N + 1)]; static uint8_t ok[(DOME_N + 1) * (DOME_N + 1)]; static int ix[DOME_N * DOME_N * 6];
+    float lx[DOME_N + 1], ly[DOME_N + 1], pic = g_vr.v[VO_PIC], kx = 180 / pic, ky = kx * 16 / 9; const float rad = 14;
+    int nx = vr_lines(kx, pic, lx), ny = vr_lines(ky, pic * 9 / 16, ly), n = 0; Uint8 l = g_vr.panel ? 115 : 255;
+    if (!g_led.led) return;
+    float lim = cosf(fminf(atanf(g_ve.tan * 1.4143f) + .14f, 1.55f)) * rad;
+    for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {  /* square -> disc -> half sphere */
+        float a0 = lx[x] / kx, b0 = -ly[y] / ky, a = a0 * sqrtf(1 - b0 * b0 / 2), b = b0 * sqrtf(1 - a0 * a0 / 2), r = hypotf(a, b), t = r * (float)M_PI / 2, k = r > 1e-5f ? sinf(t) / r : 0;
+        float p[3] = { a * k * rad, b * k * rad, (back ? 1 : -1) * cosf(t) * rad }; int i = y * nx + x;
+        ok[i] = vr_dot(p, g_vr.fwd) > lim && vr_point(p, eye, &v[i].position); v[i].color = (SDL_Color){ l, l, l, 255 }; v[i].tex_coord = (SDL_FPoint){ vr_fold(lx[x]), vr_fold(ly[y]) };
     }
-    float lim = cosf(atanf(g_ve.tan * 1.4143f) + 3.5f * (float)M_PI / nd + .063f / rad) * rad;
-    for (int i = 0; i < (nd + 1) * (nd + 1); i++) { float p[3] = { dir[i][0], dir[i][1], back ? -dir[i][2] : dir[i][2] }; ok[i] = vr_dot(p, g_vr.fwd) > lim && vr_point(p, eye, &pt[i]); }
-    float line = fmaxf(1.f, g_vr.h / 1000.f) * .5f, off = 1 - g_vr.v[VO_LED] / 100;
-    for (int y = 0; y < nd; y++) for (int x = 0; x < nd; x++) {
-        int a = y * (nd + 1) + x, k[4] = { a, a + 1, a + nd + 2, a + nd + 1 };
-        if (!(ok[k[0]] && ok[k[1]] && ok[k[2]] && ok[k[3]])) continue;
-        SDL_Color c4 = g_bc[y * nd + x];
-        if (c4.r + c4.g + c4.b < 6) continue;                    /* off */
-        SDL_FPoint mid = { 0, 0 }; for (int q = 0; q < 4; q++) { mid.x += pt[k[q]].x * .25f; mid.y += pt[k[q]].y * .25f; }
-        float half = .5f * sqrtf(fabsf((pt[k[2]].x - pt[k[0]].x) * (pt[k[3]].y - pt[k[1]].y) - (pt[k[3]].x - pt[k[1]].x) * (pt[k[2]].y - pt[k[0]].y)) * .5f);
-        float gap = half > .1f ? line / half : 1; if (gap > .35f) gap = .35f; if (gap < off) gap = off;   /* the same thin line everywhere */
-        SDL_Vertex *v = g_bv + n * 4; int o = n * 4, z[6] = { o, o + 1, o + 2, o, o + 2, o + 3 };
-        for (int q = 0; q < 4; q++) { v[q].position = (SDL_FPoint){ pt[k[q]].x + (mid.x - pt[k[q]].x) * gap, pt[k[q]].y + (mid.y - pt[k[q]].y) * gap }; v[q].color = c4; v[q].tex_coord = (SDL_FPoint){ 0, 0 }; }
-        memcpy(g_bi + n * 6, z, sizeof z); n++;
+    for (int y = 0; y + 1 < ny; y++) for (int x = 0; x + 1 < nx; x++) {
+        int a = y * nx + x, q[6] = { a, a + 1, a + nx, a + 1, a + nx + 1, a + nx };
+        if (ok[a] && ok[a + 1] && ok[a + nx] && ok[a + nx + 1]) { memcpy(ix + n, q, sizeof q); n += 6; }
     }
-    if (n) SDL_RenderGeometry(R, NULL, g_bv, n * 4, g_bi, n * 6);
+    if (n) SDL_RenderGeometry(R, g_led.led, v, nx * ny, ix, n);
 }
 
 static void vr_eye(int e, SDL_Rect clip) {
@@ -276,10 +291,10 @@ static void vr_glass_ui(void) {
     }
     col(BLACK_); fill(gx - u / 5, gy - u / 5, u * 2 / 5, u * 2 / 5);
     if (g_vr.set) {
-        int w = u * 24, x = (g_vr.w - w) / 2, y = u * 3, h = u * 9 / 5; char s[40];
+        int w = u * 24, x = (g_vr.w - w) / 2, y = u * 3, h = u * 5 / 3; char s[40];
         col(BLACK_); fill(x, y, w, h * (VO_N + 1)); col(WHITE_); frame(x, y, w, h * (VO_N + 1));
         for (int i = 0; i < VO_N; i++, y += h) {
-            snprintf(s, sizeof s, "%g %s", g_vr.v[i], VOPT[i].unit);
+            snprintf(s, sizeof s, "%g %s", g_vr.v[i], VOPT[i].unit); if (i == VO_MIRROR) snprintf(s, sizeof s, "%s", g_vr.v[i] > .5f ? "ON" : "OFF");
             text(F_SEMI, u, x + u, y + u / 2, WHITE_, VOPT[i].name);
             text_c(F_BOLD, u * 3 / 2, x + u * 12, y + u / 4, WHITE_, "-"); text_c(F_BOLD, u, x + u * 17, y + u / 2, WHITE_, s); text_c(F_BOLD, u * 3 / 2, x + u * 22, y + u / 4, WHITE_, "+");
         }
@@ -292,7 +307,7 @@ int mono_vr_touch(int *px, int *py, int what) {
     int u = vr_u(), x = *px, y = *py;
     if (what == 0) {
         if (g_vr.set) {
-            int h = u * 9 / 5, x0 = (g_vr.w - u * 24) / 2, i = y < u * 3 ? -1 : (y - u * 3) / h, rx = x - x0;
+            int h = u * 5 / 3, x0 = (g_vr.w - u * 24) / 2, i = y < u * 3 ? -1 : (y - u * 3) / h, rx = x - x0;
             if (rx < 0 || rx >= u * 24 || i < 0 || i > VO_N) { g_vr.set = 0; return 1; }
             if (i == VO_N) { if (rx < u * 12) { for (int k = 0; k < VO_N; k++) g_vr.v[k] = VOPT[k].def; vr_save(); } else g_vr.set = 0; return 1; }
             if (rx < u * 10) return 1;
@@ -334,7 +349,7 @@ static void vr_draw(SDL_Renderer *r) {
     g_ve.half = fminf(size, g_vr.h / g_ve.ppm - 1) / 80; g_ve.k = g_vr.v[VO_CURVE] / 100; g_ve.tan = vr_bend(g_ve.half);
     SDL_RenderSetClipRect(r, NULL); SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND); col(BLACK_); SDL_RenderClear(r);
     int mid = g_vr.w / 2 + (int)(g_vr.v[VO_SHIFT] * g_ve.ppm);
-    vr_colors();
+    vr_led();
     vr_eye(0, (SDL_Rect){ 0, 0, mid - 2, g_vr.h }); vr_eye(1, (SDL_Rect){ mid + 2, 0, g_vr.w - mid - 2, g_vr.h });
     vr_glass_ui();
 }

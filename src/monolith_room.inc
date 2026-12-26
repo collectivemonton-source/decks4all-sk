@@ -53,7 +53,7 @@ static void draw_room(void) {
     if (role == ROOM_HOST) {
         snprintf(s, sizeof s, "YOU HOST THIS ROOM: %s", room_name()); text(F_BOLD, UF(28), UX(120), UY(196), WHITE_, s);
         text(F_SEMI, UF(22), UX(120), UY(250), DJ_DIM, "PASSWORD"); text(F_BOLD, UF(96), UX(120), UY(272), MONO_OR, room_pass());
-        text(F_SEMI, UF(20), UX(120), UY(410), WHITE_, "ON THE OTHER DEVICE, SAME WI-FI:"); text(F_SEMI, UF(20), UX(120), UY(438), WHITE_, "TAP MONOLITH, THEN JOIN A ROOM");
+        text(F_SEMI, UF(20), UX(120), UY(410), WHITE_, "ON THE OTHER DEVICE, SAME WI-FI:"); text(F_SEMI, UF(20), UX(120), UY(438), WHITE_, "SEARCH, ROOM, JOIN A ROOM");
         text(F_SEMI, UF(22), UX(700), UY(250), DJ_DIM, "PLAYERS");
         int n = room_people(); if (!n) text(F_SEMI, UF(24), UX(700), UY(290), DJ_DIM, "WAITING...");
         for (int i = 0; i < n; i++) text(F_BOLD, UF(28), UX(700), UY(286 + 44 * i), WHITE_, room_person(i));
