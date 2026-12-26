@@ -1,0 +1,33 @@
+MONOLITH PARA LA CONSOLA (EmuELEC, 32 bits) - VERSION DE PRUEBA
+
+Descomprime todo el zip en una carpeta de la PC donde este conectada la microSD.
+
+1. Pon las canciones del set en la carpeta MUSICA (mp3, flac o wav).
+   Se ordenan por nombre: 01 ..., 02 ..., 03 ...
+2. Doble clic en 1_RESPALDAR. Solo lee la tarjeta. Guarda en la PC el sistema,
+   GBA completo, las partidas y una lista de cuanto pesa cada consola.
+3. Doble clic en 2_INSTALAR y escribe GO. Solo agrega archivos nuevos.
+   No borra ni cambia juegos.
+4. Expulsa la tarjeta desde Windows, ponla en la consola y abre Ports > MONOLITH.
+   Esa primera vez agrega el cuadro propio de MONOLITH al menu. Se ve despues de
+   reiniciar la consola.
+
+EN LA CONSOLA (arranca en modo gamepad)
+  Cruceta          moverte por los controles
+  Boton de abajo   elegir / mover un valor     Boton derecho  regresar
+  L1 / R1          cambiar de pestana
+  Boton de arriba  AUTOMIX                      Boton izquierdo  saltar 4 compases
+  START + SELECT 2 segundos y soltar            SALIR
+
+SOULSEEK: pide tu usuario la primera vez y necesita Wi-Fi. La primera vez que
+abres MONOLITH tarda unos minutos en quedar listo. Usa mucha memoria: mejor
+buscar y bajar antes de tocar, no a medio set.
+
+El set se llama CONSOLA y esta en SEARCH > SETS. Canciones largas usan mas memoria.
+
+SI ALGO FALLA: en la tarjeta, ports\monolith\registro.txt y diagnostico.txt.
+QUITARLO: borra ports\monolith, monolith, ports_scripts\MONOLITH.sh y
+ports_scripts\images\MONOLITH-image.png. El cuadro del menu desaparece al
+quedar vacio.
+
+Decks4All es de Kim Schultz, licencia GPL-3 (ver LICENSE).

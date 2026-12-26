@@ -1,0 +1,22 @@
+<theme>
+<formatVersion>7</formatVersion>
+<include>./../theme.xml</include>
+
+<view name="basic, detailed, video, grid">
+  <text name="nameLabel" extra="true">
+    <text>MONOLITH</text>
+  </text>
+</view>
+
+<view name="system">
+  <text name="sys_line2" extra="true">
+    <text>MONOLITH</text>
+  </text>
+  <text name="shortdescription" extra="true">
+    <text>MNLTH DJ + VJ</text>
+  </text>
+  <text name="longdescription" extra="true">
+    <text>Two decks, beats, sampler and live visuals</text>
+  </text>
+</view>
+</theme>

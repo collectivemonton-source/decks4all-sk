@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+platform/emuelec/LEEME.txt text eol=crlf
+platform/emuelec/windows/* text eol=crlf
+platform/emuelec/*.sh text eol=lf

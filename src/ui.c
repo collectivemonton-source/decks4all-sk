@@ -3875,7 +3875,7 @@ void ui_draw(SDL_Renderer *r) {
     if (g_ui.quit_ask && SDL_GetTicks() - g_ui.quit_ask <= 6000) {   /* QUITASK_V1: the quit card */
         int big = SCREEN_H >= 1000;
         int fs1 = big ? 34 : 26, fs2 = big ? 22 : 17;
-        const char *l1 = "Quit decks4all?";
+        const char *l1 = g_mono.on ? "Quit MONOLITH?" : "Quit decks4all?";
         const char *l2 = g_ui.kb_hints ? "K or Shift+Enter = quit      any other key = keep playing"
                                        : "A (bottom) = quit      B (right) = keep playing";
         float w = text_w(F_SEMI, fs2, l2) + 60, w1 = text_w(F_BOLD, fs1, l1) + 60;
