@@ -105,12 +105,12 @@ export SDL_RENDER_DRIVER=opengles2 SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-alsa}"   
 # Only one program can own the screen (the DRM master). The menu may still have it when we start: SDL
 # then says "No available video device". Wait for it to let go.
 owner() { awk '$4 == "y" { print $1 " (" $2 ")" }' /sys/kernel/debug/dri/0/clients 2>/dev/null | head -1; }
-[ "$1" != "--fuera" ] && [ -f "$APPDIR/.fuera" ] && [ -n "$(owner)" ] && WAIT=2 || WAIT=12
+[ "$1" != "--fuera" ] && [ -f "$APPDIR/.sin_menu" ] && WAIT=0 || WAIT=12
 i=0; while [ -n "$(owner)" ] && [ $i -lt $WAIT ]; do [ $i = 0 ] && echo "screen: busy with $(owner)"; sleep 0.5; i=$((i + 1)); done
 echo "screen: ${i} half seconds of waiting, owner now: $(owner)"
 
 run() {
-  "$BIN" & APP=$!
+  env $1 "$BIN" & APP=$!
   ( while kill -0 $APP 2>/dev/null; do
       echo "[mem] MONOLITH $(awk '/^VmRSS/{print int($2/1024)}' /proc/$APP/status 2>/dev/null) MB, free $(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo) MB, $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
       sleep 15; done ) &
@@ -121,12 +121,26 @@ outside() {
   systemd-run --unit=monolith -p KillMode=control-group -p ExecStartPre="/usr/bin/systemctl stop emustation" \
     -p ExecStopPost="/usr/bin/systemctl start emustation" /usr/bin/bash "$HERE/$(basename "$0")" --fuera
 }
-T0=$(cut -d. -f1 /proc/uptime); run
-# It gave up at once: the menu keeps the screen. Do as the console's own tools do: stop the menu, run, start
-# it again. systemd starts the menu again however this ends.
-if [ $CODE -ne 0 ] && [ "$1" != "--fuera" ] && [ $(( $(cut -d. -f1 /proc/uptime) - T0 )) -lt 10 ]; then
-  echo "screen: again, with the menu stopped (owner: $(owner))"
-  touch "$APPDIR/.fuera"; outside && exit 0
+# Exit code 3 = SDL found no screen (its log says why). Then the other ways to ask for it, the one that
+# worked last time first. Mali ahead of everything: this SDL loads it late, the console's programs do not.
+MALI="LD_PRELOAD=/usr/lib/libmali.so"; FREE="SDL_KMSDRM_REQUIRE_DRM_MASTER=0"
+WAYS="$(cat "$APPDIR/.pantalla" 2>/dev/null)||$MALI|"
+if [ "$1" = "--fuera" ]; then WAYS="$WAYS$FREE|$MALI $FREE|"       # not with the menu there: it would draw on nothing
+elif [ -f "$APPDIR/.sin_menu" ]; then echo "screen: straight to no menu, as last time"; outside && exit 0; fi
+TRIED="|"; OK=0
+while [ -n "$WAYS" ] && [ $OK = 0 ]; do
+  way="${WAYS%%|*}"; WAYS="${WAYS#*|}"
+  [[ "$TRIED" == *"|$way.|"* ]] && continue
+  TRIED="$TRIED$way.|"; echo "== screen, way: ${way:-plain}"
+  T0=$(cut -d. -f1 /proc/uptime); run "$way"
+  if [ $CODE -eq 0 ] || [ $(( $(cut -d. -f1 /proc/uptime) - T0 )) -ge 10 ]; then
+    OK=1; echo "$way" > "$APPDIR/.pantalla"; [ "$1" = "--fuera" ] && touch "$APPDIR/.sin_menu"
+  fi
+done
+# The menu keeps the screen: do as the console's own tools do, stop the menu, run, start it again.
+# systemd starts the menu again however this ends.
+if [ $OK = 0 ] && [ "$1" != "--fuera" ]; then
+  echo "screen: again, with the menu stopped (owner: $(owner))"; outside && exit 0
 fi
 # our Soulseek helper goes with it: the games need the memory
 pkill -f "$SKD/" 2>/dev/null

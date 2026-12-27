@@ -2359,6 +2359,11 @@ static void update_second(int pw,int ph) {
     close_second(); g_set.dual=0; ui_toast("Cannot open screen B");
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "console_probe.inc"
+#else
+static void console_probe(void) {}
+#endif
 int main(int argc, char **argv) {
     if (getenv("OD2_TEST")) return run_test();
     /* command line (desktop): [--size WxH] [--fullscreen] [music folder] */
@@ -2394,7 +2399,10 @@ int main(int argc, char **argv) {
     g_pad_native = pad_native();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS
                  | (g_pad_native ? 0 : SDL_INIT_GAMECONTROLLER)) != 0) {
-        od2_log("SDL_Init: %s", SDL_GetError()); return 1;
+        od2_log("SDL_Init: %s", SDL_GetError());
+        od2_log("SDL video drivers:"); for (int i = 0; i < SDL_GetNumVideoDrivers(); i++) od2_log("  %s", SDL_GetVideoDriver(i));
+        if (envi("OD2_CONSOLE", 0)) { console_probe(); return 3; }   /* CONSOLE_V1: 3 = no screen, the launcher tries another way */
+        return 1;
     }
     setup_paths(arg_music);
     od2_log("paths: music %s, data %s", g_music, g_data);
@@ -2432,10 +2440,10 @@ int main(int argc, char **argv) {
     Uint32 wf = SDL_WINDOW_SHOWN | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
               | (g_desktop ? SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI : 0);
     SDL_Window *win = SDL_CreateWindow("MONOLITH",   /* TITLE_V1: Monton 12-26 "también el nombre"; Ally scripts match it exactly */ SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
-    if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
+    if (!win) { od2_log("window: %s", SDL_GetError()); return envi("OD2_CONSOLE", 0) ? 3 : 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-    if (!r) { od2_log("renderer: %s", SDL_GetError()); return 1; }
+    if (!r) { od2_log("renderer: %s", SDL_GetError()); return envi("OD2_CONSOLE", 0) ? 3 : 1; }
     SDL_RendererInfo ri; SDL_GetRendererInfo(r, &ri);
     int ow, oh; SDL_GetRendererOutputSize(r, &ow, &oh);
     od2_log("video: driver %s, renderer %s, output %dx%d", SDL_GetCurrentVideoDriver(), ri.name, ow, oh);
