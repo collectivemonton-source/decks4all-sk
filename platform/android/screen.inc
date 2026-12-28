@@ -16,6 +16,13 @@ JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_deckTap(JNIEnv *env,jc
     e.button.button=SDL_BUTTON_LEFT; e.button.windowID=0xf0de;
     e.button.x=x*SCREEN_W; e.button.y=y*SCREEN_H; SDL_PushEvent(&e);
 }
+/* CARDBOARD_V1 */
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_headPose(JNIEnv *env,jclass cls,jfloat x,jfloat y,jfloat z,jfloat w) {
+    (void)env; (void)cls; mono_vr_pose(x,y,z,w);
+}
+JNIEXPORT void JNICALL Java_br_com_decks4all_alpha_Player_screenPpm(JNIEnv *env,jclass cls,jfloat ppm) {
+    (void)env; (void)cls; mono_vr_ppm(ppm);
+}
 static int presentation_show(int on) {
     JNIEnv *env=SDL_AndroidGetJNIEnv();
     jobject activity=SDL_AndroidGetActivity();

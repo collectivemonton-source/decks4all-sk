@@ -28,6 +28,7 @@
 #pragma GCC optimize("fast-math")          /* the voices: expf / sinf per sample */
 #endif
 #include "od2.h"
+#include "room.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -896,6 +897,7 @@ void groove_auto_g(int g, int on) {
     char cur[64]; groove_formula_text_g(g, 0, cur, sizeof cur);
     if (on && !cur[0]) groove_formula_g(g, g == 2 ? "A1+D1+H1" : "A1+D1");
 }
+void groove_room_auto(int g, int on) { if (g >= 0 && g < NG) { G.g[g].autof = on; G.g[g].auto_last_bar = atomic_load(&G.bar); } }   /* ROOM_V1: a guest only shows it */
 void groove_auto(int on, unsigned seed) { if (seed) G.seed = seed; groove_auto_g(2, on); }
 void hyper_auto(int on) { G.autoh = on; G.autoh_last_bar = atomic_load(&G.bar); }
 
@@ -957,6 +959,7 @@ static void auto_gesture(int bar) {
 #include "groove_inst.inc"   /* SCALE_V1, LONGCLIP_V1, INSTSAVE_V1 */
 
 void groove_tick(void) {
+    if (room_guest()) return;                          /* ROOM_V1: the host changes and saves */
     if (g_inst_dirty && SDL_GetTicks() - g_inst_dirty > 1500) inst_save_now();   /* once the hand rests */
     int bar = atomic_load(&G.bar);
     for (int g = 0; g < NG; g++) {
@@ -1030,4 +1033,35 @@ const char *groove_row_name(int g, int t, int r, char *b, int n) {
     if (groove_kind(g, t) == 0) snprintf(b, n, "%s", r < 4 ? DR[r] : "PERC");
     else { int m = G.g[g].t[t].note[r]; snprintf(b, n, "%s%d", NN[((m % 12) + 12) % 12], m / 12 - 1); }
     return b;
+}
+
+/* ROOM_V1: clips between MONOLITHs: [group][track][clip][bars] then (row, step, velocity) */
+unsigned groove_room_hash(int g, int t, int c) {
+    const Clip *k = &G.g[g].t[t].clip[c]; uint64_t h = 1469598103934665603ull ^ (uint64_t)k->bars, w;
+    for (size_t i = 0; i + 8 <= sizeof k->vel; i += 8) { memcpy(&w, (const uint8_t *)k->vel + i, 8); h = (h ^ w) * 1099511628211ull; h ^= h >> 29; }
+    return (unsigned)(h ^ h >> 32);
+}
+int groove_room_pack(int g, int t, int c, uint8_t *b, int cap) {
+    const Clip *k = &G.g[g].t[t].clip[c]; int n = 0; if (cap < 5) return 0;
+    b[n++] = (uint8_t)g; b[n++] = (uint8_t)t; b[n++] = (uint8_t)c; b[n++] = (uint8_t)k->bars; b[n++] = 0;
+    for (int r = 0; r < NS; r++) for (int s = 0; s < NST; s++) if (k->vel[r][s]) { if (n + 3 > cap) return 0; b[n++] = (uint8_t)r; b[n++] = (uint8_t)s; b[n++] = k->vel[r][s]; }
+    return n;
+}
+void groove_room_unpack(const uint8_t *b, int n) {
+    if (n < 5 || b[0] >= NG || b[1] >= NT || b[2] >= NC || (b[3] != 1 && b[3] != 2 && b[3] != 4 && b[3] != 8)) return;
+    static uint8_t v[NS][NST]; memset(v, 0, sizeof v);
+    for (int i = 5; i + 3 <= n; i += 3) if (b[i] < NS && b[i + 1] < NST) v[b[i]][b[i + 1]] = b[i + 2] & 127;
+    Clip *k = &G.g[b[0]].t[b[1]].clip[b[2]]; memcpy(k->vel, v, sizeof v); k->bars = b[3];
+    if (room_guest()) clip_mini(k, G.g[b[0]].t[b[1]].base); else clip_edited(b[0], b[1], b[2]);
+}
+void groove_room_stash(int on) {                       /* a guest's own clips wait here */
+    static Clip *mine;
+    if (on) {
+        if (g_inst_dirty) inst_save_now();
+        if (!mine) mine = malloc(sizeof(Clip) * NG * NT * NC);
+        for (int i = 0; mine && i < NG * NT * NC; i++) mine[i] = G.g[i / 64].t[i / 8 % 8].clip[i % 8];
+    } else if (mine) {
+        for (int i = 0; i < NG * NT * NC; i++) G.g[i / 64].t[i / 8 % 8].clip[i % 8] = mine[i];
+        free(mine); mine = NULL; g_inst_dirty = 0;
+    }
 }

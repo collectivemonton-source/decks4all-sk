@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>MONOLITH</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>
+@font-face{font-family:"JetBrains Mono";font-weight:400;src:url(jetbrains-mono-latin-400-normal.woff2)}
+@font-face{font-family:"JetBrains Mono";font-weight:700 800;src:url(jetbrains-mono-latin-800-normal.woff2)}
+:root{color-scheme:dark;--hot:#ff5a1f;--ink:#f4f0ec;--dim:#b9b0ab}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:#000;color:var(--ink);font:16px/1.45 "JetBrains Mono",ui-monospace,Menlo,monospace;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+button,label.file{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px;touch-action:manipulation}
+:focus-visible,label:focus-within{outline:2px solid #fff;outline-offset:2px}
+#stage{position:fixed;left:0;top:0;transform-origin:0 0;background:#000;overflow:hidden;touch-action:none}
+canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
+#line{position:absolute;left:50%;bottom:0;width:2px;height:32%;margin-left:-1px;background:#fff;pointer-events:none}
+.ico{position:absolute;top:4px;width:48px;height:48px;display:grid;place-items:center}
+.ico svg{width:24px;height:24px}
+#exit{left:20px}#gear{right:20px}
+#home{position:fixed;inset:0;overflow-y:auto;display:flex;flex-direction:column;justify-content:space-between;gap:40vh;padding:22px 20px 24px;background:linear-gradient(#000a,#0000 26%,#0000 40%,#000d 66%,#000)}
+h1{margin:0;font-weight:800;font-size:clamp(38px,11.5vw,84px);line-height:.95;letter-spacing:-.05em}
+#home p{margin:8px 0 0;max-width:34ch}
+#ctl{display:grid;gap:12px;max-width:520px;width:100%}
+#worlds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}
+#worlds button{background:#000b;font-weight:700;font-size:15px;padding:0 4px;min-height:52px}
+#worlds [aria-pressed=true]{background:var(--ink);color:#000}
+#go{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}#go button{font-weight:800;font-size:18px;min-height:62px;padding:0 4px}
+#full{background:var(--ink)!important;color:#000}#enter{background:var(--hot);color:#000}
+#swap{position:absolute;right:20px;bottom:14px;background:var(--hot);color:#000;font-weight:800;font-size:15px;padding:0 18px}
+.row{display:flex;gap:6px 22px;flex-wrap:wrap}
+.row>*{display:inline-flex;align-items:center;padding:0;text-decoration:underline;text-underline-offset:4px}
+.file input{position:absolute;opacity:0;width:1px;height:1px}
+#msg{font-size:14px;color:var(--dim);min-height:2.9em}
+#set{position:absolute;right:14px;top:52px;width:min(400px,calc(100% - 28px));max-height:calc(100% - 60px);overflow:auto;background:#000e;border:1px solid #fff5;padding:10px 16px 14px;touch-action:pan-y}
+#set label{display:grid;grid-template-columns:112px 1fr 56px;gap:10px;align-items:center;min-height:44px;font-size:14px}
+#set output{text-align:right}
+#set input{width:100%;height:32px;accent-color:var(--hot)}
+#set .row{font-size:14px}
+#toast{position:absolute;left:50%;top:10px;transform:translateX(-50%);max-width:58%;text-align:center;font-size:14px;background:#000c;padding:6px 12px;pointer-events:none}
+@media(orientation:landscape) and (max-height:560px){#home{gap:14px;padding:14px 20px;background:linear-gradient(90deg,#000d,#0006 60%,#0000)}h1{font-size:42px}#ctl{gap:8px}#msg{min-height:0}#go button{min-height:50px}#worlds button{min-height:44px}}
+</style></head><body>
+<div id="stage"><canvas id="c"></canvas>
+<div id="chrome" hidden><div id="line"></div>
+<button class="ico" id="exit" aria-label="Exit VR"><svg viewBox="0 0 24 24" stroke="#fff" stroke-width="2.4"><path d="M4 4l16 16M20 4L4 20"/></svg></button>
+<button class="ico" id="gear" aria-label="Lens settings"><svg viewBox="0 0 24 24" fill="none" stroke="#fff"><circle cx="12" cy="12" r="5.5" stroke-width="4"/><circle cx="12" cy="12" r="9.5" stroke-width="3.4" stroke-dasharray="3.7 3.76"/></svg></button>
+<button id="swap">CARDBOARD</button>
+<div id="toast" role="status" hidden></div></div>
+<div id="set" hidden></div></div>
+<main id="home"><header><h1>MONOLITH</h1><p>Three worlds that move with the music, on this screen or inside a headset.</p></header>
+<div id="ctl"><div id="worlds"></div>
+<div id="go"><button id="full">Full screen</button><button id="enter">Cardboard</button></div>
+<div class="row"><label class="file"><input type="file" id="video" accept="video/*">Load a video</label><label class="file"><input type="file" id="music" accept="audio/*">Load music</label><button id="lens">Lens settings</button></div>
+<div id="msg" role="status">In the headset, look down for the menu and hold the dot on a button. An Xbox control works too.</div></div></main>
+<script type="module" src="vr.js"></script>
+</body></html>

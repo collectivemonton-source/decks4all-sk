@@ -329,7 +329,7 @@ static void draw_monolith(void) {
 
     /* ---- image counter, kick (bottom left, over the strips) ---- */
     char ic[160];
-    snprintf(ic, sizeof ic, "%s   IMG %02d/%02d   KICK", mono_clean_open() ? "CLEAN ON" : "CLEAN OFF", m->img, m->nimg);
+    snprintf(ic, sizeof ic, "%s   IMG %02d/%02d   KICK", mono_one_screen() ? "CLEAN FEED" : mono_clean_open() ? "CLEAN ON" : "CLEAN OFF", m->img, m->nimg);
     int iy = SCREEN_H - strips - f1 - 12;
     g_mono_chip.x = 18; g_mono_chip.y = iy - 14; g_mono_chip.w = (int)text_w(F_SEMI, f1, ic) + 90; g_mono_chip.h = f1 + 30;
     cola(BLACK_, 140); fill(18, iy - 4, (int)text_w(F_SEMI, f1, ic) + 90, f1 + 10);

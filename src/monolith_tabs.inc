@@ -87,10 +87,10 @@ enum { SM_SONGS, SM_FOLDERS, SM_SETS, SM_SETTRACKS };
 enum { SB_L, SB_R, SB_OPEN, SB_ADD, SB_PLAYSET, SB_BACK, SB_KEYS, SB_CLEARQ, SB_SOULSEEK, SB_SETTINGS };
 
 typedef struct { char *path; char *disp; char *sub; char *low; } SIdx;
-static struct {
-    SIdx *e; int n, cap; _Atomic int done; _Atomic int count; int started;
-    SDL_mutex *mu;
-} g_sx;
+typedef struct { SIdx *e; int n, cap; _Atomic int done; _Atomic int count; int started; SDL_mutex *mu; } SxList;
+static SxList g_sx_own, g_sx_room, *g_sxp = &g_sx_own;     /* ROOM_V1: a guest searches the host's songs */
+#define g_sx (*g_sxp)
+static char g_sx_extra[1024];                              /* ADD SONGS: the folder they went to */
 static struct {
     int mode, set, sel, kb;
     float scroll, scroll0; int dy0, moved;
@@ -106,19 +106,19 @@ static int sx_audio(const char *n) {
     return 0;
 }
 static char *sx_dup(const char *s) { size_t l = strlen(s); char *p = malloc(l + 1); memcpy(p, s, l + 1); return p; }
-static void sx_add(const char *path, const char *name, const char *folder) {
+static void sx_add(SxList *L, const char *path, const char *name, const char *folder) {
     char disp[300]; snprintf(disp, sizeof disp, "%s", name);
     char *dot = strrchr(disp, '.'); if (dot) *dot = 0;
     char low[700]; snprintf(low, sizeof low, "%s %s", disp, folder);
     for (char *p = low; *p; p++) *p = (char)tolower((unsigned char)*p);
-    SDL_LockMutex(g_sx.mu);
-    if (g_sx.n == g_sx.cap) { int c = g_sx.cap ? g_sx.cap * 2 : 1024; SIdx *ne = realloc(g_sx.e, c * sizeof *ne); if (!ne) { SDL_UnlockMutex(g_sx.mu); return; } g_sx.e = ne; g_sx.cap = c; }
-    g_sx.e[g_sx.n++] = (SIdx){ sx_dup(path), sx_dup(disp), sx_dup(folder), sx_dup(low) };
-    SDL_UnlockMutex(g_sx.mu);
-    atomic_store(&g_sx.count, g_sx.n);
+    SDL_LockMutex(L->mu);
+    if (L->n == L->cap) { int c = L->cap ? L->cap * 2 : 1024; SIdx *ne = realloc(L->e, c * sizeof *ne); if (!ne) { SDL_UnlockMutex(L->mu); return; } L->e = ne; L->cap = c; }
+    L->e[L->n++] = (SIdx){ sx_dup(path), sx_dup(disp), sx_dup(folder), sx_dup(low) };
+    SDL_UnlockMutex(L->mu);
+    atomic_store(&L->count, L->n);
 }
-static void sx_walk(const char *dir, int depth) {
-    if (depth > 8 || g_sx.n > 60000) return;
+static void sx_walk(SxList *L, const char *dir, int depth) {
+    if (depth > 8 || L->n > 60000) return;
     DIR *d = opendir(dir); if (!d) return;
     const char *fs1 = strrchr(dir, '/'), *fs2 = strrchr(dir, '\\'), *fs = fs1 > fs2 ? fs1 : fs2;
     const char *folder = fs ? fs + 1 : dir;
@@ -127,27 +127,59 @@ static void sx_walk(const char *dir, int depth) {
         if (de->d_name[0] == '.' || de->d_name[0] == '$') continue;
         char p[1024]; snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
         struct stat st; if (stat(p, &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) { if (!strstr(de->d_name, ".stems")) sx_walk(p, depth + 1); }
-        else if (S_ISREG(st.st_mode) && st.st_size > 1024 && sx_audio(de->d_name)) sx_add(p, de->d_name, folder);
+        if (S_ISDIR(st.st_mode)) { if (!strstr(de->d_name, ".stems")) sx_walk(L, p, depth + 1); }
+        else if (S_ISREG(st.st_mode) && st.st_size > 1024 && sx_audio(de->d_name)) sx_add(L, p, de->d_name, folder);
     }
     closedir(d);
 }
 static int sx_cmp(const void *a, const void *b) { return strcasecmp(((const SIdx *)a)->disp, ((const SIdx *)b)->disp); }
+static SxList *g_sx_new; static _Atomic int g_sx_ready;    /* a list read again, waiting for the screen to take it */
 static int sx_thread(void *u) {
-    (void)u;
+    SxList *L = u;
     const char *root = getenv("OD2_MUSIC");
     if (!root || !root[0]) root = g_lib.root;
     char r[1024]; snprintf(r, sizeof r, "%s", root);
-    sx_walk(r, 0);
-    SDL_LockMutex(g_sx.mu); qsort(g_sx.e, g_sx.n, sizeof *g_sx.e, sx_cmp); SDL_UnlockMutex(g_sx.mu);
-    atomic_store(&g_sx.done, 1);
+    sx_walk(L, r, 0);
+    const char *two = getenv("OD2_MUSIC2");                /* TWOROOTS_V1: a phone has two music folders, its own and the app's */
+    if (!two || !two[0]) two = g_sx_extra;
+    if (two[0] && strncmp(two, r, strlen(r))) sx_walk(L, two, 0);
+    SDL_LockMutex(L->mu); if (L->n) qsort(L->e, L->n, sizeof *L->e, sx_cmp); SDL_UnlockMutex(L->mu);
+    atomic_store(&L->done, 1); if (L != &g_sx_own) atomic_store(&g_sx_ready, 1);
     return 0;
 }
-static void sx_start(void) {
-    if (g_sx.started) return;
-    g_sx.started = 1; g_sx.mu = SDL_CreateMutex();
-    SDL_Thread *t = SDL_CreateThread(sx_thread, "msearch", NULL);
-    if (t) SDL_DetachThread(t); else atomic_store(&g_sx.done, 1);
+static void sx_run(SxList *L) {
+    L->started = 1; L->mu = SDL_CreateMutex();
+    SDL_Thread *t = SDL_CreateThread(sx_thread, "msearch", L);
+    if (t) SDL_DetachThread(t); else sx_thread(L);
+}
+static void sx_start(void) { if (!g_sx.started) sx_run(&g_sx); }
+static void sx_empty(SxList *L) {
+    for (int i = 0; i < L->n; i++) { free(L->e[i].path); free(L->e[i].disp); free(L->e[i].sub); free(L->e[i].low); }
+    free(L->e); L->e = NULL; L->n = L->cap = 0; atomic_store(&L->count, 0);
+}
+static void sx_take(void) {                                /* UI thread */
+    if (!atomic_load(&g_sx_ready) || !atomic_load(&g_sx_own.done)) return;
+    SxList *N = g_sx_new; sx_empty(&g_sx_own); g_sx_own.e = N->e; g_sx_own.n = N->n; g_sx_own.cap = N->cap; atomic_store(&g_sx_own.count, N->n);
+    SDL_DestroyMutex(N->mu); free(N); g_sx_new = NULL; atomic_store(&g_sx_ready, 0); g_ss.sig = 0; room_lib_changed();
+}
+void mono_sx_rescan(const char *dir) {                     /* songs were added: look again */
+    snprintf(g_sx_extra, sizeof g_sx_extra, "%s", dir ? dir : "");
+    if (!g_sx_own.started || g_sx_new) return;
+    if ((g_sx_new = calloc(1, sizeof *g_sx_new))) sx_run(g_sx_new);
+}
+/* ROOM_V1 */
+int mono_sx_ready(void) { if (!g_sx_own.started) sx_run(&g_sx_own); sx_take(); return atomic_load(&g_sx_own.done); }
+int mono_sx_get(int i, const char **path, const char **disp, const char **sub) {
+    if (!atomic_load(&g_sx_own.done) || i < 0 || i >= g_sx_own.n) return 0;
+    SIdx *e = &g_sx_own.e[i]; *path = e->path; *disp = e->disp; *sub = e->sub; return 1;
+}
+void mono_sx_room(int on) {
+    if (!g_sx_room.mu) g_sx_room.mu = SDL_CreateMutex();
+    sx_empty(&g_sx_room); g_sx_room.started = 1; atomic_store(&g_sx_room.done, 1);
+    g_sxp = on ? &g_sx_room : &g_sx_own; if (on) g_ss.mode = SM_SONGS; g_ss.sig = 0; g_ss.nf = 0; g_ss.sel = 0; g_ss.scroll = 0; g_ss.q[0] = 0;
+}
+void mono_sx_room_add(int i, const char *disp, const char *sub) {
+    char p[32], d[204]; snprintf(p, sizeof p, "room:%d", i); snprintf(d, sizeof d, "%s.x", disp); sx_add(&g_sx_room, p, d, sub);     /* sx_add takes a file name */
 }
 
 static int sq_match(const char *low, const char *q) {   /* every word of q is in low */
@@ -177,6 +209,7 @@ static unsigned ss_sig(void) {
     return h;
 }
 static void ss_filter(void) {
+    sx_take();
     unsigned s = ss_sig();
     if (s == g_ss.sig && g_ss.f) return;
     g_ss.sig = s; g_ss.nf = 0;
@@ -292,17 +325,17 @@ static void draw_search(void) {
     } else text(F_SEMI, UF(24), bx + UX(20), by + UY(15), (Col){ 170, 170, 170, 255 }, "SEARCH SONG, ARTIST OR SET");
     dj_hit(bx, by, bw, bh, HT_SBAR, 0, 0, 0);
     if (g_ss.q[0]) dj_btn(bx + bw - UX(120), by + UY(6), UX(112), bh - UY(12), 0, DJ_PK, "CLEAR", UF(20), HT_SBTN, SB_CLEARQ, 0);
-    dj_btn(UX(908), by, UX(112), bh, 0, WHITE_, "SOULSEEK", UF(20), HT_SBTN, SB_SOULSEEK, 0);   /* PADMAP_V1 */
+    dj_btn(UX(908), by, UX(112), bh, 0, WHITE_, mono_vr_button() ? "ADD SONGS" : "SOULSEEK", UF(20), HT_SBTN, SB_SOULSEEK, 0);   /* PADMAP_V1 */
     dj_btn(UX(1026), by, UX(112), bh, 0, WHITE_, "SETTINGS", UF(20), HT_SBTN, SB_SETTINGS, 0);
     dj_btn(UX(1144), by, UX(112), bh, g_ss.kb, WHITE_, "KEYS", UF(22), HT_SBTN, SB_KEYS, 0);
     /* left column */
-    static const char *LM[5] = { "SONGS", "FOLDERS", "SETS", "MEMORY", "IMAGES" };
+    static const char *LM[5] = { "SONGS", "FOLDERS", "SETS", "ROOM", "MEMORY" };
     for (int i = 0; i < 5; i++) {
-        int y = UY(S_LY + i * 96), on = i < 3 && (g_ss.mode == i || (i == 2 && g_ss.mode == SM_SETTRACKS));
+        int y = UY(S_LY + i * 96), on = i < 3 && (g_ss.mode == i || (i == 2 && g_ss.mode == SM_SETTRACKS)), in = i == 3 && (room_role() == ROOM_HOST || room_role() == ROOM_GUEST);
         if (on) { col(WHITE_); fill(UX(24), y, UX(220), UY(88)); } else { cola(BLACK_, 226); fill(UX(24), y, UX(220), UY(88)); }
-        text(F_BOLD, UF(30), UX(40), y + UY(i < 3 ? 26 : 16), on ? BLACK_ : i < 3 ? WHITE_ : DJ_DIM, LM[i]);
-        if (i >= 3) text(F_SEMI, UF(15), UX(40), y + UY(54), DJ_DIM, "NEXT VERSION");
-        if (i < 3) dj_hit(UX(24), y, UX(220), UY(88), HT_SMODE, i, 0, 0);
+        text(F_BOLD, UF(30), UX(40), y + UY(i < 3 ? 26 : 16), on ? BLACK_ : i < 4 ? WHITE_ : DJ_DIM, LM[i]);
+        if (i >= 3) text(F_SEMI, UF(15), UX(40), y + UY(54), in ? MONO_OR : DJ_DIM, i == 4 ? "NEXT VERSION" : in ? room_role() == ROOM_HOST ? "OPEN" : "CONNECTED" : "PLAY WITH ANOTHER DEVICE");
+        if (i < 3) dj_hit(UX(24), y, UX(220), UY(88), HT_SMODE, i, 0, 0); else if (i == 3) dj_hit(UX(24), y, UX(220), UY(88), HT_ROOMGO, 0, 0, 0);   /* ROOM_V1 */
     }
     /* list */
     if (g_ss.kb) { ss_keyboard(); dj_strips(); return; }
@@ -337,7 +370,7 @@ static void draw_search(void) {
         }
     }
     if (!g_ss.nf) text_c(F_SEMI, UF(24), lx + lw / 2.f, UY(S_LY + 200), DJ_DIM,
-                         g_ss.mode == SM_SONGS && !atomic_load(&g_sx.done) ? "LOOKING THROUGH YOUR MUSIC..." : g_ss.q[0] ? "NOTHING FOUND" : g_ss.mode == SM_SETS ? "NO SETS YET" : "EMPTY");
+                         g_ss.mode == SM_SONGS && !atomic_load(&g_sx.done) ? "LOOKING THROUGH YOUR MUSIC..." : g_ss.q[0] ? "NOTHING FOUND" : g_ss.mode == SM_SETS ? "NO SETS YET" : g_ss.mode == SM_SONGS && mono_vr_button() ? "NO SONGS YET: TAP ADD SONGS" : "EMPTY");
     /* scroll bar */
     if (g_ss.nf > S_NR) {
         int th = UY(S_NR * S_RH), bh3 = th * S_NR / g_ss.nf; if (bh3 < UY(30)) bh3 = UY(30);
@@ -376,7 +409,7 @@ static void ss_button(int act, int r) {
         if (r >= 0 && r < g_ss.nf) { sets_set_active(g_ss.f[r]); if (!automix_on()) automix_toggle(); ui_toast("PLAYING SET %s -- AUTOMIX ON", sets_name(g_ss.f[r])); }
         break;
     case SB_KEYS: g_ss.kb = !g_ss.kb; break;
-    case SB_SOULSEEK: mono_open_soulseek(); break;
+    case SB_SOULSEEK: if (!mono_vr_button()) mono_open_soulseek(); else if (!plat_add_songs()) ui_toast("CAN'T OPEN THE FILE PICKER HERE"); break;   /* ADDSONGS_V1: a phone has no Soulseek bridge */
     case SB_SETTINGS: mono_controls_show(); break;   /* MONOPAD_V1: CONTROLS (MORE there = the old settings) */
     case SB_CLEARQ: g_ss.q[0] = 0; g_ss.sel = 0; g_ss.scroll = 0; break;
     }
@@ -809,6 +842,7 @@ static int inst_touch_down(DjHit *h, int x, int y) {
 #include "monolith_controls.inc"
 #include "monolith_transport.inc"
 #include "monolith_gamepad.inc"
+#include "monolith_room.inc"      /* ROOM_V1 */
 #include "monolith_midimap.inc"   /* MIDIMAP_V1 */
 
 /* FXSTUCK_V1: a hold whose finger-up never came (focus lost, a second finger, a new touch)

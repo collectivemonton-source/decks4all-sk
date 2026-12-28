@@ -109,6 +109,7 @@ double groove_lfo_turn(int g, int t) { return trk_ok(g, t, 0) ? G.beat / LFO_BEA
  * clip L C 2 4 16:12:110 ...      deck, track, clip, bars, then step:row:velocity (only clips the user changed) */
 static char g_inst_path[1100];
 static void inst_save_now(void) {
+    if (room_guest()) return;                          /* ROOM_V1: those are the host's */
     if (!g_inst_dirty || !g_inst_path[0]) return;
     g_inst_dirty = 0;
     char tmp[1200]; snprintf(tmp, sizeof tmp, "%s.new", g_inst_path);
