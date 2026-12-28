@@ -60,9 +60,9 @@ static void vis_images(void) {
     else { g_vis.undo_ms = 0; dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "PASTE", UF(18), HT_VPASTE, 0, 0); }
     y = UY(510); h = UY(58);
     int on = mono_clean_open();
-    dj_btn(UX(24), y, UX(114), h, 0, WHITE_, on ? "CLEAN ON" : "CLEAN OFF", UF(17), HT_VCLEAN, 0, 0);
+    dj_btn(UX(24), y, UX(114), h, 0, WHITE_, mono_one_screen() ? "CLEAN FEED" : on ? "CLEAN ON" : "CLEAN OFF", UF(17), HT_VCLEAN, 0, 0);
     if (on) { col(DJ_PK); for (int b = 0; b < 2; b++) frame(UX(24) + b, y + b, UX(114) - 2 * b, h - 2 * b); }
-    dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "SWAP SCREENS", UF(16), HT_VSWAP, 0, 0);
+    if (!mono_one_screen()) dj_btn(UX(143), y, UX(114), h, 0, WHITE_, "SWAP SCREENS", UF(16), HT_VSWAP, 0, 0);
 }
 
 static void vis_row(int li, int y) {          /* li = -1: DJ FX */
@@ -298,4 +298,19 @@ static int vis_touch_move(int x, int y) {
 static void vis_touch_up(void) {
     if (g_djdrag.kind == HT_VROW && !g_vis.moved) { mono_st_select(g_djdrag.a); g_vis.add = 0; g_vis.rem_ms = 0; }
     if (g_djdrag.kind == HT_VDJF) { int i = g_djdrag.a; g_mono.held[i] = 0; if (!g_mono.lock[i]) g_mono.rel_at[i] = now_seconds(); }
+}
+
+/* FEED_V1: the clean output of a console with one screen: only the visual, all of it. */
+static int g_feed; static double g_feed_t;
+int  mono_feed_on(void) { return g_feed; }
+void mono_feed_toggle(void) { g_feed = !g_feed; g_feed_t = now_seconds(); }
+void mono_feed_draw(SDL_Renderer *r) {
+    double now = now_seconds(); R = r; mono_tick(now);
+    SDL_RenderSetClipRect(r, NULL); SDL_SetRenderDrawColor(r, 0, 0, 0, 255); SDL_RenderClear(r);
+    mono_draw(r, 0, 0, SCREEN_W, SCREEN_H);
+    if (now - g_feed_t < 2) {
+        SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND); int w = UX(420), h = UY(44);
+        col(BLACK_); fill((SCREEN_W - w) / 2, SCREEN_H - h * 2, w, h);
+        text_c(F_BOLD, UF(20), SCREEN_W / 2.f, SCREEN_H - h * 2 + h / 4.f, WHITE_, "ANY BUTTON TO GO BACK"); text_flush();
+    }
 }

@@ -1228,6 +1228,10 @@ void mono_forget(SDL_Renderer *r);
 void mono_tick(double now);
 void mono_clean_toggle(void);             /* CLEAN_V1: the clean output window (visual only) */
 int  mono_clean_open(void);
+int  mono_one_screen(void);               /* FEED_V1: a console with only its own screen */
+int  mono_feed_on(void);
+void mono_feed_toggle(void);
+void mono_feed_draw(SDL_Renderer *r);
 void mono_screens_swap(void);             /* SWAP_V1 */
 void mono_pick(int i);                    /* PICK_V1 */
 int  mono_auto(void);

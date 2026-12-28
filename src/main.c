@@ -1317,6 +1317,9 @@ static void press(int b) {
         ui_toast("Still here: decks4all keeps running");
         return;
     }
+    if (mono_feed_on()) {                          /* FEED_V1: any button brings the decks back and does nothing else */
+        mono_feed_toggle(); g_swallow[b] = 1; g_held[b] = 0; g_ui.pad_held[b] = 0; return;
+    }
     if (b == B_START && !g_held[B_SELECT] && g_ui.settings && g_ui.sub == 1 && g_ui.map_wait) { g_start_map = 1; return; }
     if (b != B_START && b != B_SELECT) g_start_map = 0;
     /* Any companion button makes this a START-layer gesture, never a tap.
@@ -2291,7 +2294,11 @@ void mono_screens_swap(void) {
     ui_toast(g_clean_swap ? "SWAP: CLEAN ON MONITOR 1, CONTROLS ON MONITOR 2" : "SWAP: CONTROLS ON MONITOR 1, CLEAN ON MONITOR 2");
 }
 int mono_clean_open(void) { return g_clean_win != NULL; }
+/* FEED_V1: a console has one screen; a second window there takes turns with the first (flicker). The clean output is then
+ * the visual alone on that screen, and any button or a tap returns. */
+int mono_one_screen(void) { static int c = -1; if (c < 0) c = envi("OD2_CONSOLE", 0) != 0; return c && SDL_GetNumVideoDisplays() < 2; }
 void mono_clean_toggle(void) {
+    if (!g_clean_win && mono_one_screen()) { mono_feed_toggle(); return; }
     if (g_clean_win) {
         if (g_clean_r) { mono_forget(g_clean_r); SDL_DestroyRenderer(g_clean_r); }
         SDL_DestroyWindow(g_clean_win); g_clean_win = NULL; g_clean_r = NULL;
@@ -2599,6 +2606,11 @@ int main(int argc, char **argv) {
                 break;
                         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
                 if (g_clean_win && e.button.windowID == SDL_GetWindowID(g_clean_win)) break;   /* CLEAN_V1: no input there */
+                {   /* FEED_V1: a tap returns; that finger does nothing else */
+                    static int eat;
+                    if (e.type == SDL_MOUSEBUTTONDOWN && mono_feed_on()) { mono_feed_toggle(); g_last_input = now_seconds(); eat = 1; break; }
+                    if (e.type == SDL_MOUSEBUTTONUP && eat) { eat = 0; break; }
+                }
                 if (g_ui.browser && g_sk.open && !g_ui.settings && !g_ed.open && e.button.button == SDL_BUTTON_LEFT) {   /* Soulseek panel */
                     if (e.type == SDL_MOUSEBUTTONDOWN) sk_click(e.button.x, e.button.y);
                     break;
@@ -2782,7 +2794,7 @@ int main(int argc, char **argv) {
 #endif
             ui_screen(0);
         }
-        ui_draw(r);
+        if (mono_feed_on()) mono_feed_draw(r); else ui_draw(r);   /* FEED_V1 */
         double drawn = now_seconds();
         work_acc += drawn - now; work_n++;
         SDL_RenderPresent(r);
@@ -2801,7 +2813,7 @@ int main(int argc, char **argv) {
          * ~15 fps and sleep in the event queue, which wakes at once on input.
          * Keeps the handheld cool, so it never throttles when it matters. */
         {
-            int busy = link_active() || g_eng.ed_playing || now - g_last_input < 2.0 || SDL_GetTicks() < g_ui.toast_until + 300;
+            int busy = mono_feed_on() || link_active() || g_eng.ed_playing || now - g_last_input < 2.0 || SDL_GetTicks() < g_ui.toast_until + 300;
             for (int k = 0; k < 2 && !busy; k++) {
                 Deck *d = &g_eng.deck[k];
                 if (d->playing || d->cue_preview || g_ui.vu[k] > 0.002f || d->fx_amt[0] > 0.002f || d->fx_amt[1] > 0.002f) busy = 1;
