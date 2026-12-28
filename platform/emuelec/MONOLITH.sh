@@ -33,6 +33,7 @@ echo "== MONOLITH launcher == $(date)  uptime $(cut -d. -f1 /proc/uptime)s"
   /lib/libc.so.6 2>/dev/null | head -1
   echo "-- sound"; cat /proc/asound/cards /proc/asound/pcm 2>/dev/null
   echo "-- pad"; cat /proc/bus/input/devices
+  echo "-- network"; for n in /sys/class/net/*; do echo "${n##*/} $(cat "$n/operstate" 2>/dev/null)"; done; ip -4 -o addr 2>/dev/null | awk '{ sub(/\.[0-9]+\/.*/, ".x", $4); print $2, $4 }'   # for the ROOM: same network as the host?
   echo "-- mounts"; mount | grep -E 'storage|roms|flash|/tmp'; df -h
   echo "-- menu"
   ls -la /storage/.config /storage/.config/emulationstation /storage/.config/emulationstation/themes 2>/dev/null
@@ -84,6 +85,7 @@ echo "music: $(echo "$LIST" | grep -c .) tracks"
 export OD2_CONSOLE=1                      # gamepad mode from the start; START+SELECT 2 s and let go = quit
 export OD2_MUSIC="$GAMEDIR/music" OD2_DATA="$DATA" OD2_KITS="$GAMEDIR"
 export OD2_FPS=30                         # visuals are drawn by the CPU here
+export OD2_ASYNC=1                        # ... on their own threads, the decks never wait for them
 [ -f ajustes.conf ] && { set -a; . ./ajustes.conf; set +a; }   # optional: OD2_FPS=60, OD2_PAD=native, SDL_AUDIODRIVER=alsa ...
 
 # ---- Soulseek: slskd and Python, the official ARM builds, unpacked once in the background ----

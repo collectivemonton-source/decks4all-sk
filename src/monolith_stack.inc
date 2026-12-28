@@ -114,6 +114,7 @@ static void undo_push_stack(void) {
 }
 void mono_undo_push_image(void) { undo_push(1); }
 int mono_undo(void) {
+    if (room_guest()) { ui_toast("ONLY THE HOST CAN UNDO"); return 0; }
     if (stack_sig() != g_sig_saved && stack_read(g_stack_path)) { g_sig_saved = g_sig_last = stack_sig(); ui_toast("UNDO: LAYERS AS BEFORE"); return 1; }   /* the change not saved yet */
     if (!g_undo_n) { ui_toast("NOTHING TO UNDO"); return 0; }
     g_undo_top = (g_undo_top + UNDO_N - 1) % UNDO_N; g_undo_n--;
@@ -124,6 +125,7 @@ int mono_undo(void) {
     ui_toast("UNDO: LAYERS AS BEFORE"); return 1;
 }
 static void stack_autosave(double now) {
+    if (room_guest()) return;                          /* ROOM_V1: those are the host's layers */
     unsigned s = stack_sig();
     if (s != g_sig_last) { g_sig_last = s; g_sig_at = now; return; }
     if (s != g_sig_saved && now - g_sig_at >= (getenv("OD2_TEST") ? 0 : 1.5)) { undo_push_stack(); stack_save(); g_sig_saved = s; }
@@ -174,13 +176,11 @@ static float om_fbm(float x, float y) {
 static inline int mirror_i(int v, int n) { if (v < 0) v = -v - 1; v %= 2 * n; return v < n ? v : 2 * n - 1 - v; }
 #define OGX (MW / 4 + 1)
 #define OGY (MH / 4 + 1)
-static void en_organic(SLayer *L, uint32_t *t, float dt, float kick) {
-    float def0 = L->p[0], turb = L->p[1], speed = L->p[2], are = L->p[3];
-    L->phase += dt * speed;
-    float tt = (float)L->phase, audio = kick * are, def = def0 * (1 + audio * 1.5f), aspect = (float)MW / MH;
-    static float wx[OGY][OGX], wy[OGY][OGX];
-    float breath = sinf(tt * 1.1f) * .6f + sinf(tt * .37f + 1.7f) * .4f, freq = 1.2f + (4.5f - 1.2f) * turb;
-    for (int gy = 0; gy < OGY; gy++) for (int gx = 0; gx < OGX; gx++) {
+typedef struct { SLayer *L; uint32_t *t; float tt, audio, def, def0, turb, breath, freq, ca; double now; float kick; const uint8_t *age; } FxJob;
+static float g_owx[OGY][OGX], g_owy[OGY][OGX];
+static void org_grid(int y0, int y1, void *v) {
+    const FxJob *J = v; float tt = J->tt, audio = J->audio, def = J->def, def0 = J->def0, turb = J->turb, breath = J->breath, freq = J->freq, aspect = (float)MW / MH;
+    for (int gy = y0; gy < y1; gy++) for (int gx = 0; gx < OGX; gx++) {
         float u = gx * 4.f / MW, v = gy * 4.f / MH, px = (u - .5f) * aspect, py = v - .5f;
         float local = om_noise(px * 1.5f + tt * .2f, py * 1.5f - tt * .15f);
         float sc = 1 + def * (.035f * breath + .02f * local) + audio * .04f * def0; px /= sc; py /= sc;
@@ -190,13 +190,15 @@ static void en_organic(SLayer *L, uint32_t *t, float dt, float kick) {
         float ry = om_fbm(fx + 3 * turb * qx + 8.3f - tt * .12f, fy + 3 * turb * qy + 2.8f - tt * .12f);
         float wxx = qx + (rx - qx) * turb, wyy = qy + (ry - qy) * turb;
         px += wxx * def * .08f; py += wyy * def * .08f;
-        wx[gy][gx] = (px / aspect + .5f) * MW; wy[gy][gx] = (py + .5f) * MH;   /* where this point reads from */
+        g_owx[gy][gx] = (px / aspect + .5f) * MW; g_owy[gy][gx] = (py + .5f) * MH;   /* where this point reads from */
     }
-    float ca = def * .004f * (1 + audio) * MW;
-    for (int y = 0; y < MH; y++) { int gy = y >> 2; float fy = (y & 3) / 4.f;
+}
+static void org_px(int y0, int y1, void *v) {
+    const FxJob *J = v; float def = J->def, ca = J->ca; uint32_t *t = J->t;
+    for (int y = y0; y < y1; y++) { int gy = y >> 2; float fy = (y & 3) / 4.f;
         for (int x = 0; x < MW; x++) { int gx = x >> 2; float fx = (x & 3) / 4.f;
-            float sx = (wx[gy][gx] * (1 - fx) + wx[gy][gx + 1] * fx) * (1 - fy) + (wx[gy + 1][gx] * (1 - fx) + wx[gy + 1][gx + 1] * fx) * fy;
-            float sy = (wy[gy][gx] * (1 - fx) + wy[gy][gx + 1] * fx) * (1 - fy) + (wy[gy + 1][gx] * (1 - fx) + wy[gy + 1][gx + 1] * fx) * fy;
+            float sx = (g_owx[gy][gx] * (1 - fx) + g_owx[gy][gx + 1] * fx) * (1 - fy) + (g_owx[gy + 1][gx] * (1 - fx) + g_owx[gy + 1][gx + 1] * fx) * fy;
+            float sy = (g_owy[gy][gx] * (1 - fx) + g_owy[gy][gx + 1] * fx) * (1 - fy) + (g_owy[gy + 1][gx] * (1 - fx) + g_owy[gy + 1][gx + 1] * fx) * fy;
             float dxw = sx - (x + .5f), dyw = sy - (y + .5f);
             int ix = mirror_i((int)sx, MW), iy = mirror_i((int)sy, MH);
             int cx = (int)(dxw * ca * 0.05f);
@@ -206,16 +208,23 @@ static void en_organic(SLayer *L, uint32_t *t, float dt, float kick) {
         }
     }
 }
+static void en_organic(SLayer *L, uint32_t *t, float dt, float kick) {
+    float def0 = L->p[0], turb = L->p[1], speed = L->p[2], are = L->p[3];
+    L->phase += dt * speed;
+    float tt = (float)L->phase, audio = kick * are, def = def0 * (1 + audio * 1.5f);
+    FxJob J = { .L = L, .t = t, .tt = tt, .audio = audio, .def = def, .def0 = def0, .turb = turb, .breath = sinf(tt * 1.1f) * .6f + sinf(tt * .37f + 1.7f) * .4f,
+                .freq = 1.2f + (4.5f - 1.2f) * turb, .ca = def * .004f * (1 + audio) * MW };
+    par_rows(org_grid, OGY, 1, &J); par_rows(org_px, MH, 1, &J);
+}
 static inline int lum8(uint32_t c) { return (R_(c) * 54 + G_(c) * 183 + B_(c) * 19) >> 8; }
 static float hash2(float x, float y) { float r = sinf(x * 127.1f + y * 311.7f) * 43758.5453f; return r - floorf(r); }
-static void en_datamosh(SLayer *L, uint32_t *t, double now, float kick) {
-    if (!L->hist) { L->hist = malloc(sizeof(uint32_t) * MW * MH); L->prev = malloc(sizeof(uint32_t) * MW * MH);
-        memcpy(L->hist, g_out, sizeof(uint32_t) * MW * MH); memcpy(L->prev, g_out, sizeof(uint32_t) * MW * MH); }
+static void dm_rows(int y0, int y1, void *v) {
+    const FxJob *J = v; SLayer *L = J->L; uint32_t *t = J->t; double now = J->now; float kick = J->kick;
     float keep0 = L->p[0], drift = L->p[1], act = L->p[4], corr = L->p[5];
     int search = (int)fmaxf(1, L->p[2] * MW / 1920.f * 2), blk = (int)fmaxf(2, L->p[3] * MW / 1920.f);
     float trig = now < L->trig_until ? 1.f : kick > .6f ? .5f : 0.f;
-    L->cyc += 1; double cycle = floor(L->cyc / 4);
-    for (int by = 0; by < MH; by += blk) for (int bx = 0; bx < MW; bx += blk) {
+    double cycle = floor(L->cyc / 4);
+    for (int by = y0; by < y1; by += blk) for (int bx = 0; bx < MW; bx += blk) {
         int cx = clampi(bx + blk / 2, 0, MW - 1), cy = clampi(by + blk / 2, 0, MH - 1);
         /* motion: compare 3 points of this block against 9 offsets in the previous input */
         int a0 = lum8(g_out[cy * MW + cx]), a1 = lum8(g_out[cy * MW + clampi(cx + search, 0, MW - 1)]), a2 = lum8(g_out[clampi(cy + search, 0, MH - 1) * MW + cx]);
@@ -243,22 +252,29 @@ static void en_datamosh(SLayer *L, uint32_t *t, double now, float kick) {
             t[y * MW + x] = RGB_((R_(c) * kb + R_(o) * ka) >> 8, (G_(c) * kb + G_(o) * ka) >> 8, (B_(c) * kb + B_(o) * ka) >> 8);
         }
     }
+}
+static void en_datamosh(SLayer *L, uint32_t *t, double now, float kick) {
+    if (!L->hist) { L->hist = malloc(sizeof(uint32_t) * MW * MH); L->prev = malloc(sizeof(uint32_t) * MW * MH);
+        memcpy(L->hist, g_out, sizeof(uint32_t) * MW * MH); memcpy(L->prev, g_out, sizeof(uint32_t) * MW * MH); }
+    L->cyc += 1;
+    FxJob J = { .L = L, .t = t, .now = now, .kick = kick }; par_rows(dm_rows, MH, (int)fmaxf(2, L->p[3] * MW / 1920.f), &J);
     memcpy(L->prev, g_out, sizeof(uint32_t) * MW * MH);
     memcpy(L->hist, t, sizeof(uint32_t) * MW * MH);
 }
+static void tf_rows(int y0, int y1, void *v) {
+    const FxJob *J = v; SLayer *L = J->L; uint32_t *t = J->t; const uint8_t *age_of = J->age;
+    for (int y = y0; y < y1; y++) for (int x = 0; x < MW; x++) {
+        uint32_t cur = g_out[y * MW + x];
+        float f = L->mode == 1 ? x / (float)MW : L->mode == 2 ? fminf(1, sqrtf((x / (float)MW - .5f) * (x / (float)MW - .5f) + (y / (float)MH - .5f) * (y / (float)MH - .5f)) * 1.41421f) : L->mode == 3 ? lum8(cur) / 255.f : y / (float)MH;
+        int age = age_of[(int)(f * 1023 + .5f)];
+        t[y * MW + x] = !age ? cur : L->tf[(size_t)((L->tf_head - age + TF_N * 2) % TF_N) * MW * MH + y * MW + x];
+    }
+}
 static void en_time(SLayer *L, uint32_t *t) {
     if (!L->tf) { L->tf = malloc(sizeof(uint32_t) * MW * MH * TF_N); L->tf_count = 0; L->tf_head = 0; }
-    float depth = L->p[0], curve = L->p[1], rev = L->p[2];
-    int n = L->tf_count;
-    for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
-        uint32_t cur = g_out[y * MW + x];
-        if (!n) { t[y * MW + x] = cur; continue; }
-        float f = L->mode == 1 ? x / (float)MW : L->mode == 2 ? fminf(1, hypotf(x / (float)MW - .5f, y / (float)MH - .5f) * 1.41421f) : L->mode == 3 ? lum8(cur) / 255.f : y / (float)MH;
-        f = f + ((1 - f) - f) * rev; f = powf(fmaxf(0, fminf(1, f)), curve);
-        int age = (int)(f * depth * n + .5f);
-        if (age <= 0) t[y * MW + x] = cur;
-        else { if (age > n) age = n; int slot = (L->tf_head - age + TF_N * 2) % TF_N; t[y * MW + x] = L->tf[(size_t)slot * MW * MH + y * MW + x]; }
-    }
+    float depth = L->p[0], curve = L->p[1], rev = L->p[2]; int n = L->tf_count; uint8_t age[1024];
+    for (int i = 0; i < 1024; i++) { float f = i / 1023.f; f = f + ((1 - f) - f) * rev; f = powf(fmaxf(0, fminf(1, f)), curve); int a = (int)(f * depth * n + .5f); age[i] = (uint8_t)(a < 0 ? 0 : a > n ? n : a); }
+    FxJob J = { .L = L, .t = t, .age = age }; par_rows(tf_rows, MH, 1, &J);
     if (!L->freeze || L->tf_count < TF_N) {
         memcpy(L->tf + (size_t)L->tf_head * MW * MH, g_out, sizeof(uint32_t) * MW * MH);
         L->tf_head = (L->tf_head + 1) % TF_N; if (L->tf_count < TF_N) L->tf_count++;
@@ -285,7 +301,7 @@ static void stack_run_(double now, float kick) {
     for (int i = 0; i < 6; i++) if (g_livel[i].on && g_livel[i].wet >= .01f) { en_classic(i, g_ltmp, now, kick); blend_into(g_ltmp, g_livel[i].wet); }   /* LIVESEP_V1 */
     for (int i = 0; i < g_nst; i++) {
         SLayer *L = &g_st[i];
-        if (!L->on || L->wet < .01f) { if (L->eng == EN_TIME && L->tf) { layer_free(L); } continue; }
+        if (!L->on || L->wet < .01f) { if (L->tf || L->hist) layer_free(L); continue; }
         uint32_t *t = g_ltmp;
         switch (L->eng) {
         case EN_ORGANIC: en_organic(L, t, dt, kick); break;
@@ -304,7 +320,7 @@ const char *mono_st_engine(int i) { return i >= 0 && i < g_nst ? EN_NAME[g_st[i]
 int   mono_st_eng(int i) { return i >= 0 && i < g_nst ? g_st[i].eng : -1; }
 int   mono_st_on(int i) { return i < 0 ? g_djfx_on : i < g_nst ? g_st[i].on : 0; }
 float mono_st_wet(int i) { return i < 0 ? g_djfx_wet : i < g_nst ? g_st[i].wet : 0; }
-void  mono_st_set_on(int i, int on) { if (i < 0) g_djfx_on = on; else if (i < g_nst) { g_st[i].on = on; if (!on) layer_free(&g_st[i]); } }
+void  mono_st_set_on(int i, int on) { if (i < 0) g_djfx_on = on; else if (i < g_nst) g_st[i].on = on; }   /* its memory goes in stack_run, on the thread that uses it */
 void  mono_st_set_wet(int i, float v) { v = v < 0 ? 0 : v > 1 ? 1 : v; if (i < 0) g_djfx_wet = v; else if (i < g_nst) g_st[i].wet = v; }
 int   mono_st_sel(void) { return g_ssel; }
 void  mono_st_select(int i) { g_ssel = i >= -1 && i < g_nst ? i : -1; }
@@ -364,4 +380,38 @@ void mono_stack_bench(int n) {   /* test: cost of the stack as it is now, n fram
     for (int i = 0; i < g_nst; i++) if (g_st[i].on) { int o[ST_MAX]; for (int j = 0; j < g_nst; j++) { o[j] = g_st[j].on; g_st[j].on = j == i; }
         double t1 = now_seconds(); for (int k = 0; k < n; k++) stack_run_(t1 + k / 30.0, 0); fprintf(stderr, "  %-18s %.2f ms\n", g_st[i].name, (now_seconds() - t1) * 1000 / n);
         for (int j = 0; j < g_nst; j++) g_st[j].on = o[j]; }
+}
+
+/* ROOM_V1: the layer list as bytes, for the other MONOLITHs in the room. The locks travel as controls. */
+typedef struct { int32_t n, djfx_on; float djfx_wet; struct { int32_t on; float wet; } live[6]; } StHead;
+typedef struct { char name[24]; int32_t eng, on, mode, freeze; float wet, p[6]; } StRow;
+int mono_st_pack(uint8_t *b, int cap) {
+    StHead h; memset(&h, 0, sizeof h); h.n = g_nst; h.djfx_on = g_djfx_on; h.djfx_wet = g_djfx_wet;
+    for (int i = 0; i < 6; i++) { h.live[i].on = g_livel[i].on; h.live[i].wet = g_livel[i].wet; }
+    int n = (int)(sizeof h + g_nst * sizeof(StRow)); if (n > cap) return 0;
+    memcpy(b, &h, sizeof h);
+    for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; StRow r; memset(&r, 0, sizeof r); snprintf(r.name, sizeof r.name, "%s", L->name); r.eng = L->eng; r.on = L->on; r.mode = L->mode; r.freeze = L->freeze; r.wet = L->wet; memcpy(r.p, L->p, sizeof r.p); memcpy(b + sizeof h + i * sizeof r, &r, sizeof r); }
+    return n;
+}
+unsigned mono_st_sig(void) {
+    static uint8_t b[4096]; int n = mono_st_pack(b, sizeof b); unsigned h = 2166136261u;
+    for (int i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+void mono_st_unpack(const uint8_t *b, int n) {
+    StHead h; if (n < (int)sizeof h) return; memcpy(&h, b, sizeof h);
+    if (h.n < 0 || h.n > ST_MAX || n != (int)(sizeof h + h.n * sizeof(StRow))) return;
+    StRow r[ST_MAX]; memcpy(r, b + sizeof h, h.n * sizeof(StRow));
+    for (int i = 0; i < h.n; i++) { if (r[i].eng < 0 || r[i].eng >= EN_N || !isfinite(r[i].wet)) return; for (int k = 0; k < 6; k++) if (!isfinite(r[i].p[k])) return; r[i].name[23] = 0; }
+    g_djfx_on = h.djfx_on != 0; if (isfinite(h.djfx_wet)) g_djfx_wet = clampf(h.djfx_wet, 0, 1);
+    for (int i = 0; i < 6; i++) { g_livel[i].on = h.live[i].on != 0; if (isfinite(h.live[i].wet)) g_livel[i].wet = clampf(h.live[i].wet, 0, 1); }
+    for (int i = h.n; i < g_nst; i++) layer_free(&g_st[i]);
+    for (int i = 0; i < h.n; i++) {
+        SLayer *L = &g_st[i];
+        if (i >= g_nst) memset(L, 0, sizeof *L); else if (L->eng != r[i].eng) { layer_free(L); memset(L, 0, sizeof *L); }
+        snprintf(L->name, sizeof L->name, "%s", r[i].name); L->eng = r[i].eng; L->on = r[i].on != 0; L->freeze = r[i].freeze != 0;
+        L->mode = EN_NM[L->eng] ? clampi(r[i].mode, 0, EN_NM[L->eng] - 1) : 0; L->wet = clampf(r[i].wet, 0, 1);
+        for (int k = 0; k < 6; k++) L->p[k] = k < EN_NP[L->eng] ? clampf(r[i].p[k], EN_P[L->eng][k].lo, EN_P[L->eng][k].hi) : 0;
+    }
+    g_nst = h.n; if (g_ssel >= g_nst) g_ssel = g_nst - 1;
 }
