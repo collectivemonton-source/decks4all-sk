@@ -327,6 +327,9 @@ static void remote_set(void) {
                 ui_toast("%s: %s %s", b, a[2] == 'e' ? "EYE" : "MIX", c);
             }
         }
+        else if (!strcmp(a, "shader")) {                   /* SHADER_V1: shader<TAB>NAME|off */
+            int i = mono_sh_find(b); if (i >= 0 || !strcmp(b, "off")) mono_sh_pick(i); else ui_toast("NO SHADER CALLED %s", b);
+        }
         else if (!strcmp(a, "hyper")) hyper_auto(!strcmp(b, "on") || !strcmp(b, "1"));   /* HYPER_V1 */
         else if (!strcmp(a, "genius")) { g_set.automix_pick = !strcmp(b, "on") || !strcmp(b, "1"); settings_save(); ui_toast("AUTOMIX next track: %s", g_set.automix_pick ? "GENIUS" : "IN ORDER"); }   /* GENIUS_V1 */
     }
@@ -2034,6 +2037,12 @@ static void run_cmd(const char *c) {
     else if (IS("feed")) { if (mono_feed_on() != (int)v) mono_feed_toggle(); }   /* FEED_V1 tests */
     else if (IS("vrtap") && eq) { int x = 0, y = 0; sscanf(eq + 1, "%d/%d", &x, &y); int u = mono_vr_touch(&x, &y, 0); od2_log("vrtap: used %d, app %d,%d", u, x, y); if (!u) { mono_touch(x, y, 0); mono_vr_touch(&x, &y, 2); mono_touch(x, y, 2); } }
     else if (IS("mpick")) mono_pick((int)v);
+    else if (IS("shpick")) { mono_sh_pick(v < 0 ? -1 : mono_sh_id((int)v)); mono_sh_panel_set(v < 0 ? -1 : mono_sh_id((int)v)); }   /* SHADER_V1 tests */
+    else if (IS("shpar") && eq) { int k = 0; float x = 0; sscanf(eq + 1, "%d/%f", &k, &x); mono_sh_parset01(mono_sh_panel(), k, x); }
+    else if (IS("shclip") && eq) { FILE *f = fopen(eq + 1, "rb"); static char b[65536]; size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0; b[n] = 0; if (f) fclose(f); SDL_InitSubSystem(SDL_INIT_VIDEO); SDL_SetClipboardText(b); }
+    else if (IS("tap") && eq) { int x = 0, y = 0; sscanf(eq + 1, "%d/%d", &x, &y); mono_dj_touch(x, y, 0); mono_dj_touch(x, y, 2); }
+    else if (IS("shstate")) { char e[256] = "-", in[96]; int c = mono_sh_current(), p = mono_sh_panel(); mono_sh_info(in, sizeof in); if (p >= 0) mono_sh_error(p, e, sizeof e);
+        od2_log("shader: on %s, panel %s, error %s, %s, luma %.1f", c < 0 ? "-" : mono_sh_name(c), p < 0 ? "-" : mono_sh_name(p), e, in, mono_luma()); }
     else if (IS("mhelp")) mono_help_toggle();
     else if (IS("stackbench")) mono_stack_bench((int)v);
     else if (IS("gpmode")) mono_gamepad_toggle();
@@ -2206,6 +2215,7 @@ static int run_test(void) {
         *col = 0; cmds[nc].t = atof(tok); snprintf(cmds[nc].c, sizeof cmds[nc].c, "%s", col + 1); nc++;
     }
     double dur = envf("OD2_SECONDS", 10);
+    FILE *vis = getenv("OD2_VISRAW") ? fopen(getenv("OD2_VISRAW"), "wb") : NULL; double next_vis = 0;
     FILE *wav = getenv("OD2_WAV") ? fopen(getenv("OD2_WAV"), "wb") : NULL;
     if (wav) { char h[44] = {0}; fwrite(h, 1, 44, wav); }
     int arr_ch = envi("OD2_ARR_CH", 2);
@@ -2241,6 +2251,10 @@ static int run_test(void) {
         }
         frames_out += 512;
         t += 512.0 / g_eng.rate;
+        if (vis && t >= next_vis) {                       /* SHADER_V1: OD2_VISRAW = every visual frame, 384x216 BGRA at 30 fps, in step with OD2_WAV */
+            next_vis += 1 / 30.0; mono_sh_poll(); mono_update(1 / 30.f, now_seconds());
+            int vw, vh; const uint32_t *px = mono_pixels(&vw, &vh); fwrite(px, 4, (size_t)vw * vh, vis);
+        }
         if (g_fake_on) continuous((float)(512.0 / g_eng.rate));   /* stick tests: run the stick handling */
         played_update((float)(512.0 / g_eng.rate));
         if (t >= next_log) {
@@ -2256,6 +2270,7 @@ static int run_test(void) {
     }
     while (ci < nc) run_cmd(cmds[ci++].c);
     od2_log("test: %d playing blocks, %d silent (dropouts)", playing_blocks, silent_blocks);
+    if (vis) fclose(vis);
     if (wav) {
         uint32_t data = frames_out * 4, riff = 36 + data, sr = g_eng.rate, br = sr * 4, fmtlen = 16;
         uint16_t pcm = 1, ch = 2, ba = 4, bits = 16;

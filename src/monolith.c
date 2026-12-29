@@ -193,7 +193,9 @@ static int img_ext(const char *s) {
     const char *x = strrchr(s, '.');
     return x && (!SDL_strcasecmp(x, ".png") || !SDL_strcasecmp(x, ".jpg") || !SDL_strcasecmp(x, ".jpeg"));
 }
+static int sh_paste(char *msg, size_t n);   /* SHADER_V1 */
 int mono_paste(char *msg, size_t n) {
+    if (sh_paste(msg, n)) return 1;
     const char *dir = !g_plasma && g_dir[0] ? g_dir : g_cand[0][0] ? g_cand[0] : g_cand[1];
     char stamp[64]; time_t t = time(NULL); struct tm *tm = localtime(&t);
     strftime(stamp, sizeof stamp, "PASTE_%Y%m%d_%H%M%S", tm);
@@ -255,12 +257,14 @@ int mono_paste(char *msg, size_t n) {
     else snprintf(msg, n, "NO IMAGE ON THE CLIPBOARD (copy a picture or a .png / .jpg file)");
     return added;
 }
+static void sh_init(const char *data_dir);   /* SHADER_V1, in monolith_shader.inc */
 static void stack_load(const char *dir);   /* STACK_V1, in monolith_stack.inc */
 void mono_init(const char *data_dir) {
     if (g_ready) return;
     g_ready = 1;
     g_mono.on = getenv("OD2_MONO") ? atoi(getenv("OD2_MONO")) : 1;
     g_mono.drag = -1;
+    sh_init(data_dir);
     stack_load(data_dir && *data_dir ? data_dir : ".");   /* STACK_V1 */
     const char *base = SDL_GetBasePath();
     if (base) { snprintf(g_cand[0], sizeof g_cand[0], "%smonolith/images", base); SDL_free((void *)base); }
@@ -312,7 +316,7 @@ int mono_image_undo(void) {
 #endif
     g_img_removed[0] = 0; g_rescan_next = 0; return 1;    /* comes back with the next rescan */
 }
-void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; g_idx[0] = g_idx[1] = i; if (!g_plasma) looks_track(i); }
+void mono_pick(int i) { if (i < 0 || i >= g_nimg) return; mono_sh_pick(-1); g_idx[0] = g_idx[1] = i; if (!g_plasma) looks_track(i); }
 int  mono_auto(void) { return g_auto; }
 void mono_auto_toggle(void) { g_auto = !g_auto; }
 /* ROOM_V1: a guest looks at the host's images; its own wait here */
@@ -396,6 +400,7 @@ static void read_deck(int k, double now, DeckIn *o) {
     if (t->stem && d->stem_mute[STEM_DRM]) o->kick = 0;
 }
 
+#include "monolith_shader.inc"
 /* ---- LAYERS_V1 -> STACK_V1: the six MONOLITH FX are now engines of the layer stack ---- */
 static const char *LNAME[MONO_NLAYER] = { "KALEIDO", "MIRROR", "THERMAL", "FEEDBACK", "INVERT", "HUE" };
 static uint32_t g_fb[MW * MH], g_ltmp[MW * MH];
@@ -494,7 +499,7 @@ static void deck_layer(int k, const DeckIn *in, float dt, MonoMods *m) {
     if (j != g_jumps[k]) { g_jumps[k] = j; if (!room_guest() && d->last_hot >= 0 && d->last_hot < 8) g_idx[k] = (d->last_hot * 3 + k * (g_nimg / 2)) % g_nimg; }
     long seg = in->playing ? (long)floor(in->beat / 16.0) : g_seg[k];
     if (seg != g_seg[k]) { if (g_seg[k] >= 0 && g_auto && !room_guest()) g_idx[k] = (g_idx[k] + 1) % g_nimg; g_seg[k] = seg; }
-    const uint32_t *src = g_img[g_idx[k] % g_nimg]->px;
+    const uint32_t *src = sh_src() ? sh_src() : g_img[g_idx[k] % g_nimg]->px;   /* SHADER_V1 */
 
     int bass_on = !(d->track && d->track->stem && d->stem_mute[STEM_BAS]);
     float eqlow = d->eq_kill[2] ? 0 : d->eq[2], eqmid = d->eq_kill[1] ? 0 : d->eq[1], eqhi = d->eq_kill[0] ? 0 : d->eq[0];
@@ -681,6 +686,7 @@ void mono_update(float dt, double now) {
     if (!in[0].live && !in[1].live) in[0].w = 1;            /* idle: deck A's slideshow */
     if (in[0].w + in[1].w < 0.05f) in[0].w = 0.05f;
     m.xf = xf;
+    sh_frame(in, now, dt, xf);                         /* SHADER_V1 */
     for (int k = 0; k < 2; k++) if (in[k].w > 0.001f) deck_layer(k, &in[k], dt, &m);
     float ws = in[0].w + in[1].w, wa = in[0].w / ws, wb = in[1].w / ws;
     for (int i = 0; i < MW * MH; i++) {
@@ -811,6 +817,7 @@ void mono_update(float dt, double now) {
 typedef struct { SDL_Renderer *r; SDL_Texture *tex, *scan; } MonoTarget;
 static MonoTarget g_tg[2];
 void mono_draw(SDL_Renderer *r, int x, int y, int w, int h) {
+    mono_sh_poll();                                    /* SHADER_V1 */
     MonoTarget *t = NULL;
     for (int i = 0; i < 2 && !t; i++) if (g_tg[i].r == r) t = &g_tg[i];
     for (int i = 0; i < 2 && !t; i++) if (!g_tg[i].r) { t = &g_tg[i]; t->r = r; }

@@ -85,6 +85,7 @@ static void stack_save(void) {
         for (int k = 0; k < 6; k++) fprintf(f, "\t%.4f", L->p[k]);
         fputc('\n', f); }
     for (int i = 0; i < MO_N; i++) if (g_mono.lock[i]) fprintf(f, "djlock\t%d\t%.4f\n", i, g_mono.ovr[i]);   /* AUTOSAVE_V1: locked DJ FX faders */
+    sh_save(f);                                        /* SHADER_V1 */
     fclose(f);
 }
 /* AUTOSAVE_V1: how he left it is how it opens. Any change to the stack (eyes, mix, faders, modes,
@@ -95,6 +96,7 @@ static unsigned stack_sig(void) {
     SIG(g_nst); SIG(g_djfx_on); SIG(g_djfx_wet); SIG(g_livel);
     for (int i = 0; i < g_nst; i++) { SLayer *L = &g_st[i]; SIG(L->name); SIG(L->eng); SIG(L->on); SIG(L->mode); SIG(L->freeze); SIG(L->wet); SIG(L->p); }
     for (int i = 0; i < MO_N; i++) { int l = g_mono.lock[i]; SIG(l); if (l) SIG(g_mono.ovr[i]); }
+    { int c = sh_saved_cur(); SIG(c); } for (int i = 0; i < g_nsh; i++) if (g_shd[i].touched && !g_shd[i].gone) { SIG(g_shd[i].name); SIG(g_shd[i].ch0); SIG(g_shd[i].p); }   /* SHADER_V1 */
 #undef SIG
     return h;
 }
@@ -140,9 +142,10 @@ static int stack_read(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) { stack_default(); return 0; }
     for (int i = 0; i < g_nst; i++) layer_free(&g_st[i]);
-    g_nst = 0; char ln[512];
+    g_nst = 0; char ln[512]; sh_read_reset();
     while (fgets(ln, sizeof ln, f)) {
         char nm[64]; int e, on, mo, fr; float w, p[6] = { 0 };
+        if (sh_read_line(ln)) continue;
         if (sscanf(ln, "djfx\t%d\t%f", &g_djfx_on, &g_djfx_wet) == 2) continue;
         { int k, o; float v; if (sscanf(ln, "live\t%d\t%d\t%f", &k, &o, &v) == 3) { if (k >= 0 && k < 6) { g_livel[k].on = o; g_livel[k].wet = v; } continue; } }
         { int k; float v; if (sscanf(ln, "djlock\t%d\t%f", &k, &v) == 2) { if (k >= 0 && k < MO_N) { g_mono.lock[k] = 1; g_mono.ovr[k] = v; } continue; } }

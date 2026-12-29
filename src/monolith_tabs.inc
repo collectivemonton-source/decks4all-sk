@@ -863,7 +863,7 @@ int mono_dj_wheel(int x, int y, int dy) {
     for (int i = g_ndjhit - 1; i >= 0; i--) { DjHit *h = &g_djhit[i];
         if (x >= h->x && x < h->x + h->w && y >= h->y && y < h->y + h->h) { kind = h->kind; break; } }
     if (g_mono_tab == TAB_VISUAL) {
-        if (kind == HT_VIMG || kind == HT_VPAGE) { int n = mono_image_count(), pages = n > 0 ? (n + 14) / 15 : 1; g_vis.page = (g_vis.page - (dy > 0 ? 1 : -1) + pages) % pages; return 1; }
+        if (kind == HT_VIMG || kind == HT_VPAGE) { int pages = vis_pages(); g_vis.page = (g_vis.page - (dy > 0 ? 1 : -1) + pages) % pages; return 1; }
         if (!g_vis.add && (kind == HT_VEYE || kind == HT_VROW || kind == HT_VWET || kind == HT_VMOVE || (x >= UX(268) && x < UX(712) && y >= UY(84) && y < UY(500)))) {
             g_vis.scroll -= dy > 0 ? 1 : -1; if (g_vis.scroll < 0) g_vis.scroll = 0;   /* the top is clamped when drawn */
             return 1; }

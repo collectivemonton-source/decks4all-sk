@@ -8,6 +8,7 @@
 enum { HT_VIMG = 90, HT_VPAGE, HT_VAUTO, HT_VPASTE, HT_VCLEAN, HT_VSWAP, HT_VEYE, HT_VROW, HT_VWET, HT_VMOVE,
        HT_VADD, HT_VDUP, HT_VREM, HT_VMODE, HT_VTRIG, HT_VCAPT, HT_VFRZ, HT_VPAR, HT_VDJF, HT_VDJLOCK, HT_VLOCKALL,
        HT_VSAVE, HT_VSAVENEW, HT_VDEF, HT_VPCLOSE, HT_VPENG, HT_VPCLS, HT_VPPRE, HT_VPNEW, HT_VIMGX, HT_VIMGUNDO };
+enum { HT_VSHTILE = 500, HT_VSHX, HT_VSHPAGE, HT_VSHPAR, HT_VSHCH0, HT_VSHON, HT_VSHREM };   /* SHADER_V1 */
 #define V_ROWY 84
 #define V_STEP 52
 #define V_ROWH 49
@@ -31,12 +32,34 @@ static void vis_eye(int x, int y, int s, int on, Col c) {   /* an eye; closed = 
 }
 static void vis_handle(int x, int y, int w, Col c, int a) { cola(c, a); for (int i = 0; i < 3; i++) fill(x, y + i * UY(8), w, UY(4)); }
 
+/* SHADER_V1: the shader pages come after the image pages */
+static int vis_ipages(void) { int n = mono_image_count(); return n > 0 ? (n + 14) / 15 : 1; }
+static int vis_pages(void) { return vis_ipages() + (mono_sh_have() ? mono_sh_count() / 15 + 1 : 0); }   /* always room for the PASTE tile */
+static void vis_show_shader(int i) { for (int k = 0; k < mono_sh_count(); k++) if (mono_sh_id(k) == i) g_vis.page = vis_ipages() + k / 15; }
+static void vis_shader_tile(int k, int x, int y, int w, int h) {
+    int i = mono_sh_id(k); char e[8];
+    if (i < 0) {
+        dj_panel(x, y, w, h, 160); if (k != mono_sh_count()) return;
+        col(DJ_OR); frame(x, y, w, h); text_c(F_BOLD, UF(22), x + w / 2.f, y + UY(6), DJ_OR, "+"); text_c(F_BOLD, UF(13), x + w / 2.f, y + UY(36), WHITE_, "PASTE CODE");
+        dj_hit(x, y, w, h, HT_VPASTE, 0, 0, 0); return;
+    }
+    dj_panel(x, y, w, h, 220); mono_sh_thumb(R, i, x, y, w, h);
+    int bad = mono_sh_error(i, e, sizeof e);
+    if (bad) text_c(F_BOLD, UF(18), x + w / 2.f, y + UY(12), DJ_PK, "ERROR");
+    cola(BLACK_, 185); fill(x, y + h - UY(19), w, UY(19));
+    text_fit(F_BOLD, UF(13), x + UX(3), y + h - UY(18), w - UX(5), WHITE_, mono_sh_name(i));
+    if (i == mono_sh_current()) { col(DJ_OR); for (int b = 0; b < 3; b++) frame(x - b, y - b, w + 2 * b, h + 2 * b); }
+    dj_hit(x, y, w, h, HT_VSHTILE, i, 0, 0);
+}
+
 static void vis_images(void) {
-    int n = mono_image_count(), pages = n > 0 ? (n + 14) / 15 : 1, cur = mono_current();
+    { int f = mono_sh_focus(); if (f >= 0) { vis_show_shader(f); g_vis.add = 0; } }   /* just pasted */
+    int n = mono_image_count(), pages = vis_pages(), shp = g_vis.page - vis_ipages(), cur = mono_sh_current() >= 0 ? -1 : mono_current();
     if (g_vis.page >= pages) g_vis.page = pages - 1; if (g_vis.page < 0) g_vis.page = 0;
     float tw = (233 - 12) / 3.f, th = 58;
     for (int k = 0; k < 15; k++) {
         int i = g_vis.page * 15 + k, x = UX(24 + (k % 3) * (tw + 6)), y = UY(84 + (k / 3) * 61.5f), w = UX(tw), h = UY(th);
+        if (shp >= 0) { vis_shader_tile(shp * 15 + k, x, y, w, h); continue; }
         if (i >= n) { dj_panel(x, y, w, h, 160); continue; }
         mono_thumb(R, i, x, y, w, h);
         if (i == cur) { col(DJ_OR); for (int b = 0; b < 3; b++) frame(x - b, y - b, w + 2 * b, h + 2 * b); }
@@ -51,8 +74,11 @@ static void vis_images(void) {
     }
     int y = UY(392), h = UY(54);
     dj_btn(UX(24), y, UX(74), h, 0, WHITE_, "<", UF(26), HT_VPAGE, -1, 0);
-    dj_panel(UX(102), y, UX(76), h, 236);
-    char pg[16]; snprintf(pg, sizeof pg, "%d / %d", g_vis.page + 1, pages); text_c(F_BOLD, UF(22), UX(140), y + h / 2.f - UF(22) * .62f, WHITE_, pg);
+    if (mono_sh_have()) {                                        /* the middle one jumps between images and shaders */
+        dj_btn(UX(102), y, UX(76), h, 0, WHITE_, "", UF(10), HT_VSHPAGE, 0, 0);
+        text_c(F_BOLD, UF(15), UX(140), y + UY(29), DJ_OR, shp >= 0 ? "IMAGES" : "SHADERS");
+    } else dj_panel(UX(102), y, UX(76), h, 236);
+    char pg[16]; snprintf(pg, sizeof pg, "%d / %d", g_vis.page + 1, pages); text_c(F_BOLD, UF(mono_sh_have() ? 18 : 22), UX(140), mono_sh_have() ? y + UY(6) : y + h / 2.f - UF(22) * .62f, WHITE_, pg);
     dj_btn(UX(183), y, UX(74), h, 0, WHITE_, ">", UF(26), HT_VPAGE, 1, 0);
     y = UY(450);
     dj_btn(UX(24), y, UX(114), h, mono_auto(), WHITE_, mono_auto() ? "AUTO 4 BARS" : "AUTO OFF", UF(18), HT_VAUTO, 0, 0);
@@ -71,7 +97,7 @@ static void vis_images(void) {
 }
 
 static void vis_row(int li, int y) {          /* li = -1: DJ FX */
-    int x = UX(268), w = UX(436), h = UY(V_ROWH), sel = mono_st_sel() == li, on = mono_st_on(li);
+    int x = UX(268), w = UX(436), h = UY(V_ROWH), sel = mono_st_sel() == li && mono_sh_panel() < 0, on = mono_st_on(li);
     if (sel) { col(DJ_OR); fill(x, y, w, h); } else dj_panel(x, y, w, h, 232);
     Col tc = sel ? BLACK_ : on ? WHITE_ : DJ_DIM;
     if (!sel) { cola(WHITE_, 14); fill(x, y, UX(62), h); }
@@ -176,6 +202,36 @@ static void vis_panel(void) {
     dj_btn(X + UX(362), y, W - UX(362), h, 0, WHITE_, "DEFAULTS", UF(20), HT_VDEF, 0, 0);
 }
 
+/* SHADER_V1: the shader's own faders, or what is wrong with its code */
+static void vis_shader(int s) {
+    int X = UX(718), W = UX(538), y = UY(150), on = mono_sh_current() == s; char b[256];
+    if (on) mono_sh_info(b, sizeof b); else snprintf(b, sizeof b, "SHADER");
+    dj_panel(X, UY(84), W, UY(62), 236);
+    text(F_SEMI, UF(15), X + UX(16), UY(88), (Col){ 200, 200, 200, 255 }, b);
+    text_fit(F_BOLD, UF(32), X + UX(16), UY(106), W - UX(32), WHITE_, mono_sh_name(s));
+    dj_panel(X, y, UX(250), UY(56), 236);
+    text_c(F_BOLD, UF(19), X + UX(125), y + UY(28) - UF(19) * .62f, WHITE_, mono_sh_ch0(s));
+    text(F_BOLD, UF(24), X + UX(14), y + UY(14), WHITE_, "<"); text_r(F_BOLD, UF(24), X + UX(236), y + UY(14), WHITE_, ">");
+    dj_hit(X, y, UX(80), UY(56), HT_VSHCH0, s, -1, 0); dj_hit(X + UX(80), y, UX(170), UY(56), HT_VSHCH0, s, 1, 0);
+    dj_btn(X + UX(254), y, UX(140), UY(56), on, DJ_OR, on ? "TURN OFF" : "TURN ON", UF(18), HT_VSHON, s, 0);
+    int armed = g_vis.rem_ms && SDL_GetTicks() - g_vis.rem_ms < 2500;
+    if (mono_sh_user(s)) dj_btn(X + UX(398), y, W - UX(398), UY(56), armed, DJ_PK, armed ? "TAP AGAIN" : "REMOVE", UF(18), HT_VSHREM, s, 0);
+    y += UY(60);
+    if (mono_sh_error(s, b, sizeof b)) {
+        dj_panel(X, y, W, UY(500) - y, 240); text(F_BOLD, UF(24), X + UX(16), y + UY(16), DJ_PK, "THIS CODE DOES NOT RUN");
+        char *q = b; for (int ln = 0; *q && ln < 5; ln++) {   /* wrapped by words */
+            int l = (int)strlen(q); if (l > 56) { l = 56; while (l > 20 && q[l] != ' ') l--; }
+            char t[64]; snprintf(t, sizeof t, "%.*s", l, q); text_fit(F_SEMI, UF(19), X + UX(16), y + UY(60 + ln * 28), W - UX(32), WHITE_, t); q += l; while (*q == ' ') q++; }
+        text(F_SEMI, UF(16), X + UX(16), UY(462), DJ_DIM, "WORKS BEST WITH ONE-TAB SHADERS (NO BUFFER A TO D)");
+    } else {
+        int np = mono_sh_npar(s), cw = W / np; char vb[16];
+        for (int k = 0; k < np; k++) { mono_sh_partext(s, k, vb, sizeof vb); vis_fader(X + k * cw, y, cw, UY(500) - y, mono_sh_parname(k), mono_sh_par01(s, k), vb, k == 1 ? "MUSIC" : "HAND", DJ_OR, on, HT_VSHPAR, k); }
+    }
+    y = UY(510); int h = UY(58);
+    dj_btn(X, y, UX(266), h, 1, WHITE_, "SAVE", UF(22), HT_VSAVE, 0, 0);
+    dj_btn(X + UX(271), y, W - UX(271), h, 0, WHITE_, "DEFAULTS", UF(20), HT_VDEF, 0, 0);
+}
+
 static void vis_add(void) {
     int X = UX(718), W = UX(538), Y = UY(84), H = UY(484);
     dj_panel(X, Y, W, H, 246); col(DJ_OR); for (int b = 0; b < 2; b++) frame(X + b, Y + b, W - 2 * b, H - 2 * b);
@@ -215,7 +271,7 @@ static void vis_add(void) {
 static void draw_visual(void) {
     vis_images();
     vis_stack();
-    if (g_vis.add) vis_add(); else vis_panel();
+    if (g_vis.add) vis_add(); else if (mono_sh_panel() >= 0) vis_shader(mono_sh_panel()); else vis_panel();
     dj_strip(0, UY(576), UY(72)); dj_strip(1, UY(648), UY(72));
 }
 
@@ -224,6 +280,7 @@ static void djf_set(int i, int y) {
     float v = 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1);
     g_mono.ovr[i] = v < 0 ? 0 : v > 1 ? 1 : v;
 }
+static float vis_drag01(int y) { return 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1); }
 static void vpar_set(int k, int y) {
     float v = 1.f - (float)(y - g_djdrag.y) / (g_djdrag.h > 1 ? g_djdrag.h : 1);
     int s = mono_st_sel(); if (k < 0) mono_st_set_wet(s, v); else mono_st_parset01(s, k, v);
@@ -233,8 +290,17 @@ static int vis_touch_down(DjHit *h, int x, int y) {
     switch (h->kind) {
     case HT_VIMGX: if (mono_image_remove(h->a)) { mono_undo_push_image(); g_vis.undo_ms = SDL_GetTicks() | 1; ui_toast("IMAGE %02d REMOVED  (UNDO 8 s)", h->a + 1); } else ui_toast("CAN'T REMOVE THAT IMAGE"); return 1;
     case HT_VIMGUNDO: mono_undo(); g_vis.undo_ms = 0; return 1;
-    case HT_VIMG: if (h->a == mono_current()) { mono_look_reset(); ui_toast("IMAGE %02d  LOOK RESET", h->a + 1); } else mono_pick(h->a); return 1;
-    case HT_VPAGE: { int n = mono_image_count(), pages = n > 0 ? (n + 14) / 15 : 1; g_vis.page = (g_vis.page + h->a + pages) % pages; return 1; }
+    case HT_VSHTILE: g_vis.add = 0; g_vis.rem_ms = 0; if (mono_sh_current() != h->a) mono_sh_pick(h->a); mono_sh_panel_set(h->a); return 1;
+    case HT_VSHPAGE: g_vis.page = g_vis.page >= vis_ipages() ? 0 : vis_ipages(); return 1;
+    case HT_VSHPAR: g_djdrag.kind = HT_VSHPAR; g_djdrag.a = h->a; g_djdrag.y = h->b; g_djdrag.h = h->c; mono_sh_parset01(mono_sh_panel(), h->a, vis_drag01(y)); return 1;
+    case HT_VSHCH0: mono_sh_ch0_step(h->a, h->b); return 1;
+    case HT_VSHON: if (mono_sh_current() == h->a) mono_sh_pick(-1); else mono_sh_pick(h->a); return 1;
+    case HT_VSHREM:
+        if (g_vis.rem_ms && SDL_GetTicks() - g_vis.rem_ms < 2500) { g_vis.rem_ms = 0; ui_toast(mono_sh_remove(h->a) ? "SHADER REMOVED (KEPT IN shaders/_removed)" : "CAN'T REMOVE THAT SHADER"); }
+        else g_vis.rem_ms = SDL_GetTicks();
+        return 1;
+    case HT_VIMG: mono_sh_panel_set(-1); if (mono_sh_current() < 0 && h->a == mono_current()) { mono_look_reset(); ui_toast("IMAGE %02d  LOOK RESET", h->a + 1); } else mono_pick(h->a); return 1;
+    case HT_VPAGE: { int pages = vis_pages(); g_vis.page = (g_vis.page + h->a + pages) % pages; return 1; }
     case HT_VAUTO: mono_auto_toggle(); ui_toast(mono_auto() ? "IMAGES: AUTO (every 4 bars)" : "IMAGES: MANUAL (tap to trigger)"); return 1;
     case HT_VPASTE: { char pm[160]; mono_paste(pm, sizeof pm); ui_toast("%s", pm); return 1; }
     case HT_VCLEAN: if (mono_vr_button()) mono_feed_toggle(); else mono_clean_toggle(); return 1;
@@ -243,11 +309,11 @@ static int vis_touch_down(DjHit *h, int x, int y) {
     case HT_VROW: g_djdrag.kind = HT_VROW; g_djdrag.a = h->a; g_vis.y0 = y; g_vis.scroll0 = g_vis.scroll; g_vis.moved = 0; return 1;
     case HT_VWET: g_djdrag.kind = HT_VWET; g_djdrag.a = h->a; g_djdrag.x = h->b; g_djdrag.w = h->c;
         mono_st_set_wet(h->a, (float)(x - h->b) / (h->c > 1 ? h->c : 1)); return 1;
-    case HT_VMOVE: g_djdrag.kind = HT_VMOVE; g_djdrag.a = h->a; mono_st_select(h->a); g_vis.add = 0; return 1;
-    case HT_VADD: g_vis.add = !g_vis.add; { int e = mono_st_eng(mono_st_sel()); if (e >= 0 && e < 3) g_vis.add_eng = e; } return 1;
-    case HT_VDUP: { int s = mono_st_sel(); if (s < 0) { ui_toast("DJ FX STAYS ONE LAYER"); return 1; }
+    case HT_VMOVE: mono_sh_panel_set(-1); g_djdrag.kind = HT_VMOVE; g_djdrag.a = h->a; mono_st_select(h->a); g_vis.add = 0; return 1;
+    case HT_VADD: mono_sh_panel_set(-1); g_vis.add = !g_vis.add; { int e = mono_st_eng(mono_st_sel()); if (e >= 0 && e < 3) g_vis.add_eng = e; } return 1;
+    case HT_VDUP: { int s = mono_st_sel(); if (mono_sh_panel() >= 0) { ui_toast("TAP A LAYER FIRST"); return 1; } if (s < 0) { ui_toast("DJ FX STAYS ONE LAYER"); return 1; }
         if (mono_st_duplicate(s) < 0) ui_toast("THE STACK IS FULL (16)"); else vis_show_row(mono_st_sel()); return 1; }
-    case HT_VREM: { int s = mono_st_sel(); if (s < 0) { ui_toast("DJ FX CANNOT BE REMOVED: TURN ITS EYE OFF"); return 1; }
+    case HT_VREM: { int s = mono_st_sel(); if (mono_sh_panel() >= 0) { ui_toast("TAP A LAYER FIRST"); return 1; } if (s < 0) { ui_toast("DJ FX CANNOT BE REMOVED: TURN ITS EYE OFF"); return 1; }
         if (g_vis.rem_ms && SDL_GetTicks() - g_vis.rem_ms < 2500) { ui_toast("%s REMOVED", mono_st_name(s)); mono_st_remove(s); g_vis.rem_ms = 0; }
         else g_vis.rem_ms = SDL_GetTicks();
         return 1; }
@@ -270,7 +336,7 @@ static int vis_touch_down(DjHit *h, int x, int y) {
     case HT_VSAVE: mono_st_save(); ui_toast("FX STACK SAVED"); return 1;
     case HT_VSAVENEW: { int s = mono_st_sel(); if (s < 0) { mono_st_save(); ui_toast("FX STACK SAVED"); return 1; }
         if (mono_st_duplicate(s) < 0) ui_toast("THE STACK IS FULL (16)"); else { vis_show_row(mono_st_sel()); mono_st_save(); ui_toast("SAVED AS %s", mono_st_name(mono_st_sel())); } return 1; }
-    case HT_VDEF: { int s = mono_st_sel();
+    case HT_VDEF: { int s = mono_st_sel(); if (mono_sh_panel() >= 0) { mono_sh_default(mono_sh_panel()); return 1; }
         if (s < 0) { for (int i = 0; i < MO_N; i++) { g_mono.lock[i] = 0; g_mono.held[i] = 0; g_mono.rel_at[i] = 0; } mono_st_set_wet(-1, 1); mono_st_set_on(-1, 1); }
         else mono_st_defaults(s);
         return 1; }
@@ -296,11 +362,12 @@ static int vis_touch_move(int x, int y) {
         if (to != g_djdrag.a && to >= 0) { mono_st_move(g_djdrag.a, to); g_djdrag.a = to; }
         return 1; }
     case HT_VPAR: vpar_set(g_djdrag.a, y); return 1;
+    case HT_VSHPAR: mono_sh_parset01(mono_sh_panel(), g_djdrag.a, vis_drag01(y)); return 1;
     case HT_VDJF: djf_set(g_djdrag.a, y); return 1;
     }
     return 0;
 }
 static void vis_touch_up(void) {
-    if (g_djdrag.kind == HT_VROW && !g_vis.moved) { mono_st_select(g_djdrag.a); g_vis.add = 0; g_vis.rem_ms = 0; }
+    if (g_djdrag.kind == HT_VROW && !g_vis.moved) { mono_st_select(g_djdrag.a); mono_sh_panel_set(-1); g_vis.add = 0; g_vis.rem_ms = 0; }
     if (g_djdrag.kind == HT_VDJF) { int i = g_djdrag.a; g_mono.held[i] = 0; if (!g_mono.lock[i]) g_mono.rel_at[i] = now_seconds(); }
 }
