@@ -587,6 +587,7 @@ static int nano_page(void) { return mono_macros_open() || g_mono_tab == TAB_SAMP
 static float nano_get(int cc) {
     int pg = nano_page();
     if (cc <= 7 && pg == 2) return sampler_macro_get(cc);
+    if (cc <= 7 && pg == 1 && mono_sh_panel() >= 0) return cc < mono_sh_npar(mono_sh_panel()) ? mono_sh_par01(mono_sh_panel(), cc) : -1;   /* SHADER_V1 */
     if (cc <= 7 && pg == 1) { int l = mono_st_sel(); if (cc == 0) return mono_st_wet(l); if (l < 0 || cc > mono_st_npar(l)) return -1; return mono_st_par01(l, cc - 1); }
     if (cc <= 3) return dj_fader_get(cc);
     if (cc == 4) return f808_get();
@@ -597,6 +598,7 @@ static float nano_get(int cc) {
 static void nano_set(int cc, float v) {
     int pg = nano_page();
     if (cc <= 7 && pg == 2) { sampler_macro_set(cc, v); return; }
+    if (cc <= 7 && pg == 1 && mono_sh_panel() >= 0) { mono_sh_parset01(mono_sh_panel(), cc, v); return; }
     if (cc <= 7 && pg == 1) { int l = mono_st_sel(); if (cc == 0) mono_st_set_wet(l, v); else mono_st_parset01(l, cc - 1, v); return; }
     if (cc <= 3) dj_fader_set(cc, v);
     else if (cc == 4) f808_set(v);
@@ -644,8 +646,9 @@ int mono_nano_cc(int cc, int val) {
           return 1; }
       cc = g_nremap[cc]; }
     static int page = -1, sel = -2;
-    if (nano_page() != page || (page == 1 && mono_st_sel() != sel)) {   /* new page or layer: every fader picks up again */
-        page = nano_page(); sel = mono_st_sel(); for (int i = 0; i < 8; i++) g_nano[i].armed = 0; }
+    int what = mono_sh_panel() >= 0 ? 1000 + mono_sh_panel() : mono_st_sel();
+    if (nano_page() != page || (page == 1 && what != sel)) {   /* new page, layer or shader: every fader picks up again */
+        page = nano_page(); sel = what; for (int i = 0; i < 8; i++) g_nano[i].armed = 0; }
     if (cc >= 48 && cc <= 52) {                           /* M: mute toggles on press (always the mixer) */
         if (!val) return 1;
         if (nano_page()) { int f = cc - 48; float cur = f <= 3 ? dj_fader_get(f) : f808_get();

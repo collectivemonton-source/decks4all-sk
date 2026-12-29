@@ -1279,6 +1279,13 @@ int   mono_undo(void); void mono_undo_push_image(void);   /* UNDO_V1 */
 int   mono_midimap_cc(int cc, int val, const char *dev); void mono_midimap_toggle(void); int mono_midimap_on(void);   /* MIDIMAP_V1 */   /* NOFINDER_V1 */
 void  mono_st_defaults(int i); void mono_st_save(void); const char *mono_st_engname(int e);
 enum { EN_ORGANIC, EN_DATAMOSH, EN_TIME, EN_KALEIDO, EN_MIRROR, EN_THERMAL, EN_FEEDBACK, EN_INVERT, EN_HUE, EN_N };
+/* SHADER_V1: GPU shaders as the background (monolith_shader.inc). i = id, k = position on the page or parameter */
+int  mono_sh_have(void); int mono_sh_count(void); int mono_sh_id(int k); int mono_sh_current(void); void mono_sh_pick(int i); int mono_sh_find(const char *name);
+int  mono_sh_panel(void); void mono_sh_panel_set(int i); int mono_sh_focus(void); void mono_sh_poll(void);
+const char *mono_sh_name(int i); int mono_sh_user(int i); int mono_sh_error(int i, char *b, int n); void mono_sh_info(char *b, int n);
+int  mono_sh_npar(int i); const char *mono_sh_parname(int k); float mono_sh_par01(int i, int k); void mono_sh_parset01(int i, int k, float v); void mono_sh_partext(int i, int k, char *b, int n);
+const char *mono_sh_ch0(int i); void mono_sh_ch0_step(int i, int d); void mono_sh_default(int i); int mono_sh_remove(int i);
+void mono_sh_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
 void mono_thumb(SDL_Renderer *r, int i, int x, int y, int w, int h);
 const char *mono_image_dir(void);
 int  mono_image_count(void);

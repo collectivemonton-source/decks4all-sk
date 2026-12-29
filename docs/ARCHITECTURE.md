@@ -313,3 +313,13 @@ and hip-hop. With **Settings > BPM range** set
 file's version word carries that `lo`, so results for another range count as
 not analysed. A change here must keep house results identical; bump
 `CACHE_VER` in `track.c` so caches are rebuilt.
+
+## Shaders as the background (SHADER_V1, `src/monolith_shader.inc`)
+
+A Shadertoy-style `mainImage()` can stand in for the image in MONOLITH's VISUAL. One thread owns a
+hidden OpenGL 3.3 context, draws at up to 768x432 and returns a 384x216 frame, which `deck_layer()`
+reads instead of the image; everything after it (DJ FX, LIVE layers, the stack) is unchanged. The
+main thread never waits for it. Files: `monolith/shaders/*.glsl` next to the program, and
+`data/shaders/*.glsl` for pasted ones (Ctrl+V). Uniforms on top of Shadertoy's: `iBass`, `iMid`,
+`iHigh`, `iKick`, `iBeat`, `iXfade`, `iShape`. Not built for ARM or Android. Tests: script commands
+`shpick`, `shpar`, `shclip` + `mpaste`, `tap`, `shstate`; `OD2_VISRAW=file` writes every visual frame.

@@ -13,7 +13,7 @@ void mono_gamepad_toggle(void) {
 }
 static int gp_drag_kind(int k) {
     return k == HT_KNOB || k == HT_FADER || k == HT_XF || k == HT_808LVL || k == HT_8SL || k == HT_ISL || k == HT_ISYN || k == HT_SMAC || k == HT_MMAC
-        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF || k == HT_AMIX || k == HT_ALVL;
+        || k == HT_VWET || k == HT_VPAR || k == HT_VDJF || k == HT_AMIX || k == HT_ALVL || k == HT_VSHPAR;
 }
 static float gp_get(const DjHit *h) {
     switch (h->kind) {
@@ -28,6 +28,7 @@ static float gp_get(const DjHit *h) {
     case HT_SMAC: case HT_MMAC: return sampler_macro_get(h->a);
     case HT_VWET: return mono_st_wet(h->a);
     case HT_VPAR: return h->a < 0 ? mono_st_wet(mono_st_sel()) : mono_st_par01(mono_st_sel(), h->a);
+    case HT_VSHPAR: return mono_sh_par01(mono_sh_panel(), h->a);   /* SHADER_V1 */
     case HT_VDJF: return g_mono.held[h->a] || g_mono.lock[h->a] ? g_mono.ovr[h->a] : djf_val(h->a);
     }
     return 0;
@@ -47,6 +48,7 @@ static void gp_set(const DjHit *h, float v) {
     case HT_SMAC: case HT_MMAC: sampler_macro_set(h->a, v); break;
     case HT_VWET: mono_st_set_wet(h->a, v); break;
     case HT_VPAR: if (h->a < 0) mono_st_set_wet(mono_st_sel(), v); else mono_st_parset01(mono_st_sel(), h->a, v); break;
+    case HT_VSHPAR: mono_sh_parset01(mono_sh_panel(), h->a, v); break;
     case HT_VDJF: g_mono.ovr[h->a] = v; g_mono.held[h->a] = 1; g_mono.rel_at[h->a] = 0; break;
     }
 }
